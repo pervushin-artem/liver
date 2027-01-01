@@ -130,6 +130,16 @@ export function writeRunAsAdmin(env, on) {
   return on === true;
 }
 
+// Каким окном открывать Liver (тот же settings.json, поле newWindow): true — своей оболочкой (shell/,
+// desktop/handover.mjs), нет поля — программой на Electron.
+export function readNewWindow(env = process.env) {
+  return readSettings(env).newWindow === true;
+}
+
+export function writeNewWindow(env, on) {
+  writeFileAtomic(settingsPath(env), `${JSON.stringify({ ...readSettings(env), newWindow: on === true }, null, 2)}\n`);
+}
+
 /** Переводчик языка панели; пока язык не выбран — английский. */
 export function panelTranslator(env = process.env) {
   return translator(readLanguage(env) ?? FALLBACK);

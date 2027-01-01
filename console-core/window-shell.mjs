@@ -52,8 +52,9 @@ const ARCHIVE = /^liver-shell-.+\.tar\.gz(?:\.part)?$/;
 /**
  * Почему окно не готово — коды; слова — settings.window.reason.* словаря. Нет сети (download,
  * engine_download), места или доступа к файлам (no_space, disk), файла в выпуске (absent) — может пройти само.
+ * window — проверку прошла, а окно не открылось (desktop/handover.mjs).
  */
-export const SHELL_REASONS = Object.freeze(["download", "absent", "no_space", "disk", "engine_download", "wrong", "engine", "library", "silent", "start", "failed"]);
+export const SHELL_REASONS = Object.freeze(["download", "absent", "no_space", "disk", "engine_download", "wrong", "engine", "library", "silent", "start", "window", "failed"]);
 const PASSING = new Set(["download", "absent", "no_space", "disk", "engine_download"]);
 /** Пройдёт само: повторить позже без человека. */
 export const retryLater = (result) => result.state === "busy" || PASSING.has(result.reason);
@@ -230,7 +231,8 @@ async function provide({ part, file: [url, sha256], archive, home, platform, env
   const record = recordFile(home, part.version);
   const known = readJsonOrDefault(record);
   const placed = existsSync(shellProgramIn(dir, platform)) && !(fresh && known?.state === "failed");
-  if (placed && known?.state === "ready") return known;
+  // Окно не открылось — проверка это не снимет: она его не открывает. Снимает человек (fresh) или новый номер.
+  if (placed && (known?.state === "ready" || known?.reason === "window")) return known;
   const work = join(home, ".new");
   let tried = fresh ? null : known?.tried;
   let result;
@@ -265,7 +267,7 @@ async function provide({ part, file: [url, sha256], archive, home, platform, env
 async function judged({ program, part, platform, env, check, engine, signal }) {
   if (!screenKnown(platform, env)) return { state: "unchecked" };
   try { return await check(program, part, { signal }); } catch (error) {
-    if (!engine && error.reason === "engine") return { state: "unchecked" };
+    if (!engine && error.reason === "engine") return { state: "unchecked", detail: String(error.message).slice(0, 600) };
     throw error;
   }
 }
@@ -278,4 +280,17 @@ export function windowShellStatus({ parts = null, home = SHELL_HOME, platform = 
   if (known?.state === "failed") return known;
   if (!existsSync(shellProgramIn(join(home, part.version), platform))) return { state: "absent" };
   return known ?? { state: "unchecked" };
+}
+
+/** Программа окна нынешнего номера или null; any — нет её, годится любая: она только передаст команду открытому окну. */
+export function placedShell({ parts = null, home = SHELL_HOME, platform = process.platform, any = false } = {}) {
+  const versions = [(parts ?? packageParts()).shell.version, ...(any && existsSync(home) ? readdirSync(home).filter((name) => VERSION.test(name)) : [])];
+  return versions.map((version) => shellProgramIn(join(home, version), platform)).find((program) => existsSync(program)) ?? null;
+}
+
+/** Запомнить, что окно программы нынешнего номера не открылось: до «Проверить снова» или нового номера её не берут. */
+export function noteWindowFailure(detail, { parts = null, home = SHELL_HOME, now = Date.now } = {}) {
+  const { version } = (parts ?? packageParts()).shell;
+  const record = { state: "failed", reason: "window", detail: String(detail).slice(0, 600), version, at: new Date(now()).toISOString() };
+  writeFileAtomic(recordFile(home, version), `${JSON.stringify(record)}\n`);
 }

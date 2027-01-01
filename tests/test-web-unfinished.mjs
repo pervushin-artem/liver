@@ -152,6 +152,7 @@ const FREE = {
   "timers.js": { "timerFilter.*": VIEW },
   "chatview.js": { current: VIEW, shown: WORKINGS, busy: WORKINGS, chats: SERVER },
   "welcome.js": { t: SERVER },
+  "window-view.js": { viewSent: WORKINGS, viewKept: WORKINGS },
   "card.js": Object.fromEntries([...["sel", "dismissed", "tab", "wide", "visible"].map((name) => [name, VIEW]),
     ...["activity", "chat", "timers", "history", "probe"].map((name) => [name, SERVER]),
     ...["chatFor", "timersFor", "timersAt", "timersBusy", "historyBusy", "historySig", "historyWant", "headSig", "tabsSig", "overviewSig", "chatActsSig", "messagesTimer"].map((name) => [name, WORKINGS])]),

@@ -1,10 +1,11 @@
 {
   "_comment": "Своя оболочка окна в «Настройках» (console-core/window-shell.mjs, web-panel/server-window.mjs).",
-  "settings.window.title": "Новое окно Liver",
-  "settings.window.text": "Новому окну Liver нужно меньше памяти, чем нынешнему. На этом компьютере оно пока не готово, поэтому Liver открывается прежним окном. На агентов это не влияет.",
-  "settings.window.failed": "Почему не готово:",
+  "settings.window.title": "Окно Liver",
+  "settings.window.text": "Новое окно занимает меньше памяти, чем прежнее, и показывает ту же панель. Не откроется новое — Liver сам откроет прежнее. Агенты от выбора не зависят.",
+  "settings.window.old": "Прежнее",
+  "settings.window.new": "Новое",
+  "settings.window.failed": "Новое окно не готово, Liver открывается прежним:",
   "settings.window.working": "Ставлю и проверяю новое окно…",
-  "settings.window.ready": "Новое окно готово.",
   "settings.window.check": "Проверить снова",
   "settings.window.command": "Команда для терминала (Ubuntu и Debian):",
   "settings.window.detail": "Что ответила система",
@@ -18,5 +19,9 @@
   "settings.window.reason.silent": "программа окна запустилась, но не ответила. Перезагрузите компьютер и нажмите «Проверить снова».",
   "settings.window.reason.start": "программа окна не запускается на этом компьютере. Её мог остановить антивирус, или система слишком старая.",
   "settings.window.reason.failed": "проверка программы окна закончилась ошибкой.",
-  "settings.window.reason.absent": "программы окна для этой версии пока нет на сервере Liver. Панель проверит снова сама в течение часа."
+  "settings.window.reason.absent": "программы окна для этой версии пока нет на сервере Liver. Панель проверит снова сама в течение часа.",
+  "settings.window.absent": "Программа нового окна ещё не поставлена. Панель ставит её сама при запуске.",
+  "settings.window.later": "Выбор сохранён. Он подействует, когда вы закроете Liver (значок у часов → «Закрыть программу») и откроете снова.",
+  "settings.window.bad_request": "Не указано, каким окном открывать Liver.",
+  "settings.window.reason.window": "оно не открылось или закрывалось само, хотя проверку прошло. «Проверить снова» поставит программу окна заново, и Liver попробует ещё раз."
 }

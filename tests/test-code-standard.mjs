@@ -727,6 +727,7 @@ const APPENDS = new Map(Object.entries({
   "console-core/timers-events.mjs": "история таймеров агента: последние строки по числу",
   "desktop/main.mjs": "отчёт проверки окна, только в тестах",
   "web-panel/restart.mjs": "restart.log до загрузки модулей панели: сломанный импорт тоже виден",
+  "shell/src/handover.rs": "одна строка-знак передающей программе во временный файл, который она и удаляет",
   "shell/src/platform/unix.rs": "window.log пишет программа на Rust, её предел и одна прошлая часть — shell/src/log.rs",
   "shell/src/platform/windows.rs": "window.log — то же, что на unix",
   "shell/src/report.rs": "отчёт проверки окна, только в тестах",

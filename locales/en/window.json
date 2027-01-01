@@ -1,10 +1,11 @@
 {
   "_comment": "The new window program in Settings (console-core/window-shell.mjs, web-panel/server-window.mjs).",
-  "settings.window.title": "New Liver window",
-  "settings.window.text": "The new Liver window needs less memory than the current one. It is not ready on this computer yet, so Liver opens in the previous window. Agents are not affected.",
-  "settings.window.failed": "Why it is not ready:",
+  "settings.window.title": "Liver window",
+  "settings.window.text": "The new window needs less memory than the previous one and shows the same panel. If the new window does not open, Liver opens the previous one itself. Agents do not depend on this choice.",
+  "settings.window.old": "Previous",
+  "settings.window.new": "New",
+  "settings.window.failed": "The new window is not ready, so Liver opens in the previous one:",
   "settings.window.working": "Installing and checking the new window…",
-  "settings.window.ready": "The new window is ready.",
   "settings.window.check": "Check again",
   "settings.window.command": "Terminal command (Ubuntu and Debian):",
   "settings.window.detail": "What the system answered",
@@ -18,5 +19,9 @@
   "settings.window.reason.silent": "the window program started but did not answer. Restart the computer and press “Check again”.",
   "settings.window.reason.start": "the window program does not start on this computer. An antivirus may have stopped it, or the system is too old.",
   "settings.window.reason.failed": "the check of the window program ended with an error.",
-  "settings.window.reason.absent": "the window program for this version is not on the Liver server yet. The panel will check again within an hour."
+  "settings.window.reason.absent": "the window program for this version is not on the Liver server yet. The panel will check again within an hour.",
+  "settings.window.absent": "The new window program is not installed yet. The panel installs it by itself when it starts.",
+  "settings.window.later": "Saved. It takes effect after you close Liver (the icon near the clock → “Close the app”) and open it again.",
+  "settings.window.bad_request": "It is not said which window to open Liver in.",
+  "settings.window.reason.window": "it did not open or closed by itself although it passed the check. “Check again” reinstalls the window program, and Liver tries once more."
 }

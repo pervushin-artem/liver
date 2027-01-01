@@ -5,6 +5,8 @@
 //! - `options` — командная строка, `check` — проверка программы (`--check`), `reply` — ответы Node, `host` — вопросы к нему;
 //! - `app` — состояние окна и обработка событий (`app/entry` — вход), `page` — страница в WebView и мост к ней;
 //! - `access` — что страница может без спроса; `instance` — одна копия программы;
+//! - `mark` — метка «окно открыто» до чистого выхода; `handover` — знаки программе, которая передала окно;
+//!   `dialog` — вопросы и сообщения человеку, пока окно открыто;
 //! - `inquiry` — вопрос странице, что на ней не закончено; `sentry` — присмотр за сервером панели,
 //!   `watch` — отвечает ли он; `log` — журнал окна; `report` — строки для проверок;
 //! - `platform` — всё, чем отличаются системы. Вне его сравнений с именем системы нет.
@@ -14,10 +16,13 @@
 mod access;
 mod app;
 mod check;
+mod dialog;
+mod handover;
 mod host;
 mod inquiry;
 mod instance;
 mod log;
+mod mark;
 mod menus;
 mod options;
 mod page;
@@ -31,11 +36,13 @@ use std::process::ExitCode;
 use std::thread;
 
 use serde_json::json;
+use tao::event::Event as LoopEvent;
 use tao::event_loop::EventLoopBuilder;
 
 use crate::app::{App, Event};
 use crate::host::Host;
 use crate::instance::Instance;
+use crate::mark::Failure;
 use crate::options::Options;
 use crate::reply::Action;
 use crate::report::Report;
@@ -51,7 +58,12 @@ fn main() -> ExitCode {
         Err(Refusal { reason, text }) => {
             log::line(&reason);
             report.note(&json!({ "event": "error", "message": reason }));
-            if !report.active() {
+            mark::fail(&Failure {
+                reason,
+                silent: false,
+            });
+            // Ждёт передающая программа — прежнее окно откроет и причину скажет она.
+            if !report.active() && !handover::waiting() {
                 platform::alert(&text);
             }
             ExitCode::FAILURE
@@ -99,14 +111,17 @@ fn run(report: &Report) -> Result<(), Refusal> {
         return Ok(());
     };
     log::open(&start.profile);
+    mark::set(&start.profile);
     platform::connect()?;
+    // Сразу, а не при первом показе: окно, запущенное значком, страницы ещё долго не открывает.
+    wry::webview_version().map_err(|error| format!("no web engine: {error}"))?;
     let event_loop = EventLoopBuilder::<Event>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     if let Some(commands) = first.commands.take() {
         let proxy = proxy.clone();
         thread::spawn(move || {
             for command in commands {
-                drop(proxy.send_event(Event::Command(command)));
+                drop(proxy.send_event(Event::Request(command)));
             }
         });
     }
@@ -122,6 +137,9 @@ fn run(report: &Report) -> Result<(), Refusal> {
     event_loop.run(move |event, _, control_flow| {
         // Место первой копии занято, пока живёт программа.
         let _ = &first;
+        if matches!(event, LoopEvent::LoopDestroyed) {
+            mark::clear();
+        }
         app.handle(event, control_flow);
     })
 }

@@ -31,6 +31,7 @@ const NODE_WINDOWS = [
   { file: "console-core/platform/agent-launch-win.mjs", call: "terminalLine(tabs, root)", why: "вкладка Windows Terminal: агенты в окнах — режим, выбранный владельцем в «Настройках»; скрытие спрятало бы само окно Terminal" },
   { file: "console-core/update-recover.mjs", call: "electronBinary(appDir)", why: "окно самой программы Liver: её открыл владелец, она вышла на время восстановления и открывается снова" },
   { file: "web-panel/open-panel.mjs", call: "electronBinary(dir, platform)", why: "окно самой программы Liver: его открывает владелец значком; скрытие спрятало бы и первое окно программы" },
+  { file: "desktop/handover.mjs", call: "spawn(program, [folder", why: "новое окно Liver, выбранное владельцем в «Настройках»: его открывает сама программа, скрытие спрятало бы первое окно" },
   { file: "tools/check-update.mjs", call: "electronBinary(desktop)", why: "проверка настоящего обновления, только на машине GitHub: открывает Liver, как значок, и снимает его окно" },
   { file: "tools/check-package.mjs", call: '"/usr/bin/liver"', why: "проверка установленного пакета, только на машине GitHub: открывает Liver, как значок, и снимает экран" },
   { file: "tools/check-package.mjs", call: "LIVER_CAPTURE", why: "проверка установленного пакета, только на машине GitHub: открывает Liver, как значок, и снимает его окно" },

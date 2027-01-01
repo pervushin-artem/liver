@@ -151,6 +151,9 @@ pub fn let_come_forward(pid: u32) {
     drop(unsafe { AllowSetForegroundWindow(pid) });
 }
 
+/// О выключении и выходе из системы говорит цикл событий (`LoopDestroyed`), других просьб у Windows нет.
+pub fn on_terminate(_file: &Path) {}
+
 pub fn bundled_node(program: &Path) -> PathBuf {
     program.join("runtime").join("node").join("node.exe")
 }

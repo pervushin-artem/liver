@@ -1,11 +1,42 @@
 //! Общее у Linux и macOS.
 
+use std::ffi::CString;
 use std::fs::{File, OpenOptions};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// Здесь система такого разрешения не спрашивает.
 pub fn let_come_forward(_pid: u32) {}
+
+/// Файл, который убирает просьба системы завершиться.
+static LEFTOVER: OnceLock<CString> = OnceLock::new();
+
+extern "C" fn terminated(_signal: libc::c_int) {
+    // SAFETY: unlink и _exit разрешены в обработчике сигнала; строка живёт до конца программы.
+    unsafe {
+        if let Some(file) = LEFTOVER.get() {
+            libc::unlink(file.as_ptr());
+        }
+        libc::_exit(0)
+    }
+}
+
+/// Прямо в обработчике, а не событием: завершиться просят и программу, у которой цикл событий завис.
+pub fn on_terminate(file: &Path) {
+    let Ok(file) = CString::new(file.as_os_str().as_bytes()) else {
+        return;
+    };
+    if LEFTOVER.set(file).is_err() {
+        return;
+    }
+    let handler = terminated as extern "C" fn(libc::c_int);
+    for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+        // SAFETY: обработчик — функция нужного вида и живёт до конца программы.
+        unsafe { libc::signal(signal, handler as *const () as libc::sighandler_t) };
+    }
+}
 
 pub fn bundled_node(program: &Path) -> PathBuf {
     program

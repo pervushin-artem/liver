@@ -3,15 +3,29 @@
 
 import { execFile } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
-import { posix, win32 } from "node:path";
+import { posix, resolve, win32 } from "node:path";
 import { promisify } from "node:util";
 
+import { runsExecutable } from "./desktop.mjs";
 import "./exec-search.mjs"; // не искать программы в текущей папке
 
 /** Программа окна в папке, куда распакован её архив (tools/build-shell.mjs). */
 export function shellProgramIn(dir, platform = process.platform) {
   if (platform === "win32") return win32.join(dir, "liver-shell.exe");
   return platform === "darwin" ? posix.join(dir, "Liver.app", "Contents", "MacOS", "liver-shell") : posix.join(dir, "liver-shell");
+}
+
+/**
+ * Окно оболочки этой копии Liver (root) — любого её номера: command — как в listElectronProcesses. Проверка
+ * программы (--check) — не окно.
+ */
+export function runsShellWindow(command, root, platform = process.platform) {
+  const path = platform === "win32" ? win32 : posix;
+  const home = path.join(platform === process.platform ? resolve(root) : root, "runtime", "shell") + path.sep;
+  const same = (text) => (platform === "win32" ? text.toLowerCase() : text);
+  if (!same(command).startsWith(same(home)) || command.endsWith(" --check")) return false;
+  const version = /^\d+\.\d+\.\d+/.exec(command.slice(home.length))?.[0];
+  return Boolean(version) && runsExecutable(command, shellProgramIn(path.join(home, version), platform), platform);
 }
 
 /**

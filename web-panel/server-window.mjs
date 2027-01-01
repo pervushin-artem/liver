@@ -1,16 +1,20 @@
 // Своя оболочка окна в веб-панели (console-core/window-shell.mjs): при запуске доставить программу копии,
-// у которой её нет, и проверить её на этом компьютере; «Настройки» говорят словами, почему окно не готово.
-// Страница о том, что всё в порядке или ещё ставится само, молчит.
+// у которой её нет, и проверить её на этом компьютере; «Настройки» → «Окно Liver» — каким окном открывать
+// (newWindow в settings.json, действует со следующего открытия: desktop/handover.mjs) и почему новое не готово.
 
+import { readNewWindow, writeNewWindow } from "../console-core/i18n.mjs";
+import { reopenLiver } from "../console-core/reopen-window.mjs";
 import { SHELL_REASONS, retryLater } from "../console-core/window-shell.mjs";
-import { webviewCommand } from "../console-core/platform/window-shell.mjs";
+import { screenKnown, webviewCommand } from "../console-core/platform/window-shell.mjs";
+import { HttpError } from "./server-errors.mjs";
+import { writeWindowView } from "./window-view.mjs";
 
 const RETRY_MS = 3600_000;
 /** Столько обновление ждёт, пока отменённая доставка отпустит папку; установку движка не ждёт. */
 const HOLD_MS = 5_000;
 
 /** windowShell — подмена createPanel ({ ensure, status }); updating() — идёт ли обновление панели. */
-export function createWindowShell({ platform, failed }, { windowShell, updating, later = setTimeout }) {
+export function createWindowShell({ env, tr, platform, failed }, { windowShell, updating, later = setTimeout, reopen = reopenLiver }) {
   let job = null;     // идущая доставка: промис её конца
   let cancel = null;  // её отмена
   let again = false;  // отменённую просили продолжить, пока она ещё сворачивалась
@@ -39,9 +43,17 @@ export function createWindowShell({ platform, failed }, { windowShell, updating,
 
   function view() {
     const status = windowShell.status();
-    if (status.state !== "failed") return { state: status.state, working: Boolean(job) };
+    // Панель подняла служба, которой экрана не видно, — открыть окно отсюда нельзя: его откроет человек.
+    const now = { state: status.state, working: Boolean(job), on: readNewWindow(env), canReopen: screenKnown(platform, env) && !updating() };
+    if (status.state !== "failed") return now;
     const reason = SHELL_REASONS.includes(status.reason) ? status.reason : "failed";
-    return { state: "failed", working: Boolean(job), reason, detail: status.detail ?? "", command: ["library", "engine"].includes(reason) ? webviewCommand(platform) : null };
+    return { ...now, reason, detail: status.detail ?? "", command: ["library", "engine"].includes(reason) ? webviewCommand(platform) : null };
+  }
+
+  function choose(body) {
+    if (typeof body?.on !== "boolean") throw new HttpError(400, tr("settings.window.bad_request"));
+    writeNewWindow(env, body.on);
+    return view();
   }
 
   // Для обновления панели (server-update.mjs): оно ставит программу новой версии в ту же папку. Идущая доставка
@@ -61,6 +73,14 @@ export function createWindowShell({ platform, failed }, { windowShell, updating,
 
   const routes = [
     ["GET", /^\/api\/window$/, () => view()],
+    ["PUT", /^\/api\/window$/, (body) => choose(body)],
+    // Вид страницы, пока выбрано новое окно: какое бы окно ни открылось следующим, оно его возьмёт (window-view.mjs).
+    ["POST", /^\/api\/window\/view$/, (body) => ({ stamp: writeWindowView(env, body?.view) })],
+    ["POST", /^\/api\/window\/reopen$/, async () => {
+      if (updating()) throw new HttpError(409, tr("update.busy"));
+      await reopen(env);
+      return { ok: true };
+    }],
     // Человек исправил причину (поставил библиотеку, место на диске) — проверить сейчас. Ход страница спрашивает сама.
     ["POST", /^\/api\/window\/check$/, () => { if (!updating()) run({ fresh: true }); return view(); }],
   ];

@@ -17,7 +17,7 @@ use crate::reply::Reply;
 
 /// Номер договора о вопросах и ответах — тот же, что `PROTOCOL` в host.mjs. Программа и панель
 /// обновляются порознь: с другим номером `host.mjs` на любой вопрос отвечает `mismatch`.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 
 /// Дольше этого не отвечает ни один вопрос: вход ждёт сервер панели до минуты (panel-link.mjs).
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
