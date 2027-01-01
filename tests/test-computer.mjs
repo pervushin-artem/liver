@@ -10,6 +10,9 @@ import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 
 import { COMPUTER_TOOLS, COMPUTER_TOOL_DEFS, PLACE_TOLERANCE_PX, focusMoved, focusPlan, inputBlocked, inputBlockedText, raiseFailedText, windowLabel, MAC_ACCESS_TEXT, MAC_EVENTS_JXA, MAC_KEYCODES, MAC_SCREEN_TEXT, STOPPED_TEXT, computerInstructions, createComputer, fit, humanPath, linuxDriver, macDriver, macKeys, ownerGuard, parseModifiers, platformDriver, processDriver, relativeSteps, uiTexts, xKey, agentDisplayName } from "../claude-router/computer.mjs";
+import { moveBy, sequencePlan } from "../claude-router/computer-sequence.mjs";
+import { desktopBounds, pointOnDesktop, visiblePart } from "../claude-router/computer-shots.mjs";
+import { resumeAllowed } from "../claude-router/computer-stop.mjs";
 import { addAgent, addProject, emptyConfig, saveConfig } from "../console-core/config.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
@@ -25,6 +28,45 @@ function withFake(env, fn) {
   const ops = () => readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
   return fn({ computer, ops }).finally(() => { computer.close(); removeTestDir(dir); });
 }
+
+test("геометрия снимка: общий стол мониторов, видимая часть окна, точка снимка → пиксели стола", () => {
+  const desktop = desktopBounds([{ x: 0, y: 0, w: 1000, h: 500 }, { x: -800, y: -100, w: 800, h: 600 }]);
+  assert.deepEqual(desktop, { x: -800, y: -100, w: 1800, h: 600 });
+  assert.deepEqual(visiblePart({ x: -900, y: 400, w: 300, h: 300 }, desktop), { x: -800, y: 400, w: 200, h: 100 });
+  assert.ok(visiblePart({ x: 2000, y: 0, w: 100, h: 100 }, desktop).w < 0, "окна на экране нет");
+  const shot = { bounds: { x: -800, y: -100, w: 800, h: 600 }, k: 0.5 };
+  assert.deepEqual(pointOnDesktop(shot, 100, 50), { x: -600, y: 0 });
+  assert.deepEqual(pointOnDesktop(shot, 400, 300), { x: -1, y: 499 }, "край снимка — последний пиксель, а не соседний монитор");
+  assert.throws(() => pointOnDesktop(shot, 401, 0), /вне снимка 400×300/);
+  assert.throws(() => pointOnDesktop(shot, "x", 0), /x: нужно число/);
+});
+
+test("серия: план команд драйверу; зажатое заново не нажимается; ошибка называет шаг", () => {
+  const plan = sequencePlan([{ action: "key_down", keys: "Shift" }, { action: "key", keys: "shift+w" }, { action: "wait", ms: 20 }, { action: "click" }, { action: "key_up", keys: "shift" }]);
+  assert.deepEqual(plan.map((s) => s.op ?? s.wait), [
+    { op: "down", keys: ["Shift"] },
+    { op: "down", keys: ["w"] }, 50, { op: "up", keys: ["w"] },
+    20,
+    { op: "down", button: "left" }, 50, { op: "up", button: "left" },
+    { op: "up", keys: ["shift"] },
+  ]);
+  assert.throws(() => sequencePlan([{ action: "wait", ms: 1 }, { action: "key", keys: "w" }], { heldKeys: ["w"] }), /^Error: шаг 2: w уже зажато$/);
+  assert.throws(() => sequencePlan([{ action: "key", keys: "esc" }], { heldKeys: ["ctrl"] }), /шаг 1: Ctrl\+Esc/);
+  assert.throws(() => sequencePlan([null]), /шаг 1: action/);
+  const { op, ms } = moveBy({ dx: 30, dy: -10, duration_ms: 200 }, { rand: () => 0.5 });
+  const sum = (from) => op.steps.filter((_, i) => i % 2 === from).reduce((n, d) => n + d, 0);
+  assert.deepEqual([op.op, sum(0), sum(1), ms], ["moveBy", 30, -10, 200]);
+  assert.throws(() => moveBy({ dx: 0, dy: 0 }, { rand: Math.random }), /оба ноль/);
+});
+
+test("остановку владельцем снимает только его сообщение, пришедшее позже неё", () => {
+  assert.equal(resumeAllowed(200, 100), true);
+  assert.equal(resumeAllowed(100, 100), false);
+  assert.equal(resumeAllowed(50, 100), false);
+  assert.equal(resumeAllowed(null, 100), false, "время сообщения не известно");
+  assert.equal(resumeAllowed(50, null), true, "не остановлен");
+  assert.equal(resumeAllowed(null, null), false);
+});
 
 test("снимок основного монитора, клик пересчитан в настоящие пиксели, другой монитор — со смещением", () => withFake({}, async ({ computer, ops }) => {
   await assert.rejects(computer.call("computer_click", { x: 1, y: 1 }), /сначала computer_screenshot/);

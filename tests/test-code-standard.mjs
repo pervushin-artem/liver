@@ -638,7 +638,6 @@ const SILENT_CATCHES = new Map(Object.entries({
   "claude-router/computer-overlay.mjs": 2,
   "claude-router/computer-win-native.ps1": 6,
   "claude-router/computer-win.ps1": 2,
-  "claude-router/computer.mjs": 2,
   "claude-router/permission-relay.mjs": 3,
   "claude-router/router-inbound.mjs": 4,
   "claude-router/router.mjs": 1,
