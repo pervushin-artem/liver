@@ -105,10 +105,37 @@ export function placeNewAgent(agent, env = process.env) {
   return target;
 }
 
+/** Правка записи агента в реестре: change(нынешняя запись) → новая. → сохранённая запись. */
+export function updateRecord(id, path, change) {
+  const saved = updateRegistry((config) => {
+    if (!config?.agents.some((a) => a.id === id)) throw new TextError("registry.agent.missing", { id });
+    return { ...config, agents: config.agents.map((a) => (a.id === id ? change(a) : a)) };
+  }, path);
+  return saved.agents.find((a) => a.id === id);
+}
+
+/**
+ * Выключить агента на время переноса его файлов: ни сон, ни таймер не поднимут его посреди.
+ * Зовётся первым шагом журнала, поэтому возвращается последним — и только если вернулось всё
+ * остальное: агент без своего каталога завёл бы на его месте пустой и остался бы без токена и
+ * списка доступа. → функция для последней записи: включён, как был (или как включили тем
+ * временем из другого места).
+ */
+export function holdAgentOff(journal, { id, enabled }, path) {
+  const asBefore = (a) => ({ ...a, enabled: a.enabled || enabled });
+  updateRecord(id, path, (a) => ({ ...a, enabled: false }));
+  journal.add(path, (failed) => { if (!failed.length) updateRecord(id, path, asBefore); });
+  return asBefore;
+}
+
+/** Вернуть всё и бросить ошибку; вернулось не всё — она говорит, что агент оставлен выключенным. */
+export const failHeldAgent = (journal, id, error) => journal.fail(error, { key: "registry.undo.agent_off", params: { id } });
+
 /**
  * Правка агента в реестре; сменился проект — каталог переезжает. Агент должен быть остановлен.
  * check(агент) — право на правку (код 2FA за расширение): зовётся до переноса и ещё раз под
- * замком, для той записи, поверх которой правка ляжет. Сбой возвращает каталог на место.
+ * замком, для той записи, поверх которой правка ляжет. Сбой возвращает каталог на место; не
+ * вернулся — агент остаётся выключенным (holdAgentOff).
  */
 export function saveAgentChanges(id, changes, { env = process.env, path = configPath(env), check = () => {} } = {}) {
   const agentIn = (config) => {
@@ -124,13 +151,16 @@ export function saveAgentChanges(id, changes, { env = process.env, path = config
   const before = agentIn(config);
   const from = stateDirOf(before, env);
   const to = stateDirOf(agentIn(checkedConfig(edit(config))), env);
+  const commit = (fresh) => {
+    // Проект сменили из другого места — его каталог уже не from.
+    if (from !== to && agentIn(fresh).project !== before.project) throw new TextError("registry.config.conflict", { id });
+    return edit(fresh);
+  };
+  if (from === to || !existsSync(from)) return updateRegistry(commit, path);
   const journal = undoJournal();
   try {
-    if (from !== to && existsSync(from)) relocateAgentDir(journal, from, to);
-    return updateRegistry((fresh) => {
-      // Проект сменили из другого места — его каталог уже не from.
-      if (from !== to && agentIn(fresh).project !== before.project) throw new TextError("registry.config.conflict", { id });
-      return edit(fresh);
-    }, path);
-  } catch (error) { return journal.fail(error); }
+    const asBefore = holdAgentOff(journal, before, path);
+    relocateAgentDir(journal, from, to);
+    return updateRegistry((fresh) => commit(fresh && { ...fresh, agents: fresh.agents.map((a) => (a.id === id ? asBefore(a) : a)) }), path);
+  } catch (error) { return failHeldAgent(journal, id, error); }
 }

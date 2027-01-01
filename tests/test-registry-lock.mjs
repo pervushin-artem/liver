@@ -209,6 +209,25 @@ test("смена проекта агента: право проверяется 
   assert.throws(() => saveAgentChanges("bot", { project: "two" }, { env, check: conflict }), (e) => e.key === "registry.config.conflict");
   assert.ok(existsSync(join(dir("one"), log)) && !existsSync(dir("two")));
   assert.equal(read().agents[0].project, "three", "чужая правка не перезаписана");
+  assert.equal(read().agents[0].enabled, true, "всё вернулось — агент снова включён");
+}, { layout: true }));
+
+test("смена проекта: каталог не вернулся — агент остаётся выключенным, ошибка говорит, что и где", () => world(({ env, read }) => {
+  const dir = (project) => join(env.data, "projects", project, "bot");
+  mkdirSync(dir("one"), { recursive: true });
+  writeFileSync(join(dir("one"), "session.id"), "s-1");
+  let calls = 0;
+  const check = () => {
+    calls += 1;
+    if (calls === 1) return;
+    assert.equal(read().agents[0].enabled, false, "на время переноса выключен");
+    // Вернуть некуда: на месте папки проекта (опустела и убрана переносом) — файл.
+    writeFileSync(join(env.data, "projects", "one"), "");
+    throw new Error("нужен код");
+  };
+  assert.throws(() => saveAgentChanges("bot", { project: "two" }, { env, check }), (e) => e.key === "registry.undo.agent_off" && e.params.id === "bot" && e.params.paths === dir("two") && /нужен код/.test(e.cause.message));
+  assert.deepEqual([read().agents[0].project, read().agents[0].enabled], ["one", false]);
+  assert.equal(readFileSync(join(dir("two"), "session.id"), "utf8"), "s-1");
 }, { layout: true }));
 
 test("перенос старых агентов Codex: один не встал на место — все папки и файлы прежние", () => world(({ at, env, path }) => {

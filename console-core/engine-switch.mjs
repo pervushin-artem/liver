@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { windowsProgram } from "./platform/exec-search.mjs";
 
-import { defaultModelFor, loadConfig, modelIssue, updateRegistry } from "./config.mjs";
+import { defaultModelFor, loadConfig, modelIssue } from "./config.mjs";
 import { engineOf, engineOfAgent, guardKindOf, knownEngine, routerStatusPath } from "./engines.mjs";
 import { checkAccessForEngine, readAccess } from "./access.mjs";
 import { codexTokenPath, hasCodexToken, openCodexToken, writeCodexToken } from "./codex-token.mjs";
@@ -32,7 +32,7 @@ import { envPath, readBotToken, writeBotToken } from "./envfile.mjs";
 import { CHAT_LOG_DIR, chatLogRoot, createChatLog } from "./chat-log.mjs";
 import { canonical, getApproval, isEnrolled, readProjection, writeApproval } from "./guard.mjs";
 import { TextError, messageOf, translator } from "./i18n.mjs";
-import { moveAgentDir, relocateAgentDir } from "./agent-place.mjs";
+import { failHeldAgent, holdAgentOff, moveAgentDir, relocateAgentDir, updateRecord } from "./agent-place.mjs";
 import { configPath, stateDirOf } from "./paths.mjs";
 import { readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
 import { undoJournal } from "./undo-journal.mjs";
@@ -131,15 +131,6 @@ function mergeChatLog(journal, dir, aside, to) {
   return merged;
 }
 
-/** Правка записи агента в реестре: change(нынешняя запись) → новая. → сохранённая запись. */
-function updateRecord(id, path, change) {
-  const saved = updateRegistry((config) => {
-    if (!config?.agents.some((a) => a.id === id)) throw new TextError("registry.agent.missing", { id });
-    return { ...config, agents: config.agents.map((a) => (a.id === id ? change(a) : a)) };
-  }, path);
-  return saved.agents.find((a) => a.id === id);
-}
-
 /** Задания, которые прежний движок ставил себе сам: они в его формате, новый их не исполнит. */
 function ownSchedules(engine, dir, now) {
   const read = (file) => readJsonOrDefault(file, null);
@@ -210,17 +201,11 @@ export function switchAgentEngine(id, engine, { model, codex, consent = false, e
 
   const journal = undoJournal();
   const codexToken = engineOf(engine).tokenStore === "codex-token";
-  // Включённым агент становится вместе с записью нового движка (или возвратом прежнего);
-  // включили его посреди переноса из другого места — останется включённым.
-  const enabledAgain = (a) => a.enabled || before.enabled;
   let agent;
   let merged = [];
   try {
-    // Выключен в реестре на время переноса: ни сон, ни таймер не поднимут прежний движок. Шаг
-    // первый, поэтому возвращается последним — и только если вернулось всё остальное: агент без
-    // своего каталога завёл бы на его месте пустой и остался бы без токена и списка доступа.
-    updateRecord(id, path, (a) => ({ ...a, enabled: false }));
-    journal.add(path, (failed) => { if (!failed.length) updateRecord(id, path, (a) => ({ ...a, enabled: enabledAgain(a) })); });
+    // Включённым агент становится вместе с записью нового движка (или возвратом прежнего).
+    const asBefore = holdAgentOff(journal, before, path);
     // Токен в формате Codex — ещё на старом месте: шифрование отказывает чаще прочего, и тогда
     // не сдвинуто ничего.
     if (codexToken) {
@@ -260,9 +245,9 @@ export function switchAgentEngine(id, engine, { model, codex, consent = false, e
     agent = updateRecord(id, path, (a) => {
       // Каталог уже на месте нового движка: сменили проект или движок из другого места — не поверх.
       if (a.engine !== before.engine || a.project !== before.project) throw new TextError("registry.config.conflict", { id });
-      return { ...switchedRecord(a, engine, { model, codex }), enabled: enabledAgain(a) };
+      return switchedRecord(asBefore(a), engine, { model, codex });
     });
-  } catch (error) { journal.fail(error, { key: "registry.undo.agent_off", params: { id } }); }
+  } catch (error) { failHeldAgent(journal, id, error); }
   for (const file of merged) { try { rmSync(file, { force: true }); } catch { /* занят — лишняя копия архива: повтор свёртка сведёт по номеру сообщения */ } }
   // Согласие на DeepSeek — у агента на нём; ушёл с него — ключ шлюза ему больше не выдаётся.
   if (engineOf(engine).modelSource === "api") recordDeepseekConsent(id, { env, now });
