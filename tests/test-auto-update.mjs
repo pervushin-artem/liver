@@ -9,6 +9,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { createAutoUpdater } from "../web-panel/auto-update.mjs";
+import { OFFLINE_TTL_MS, createUpdate } from "../web-panel/server-update.mjs";
 
 const withHome = async (fn) => { const home = mkdtempSync(join(tmpdir(), "liver-auto-")); try { await fn(home); } finally { removeTestDir(home); } };
 const SHA = "a".repeat(40);
@@ -217,4 +218,82 @@ test("незаконченная установка: git не читает па�
       assert.deepEqual([installed, installPending(env2)], [[SHA], false]);
     } finally { removeTestDir(home2); }
   }
+}));
+
+// --- что помнит сервер (web-panel/server-update.mjs) -------------------------------
+
+/** createUpdate на подставных часах: check() — ответ GitHub, due() — следующий отложенный ход. */
+function serverUpdate(home, check, { apply = async () => ({}) } = {}) {
+  const world = { time: Date.parse("2027-01-01T10:00:00Z"), checks: 0, armed: [] };
+  const env = { AGENT_CONSOLE_HOME: home };
+  const update = createUpdate({ env, clock: () => world.time, tr: (key) => key }, {
+    updater: { check: () => { world.checks++; return check(world.checks); }, apply }, restartAfterUpdate: async () => {},
+    voiceJobs: { hold: () => null, resume: () => {} },
+    later: (fn, ms) => { world.armed.push({ fn, ms }); return {}; },
+  });
+  const call = (method, path, body) => update.routes.find(([m, re]) => m === method && re.test(path))[2](body);
+  return { world, update, view: () => call("GET", "/api/update"), press: () => call("POST", "/api/update/check"), install: (target) => call("POST", "/api/update", { target }) };
+}
+const offline = () => Promise.reject(Object.assign(new Error("нет сети"), { offline: true }));
+
+test("«нет связи» помнится 10 минут, а не сутки; отказ git и удачный ответ — сутки", () => withHome(async (home) => {
+  const answers = { 1: offline, 2: () => Promise.reject(Object.assign(new Error("git"), { offline: false })), 3: async () => info() };
+  const { world, view } = serverUpdate(home, (n) => answers[n]());
+  assert.equal((await view()).offline, true);
+  world.time += OFFLINE_TTL_MS - 1;
+  assert.equal((await view()).offline, true);
+  assert.equal(world.checks, 1, "срок не вышел — сеть не трогаем");
+  world.time += 1;
+  assert.deepEqual([(await view()).offline, world.checks], [false, 2], "связь появилась — ответ новый");
+  world.time += 23 * 3600_000;
+  await view();
+  assert.equal(world.checks, 2, "отказ git сам не пройдёт — повтор через сутки");
+  world.time += 3600_000;
+  assert.equal((await view()).available, true);
+  world.time += 23 * 3600_000;
+  await view();
+  assert.equal(world.checks, 3);
+}));
+
+test("проверки разом — один запрос к GitHub на всех, и на кнопку тоже; после неё кнопка спрашивает заново", () => withHome(async (home) => {
+  let answer;
+  const { world, view, press } = serverUpdate(home, () => new Promise((resolve) => { answer = resolve; }));
+  const asked = [view(), press(), view()];
+  assert.equal(world.checks, 1);
+  answer(info());
+  assert.deepEqual((await Promise.all(asked)).map((v) => v.latest), ["1.3054.0", "1.3054.0", "1.3054.0"]);
+  const again = press();
+  assert.equal(world.checks, 2);
+  answer(info({ latest: "1.3055.0" }));
+  assert.equal((await again).latest, "1.3055.0");
+}));
+
+test("версия встала, пока шла проверка, — её ответ о прежней версии не запоминается", () => withHome(async (home) => {
+  const answers = [];
+  const { world, view, install } = serverUpdate(home, () => new Promise((resolve) => { answers.push(resolve); }));
+  const before = view();
+  await install(SHA);
+  answers[0](info());
+  await before;
+  const after = view();
+  assert.equal(world.checks, 2);
+  answers[1](info({ available: false }));
+  assert.equal((await after).available, false);
+}));
+
+test("панель поднялась раньше сети — спрашивает снова сама, пока GitHub не ответит; незапущенный сервер сам не спрашивает", () => withHome(async (home) => {
+  const { world, update, view } = serverUpdate(home, (n) => (n < 4 ? offline() : Promise.resolve(info())));
+  await view();
+  assert.deepEqual(world.armed, [], "цикл не запущен (проверки) — повторов нет");
+  update.startAutoUpdate();
+  world.time += OFFLINE_TTL_MS;
+  await view();
+  await view();
+  assert.deepEqual(world.armed.map(({ ms }) => ms), [OFFLINE_TTL_MS], "повтор — один, сколько бы окон ни спросило");
+  const next = async () => { const { fn } = world.armed.shift(); world.time += OFFLINE_TTL_MS; fn(); await view(); };
+  await next();
+  assert.equal(world.checks, 3);
+  assert.equal(world.armed.length, 1, "связи всё нет — следующий повтор");
+  await next();
+  assert.deepEqual([world.checks, world.armed.length, (await view()).available], [4, 0, true], "ответил — повторов больше нет");
 }));
