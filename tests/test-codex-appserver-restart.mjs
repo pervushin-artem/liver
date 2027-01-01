@@ -168,7 +168,7 @@ for (const mode of ["shared", "per-chat"]) {
       const bot = await startFakeBotApi({ username: ME });
       // Первая пауза длинная: следующее сообщение приходит, пока app-server ещё не поднят.
       const bridge = startBridge(s, bot, script, { restartMs: "3000,3000,3000", mode });
-      await bridgeUp(s, bridge);
+      await bridgeUp(bridge);
       dm(bot, OWNER, "ПРИВЕТ");
       await until(() => textsTo(bot, OWNER).includes("привет"), { what: () => `первый ответ\n${bridge.output()}` });
       const thread = ownerRecord(s, mode).threadId;
@@ -207,7 +207,7 @@ test("мост: app-server завершился снова посреди про
     ];
     const bot = await startFakeBotApi({ username: ME });
     const bridge = startBridge(s, bot, script, { restartMs: "200,200,200" });
-    await bridgeUp(s, bridge);
+    await bridgeUp(bridge);
     dm(bot, OWNER, "ПРИВЕТ");
     await until(() => textsTo(bot, OWNER).includes("привет"), { what: () => `первый ответ\n${bridge.output()}` });
     const thread = bridgeState(s).threadId;
@@ -238,7 +238,7 @@ test("мост: app-server выходит при каждом подъёме —
     ];
     const bot = await startFakeBotApi({ username: ME });
     const bridge = startBridge(s, bot, script, { restartMs: "200,200,200" });
-    await bridgeUp(s, bridge);
+    await bridgeUp(bridge);
     assert.equal(appServers(s), 1);
     dm(bot, OWNER, "ПРИВЕТ");
     await until(() => textsTo(bot, OWNER).includes("привет"), { what: () => `первый ответ\n${bridge.output()}` });
@@ -273,7 +273,7 @@ test("мост: app-server вышел во время сна — заново н
     const script = [{ match: "ДОЛГО", steps: [{ waitFile: release }, { exit: 1 }] }];
     const bot = await startFakeBotApi({ username: ME });
     const bridge = startBridge(s, bot, script, { restartMs: "100,100,100" });
-    await bridgeUp(s, bridge);
+    await bridgeUp(bridge);
     dm(bot, OWNER, "ДОЛГО");
     await until(() => readLog(s).some((e) => e.turnStart), { what: () => `ход идёт\n${bridge.output()}` });
     // Сон: мост ждёт принятый ход, а app-server в это время завершается.
@@ -297,7 +297,7 @@ test("мост: app-server не ответил на запрос — отказ 
     ];
     const bot = await startFakeBotApi({ username: ME });
     const bridge = startBridge(s, bot, script, { timeoutMs: "1000", restartMs: "200,200,200" });
-    await bridgeUp(s, bridge);
+    await bridgeUp(bridge);
     dm(bot, OWNER, "ПРИВЕТ");
     await until(() => textsTo(bot, OWNER).includes("привет"), { what: () => `первый ответ\n${bridge.output()}` });
     const thread = bridgeState(s).threadId;
@@ -330,7 +330,7 @@ test("мост (per-chat): запрос без ответа при идущем 
     ];
     const bot = await startFakeBotApi({ username: ME });
     const bridge = startBridge(s, bot, script, { timeoutMs: "2500", restartMs: "200,200,200", mode: "per-chat" });
-    await bridgeUp(s, bridge);
+    await bridgeUp(bridge);
     const live = () => readLog(s).filter((e) => e.turnStart).length;
 
     // 1. Ход гостя идёт; запрос владельца без ответа — отказ ему, процесс не тронут, ход гостя
@@ -375,7 +375,7 @@ test("мост (per-chat): app-server завершился посреди нач
     // Ход без паузы: turn/completed приходит тем же куском, что ответ на turn/start, — запись всё
     // равно «ход завершён» (а не оборван: иначе второй запуск продолжил бы поток веткой).
     const first = startBridge(s, bot, [{ match: "ПРИВЕТ", steps: [{ final: { message: "привет" } }] }], { mode: "per-chat" });
-    await bridgeUp(s, first);
+    await bridgeUp(first);
     dm(bot, OWNER, "ПРИВЕТ");
     await until(() => textsTo(bot, OWNER).includes("привет"), { what: () => `первый ответ\n${first.output()}` });
     // Ход записан завершённым (иначе второй запуск продолжил бы поток веткой, а не thread/resume).
@@ -396,7 +396,7 @@ test("мост (per-chat): app-server завершился посреди нач
       { match: "ПОТОМ", steps: [{ final: { message: "потом" } }] },
     ];
     const bridge = startBridge(s, bot, script, { restartMs: "200,200,200", mode: "per-chat" });
-    await bridgeUp(s, bridge);
+    await bridgeUp(bridge);
     dm(bot, OWNER, "ПОТОМ после сбоя");
     await until(() => textsTo(bot, OWNER).includes("потом"), { what: () => `ответ после подъёма\n${bridge.output()}` });
     assert.equal(appServers(s), 3, `второй запуск: app-server завершился и поднят заново\n${bridge.output()}`);
@@ -420,7 +420,7 @@ test("мост: самый первый ход оборвался, не полу
     ];
     const bot = await startFakeBotApi({ username: ME });
     const bridge = startBridge(s, bot, script, { restartMs: "200,200,200" });
-    await bridgeUp(s, bridge);
+    await bridgeUp(bridge);
     assert.equal(bridgeState(s).threadId, thread);
     writeFileSync(crash, "");
     dm(bot, OWNER, "ПЕРВЫЙ вопрос");

@@ -16,6 +16,10 @@ const BRIDGE = join(ROOT, "codex-bridge", "bridge.mjs");
 const fixture = (name) => pathToFileURL(join(ROOT, "tests", "fixtures", name)).href;
 const TOKEN = "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
+/** Последняя строка запуска моста (printBanner): к ней он уже следит за stop.request. */
+const LISTENING = "Ожидаю сообщения.";
+const gone = (child) => child.exitCode !== null || child.signalCode !== null;
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Дождаться fn() (вернёт её ответ); не дождались — ошибка с what (строка или функция). */
@@ -31,7 +35,8 @@ export async function until(fn, { timeoutMs = 30_000, what = "условие" } 
 
 /**
  * Запустить мост. stop() — остановка, как у панели: stop.request, мост сам закрывает app-server и
- * выходит; не вышел — провал теста. Запущенное здесь останавливает closeBridges(s). preload — ещё предзагрузки (имена файлов tests/fixtures).
+ * выходит; не вышел — провал теста. Поднимающийся мост просьбу снимает как оставшуюся от прежнего
+ * запуска, поэтому её дают слушающему. Запущенное здесь останавливает closeBridges(s). preload — ещё предзагрузки (имена файлов tests/fixtures).
  */
 export function startBridge(s, bot, script, { engine = "codex", routing = {}, env = {}, preload = [] } = {}) {
   const started = (s.started ??= { bridges: [], bots: new Set() });
@@ -50,11 +55,14 @@ export function startBridge(s, bot, script, { engine = "codex", routing = {}, en
     },
   });
   let output = "";
-  child.stdout.on("data", (d) => { output += d; });
-  child.stderr.on("data", (d) => { output += d; });
+  for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (d) => { output += d; });
   const bridge = {
     child, output: () => output,
-    stop: () => stopAndWait(child, () => writeFileSync(join(s.stateDir, "stop.request"), "interrupt"), { what: () => `мост по stop.request\n${output}` }),
+    listening: () => output.includes(LISTENING),
+    stop: async () => {
+      await until(() => bridge.listening() || gone(child), { what: "мост слушает" }).catch(() => {});   // не поднялся — скажет stopAndWait
+      return stopAndWait(child, () => writeFileSync(join(s.stateDir, "stop.request"), "interrupt"), { what: () => `мост по stop.request\n${output}` });
+    },
   };
   started.bridges.push(bridge);
   return bridge;
@@ -69,11 +77,11 @@ export function closeBridges(s) {
   return cleanAll([...bridges.map((bridge) => bridge.stop), ...[...bots].map((bot) => () => bot.close()), () => removeTestDir(s.root)]);
 }
 
-/** Дождаться, пока мост поднимется (его bridge.pid); вышел раньше — ошибка с его выводом. */
-export async function bridgeUp(s, bridge) {
+/** Дождаться, пока мост поднимется и слушает (сообщения и stop.request); вышел раньше — ошибка с его выводом. */
+export async function bridgeUp(bridge) {
   await until(() => {
-    if (bridge.child.exitCode !== null || bridge.child.signalCode !== null) throw new Error(`мост вышел, не поднявшись\n${bridge.output()}`);
-    return existsSync(join(s.stateDir, "bridge.pid"));
+    if (gone(bridge.child)) throw new Error(`мост вышел, не поднявшись\n${bridge.output()}`);
+    return bridge.listening();
   }, { what: () => `мост поднялся\n${bridge.output()}` });
 }
 

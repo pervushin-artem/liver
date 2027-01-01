@@ -1,7 +1,7 @@
 // Сроки запросов Bot API у моста Codex и секретаря: поддельный Bot API, который принимает
 // соединение и никогда не отвечает. Без срока такой запрос держал отправителя навсегда.
-// Сроки в тесте ужаты в тысячу раз (AbortSignal.timeout под наблюдением): проверяется, какой
-// срок попытки задал отправитель, и что зависшее соединение им действительно обрывается.
+// Срок в тесте выходит, как только запрос дошёл до сервера (AbortSignal.timeout под наблюдением):
+// проверяется, какой срок попытки задал отправитель, и что зависшее соединение им обрывается.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -15,26 +15,35 @@ import { createBridgeTelegramApi } from "../codex-bridge/telegram-client.mjs";
 import { Secretary } from "../secretary-bridge/bridge.mjs";
 import { DEFAULT_CONFIG } from "../secretary-bridge/schedule.mjs";
 
-const SCALE = 1000;
-
-/** Bot API, который молчит; seen — какие запросы пришли. */
+/** Bot API, который молчит; seen — какие запросы пришли, arrived() зовётся на каждом. */
 async function silentBotApi() {
   const sockets = new Set();
   const seen = [];
-  const server = createServer((req) => { seen.push(req.url); /* ответа нет никогда */ });
+  const server = createServer((req) => { seen.push(req.url); api.arrived(); /* ответа нет никогда */ });
   server.on("connection", (s) => { sockets.add(s); s.on("close", () => sockets.delete(s)); });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  return {
-    url: `http://127.0.0.1:${server.address().port}`, seen,
+  const api = {
+    url: `http://127.0.0.1:${server.address().port}`, seen, arrived: () => {},
     close: () => new Promise((r) => { for (const s of sockets) s.destroy(); server.close(r); }),
   };
+  return api;
 }
 
-/** Срок каждой попытки — записать и ужать; вернуть записанное. */
-async function withScaledTimeouts(run) {
+/**
+ * Срок каждой попытки — записать; выходит он, когда запрос дошёл до api. Короткий срок по часам
+ * занятая машина опережала бы: попытка обрывалась бы ещё до сервера.
+ */
+async function withTimeoutsOnArrival(api, run) {
   const original = AbortSignal.timeout;
   const asked = [];
-  AbortSignal.timeout = (ms) => { asked.push(ms); return original.call(AbortSignal, Math.max(1, Math.round(ms / SCALE))); };
+  const pending = [];
+  AbortSignal.timeout = (ms) => {
+    const controller = new AbortController();
+    asked.push(ms);
+    pending.push(controller);
+    return controller.signal;
+  };
+  api.arrived = () => { for (const controller of pending.splice(0)) controller.abort(new DOMException("срок вышел", "TimeoutError")); };
   try { await run(asked); } finally { AbortSignal.timeout = original; }
 }
 
@@ -58,7 +67,7 @@ test("длинный опрос: срок попытки дольше его tim
 test("мост Codex: зависший Bot API — каждая попытка обрывается сроком, опрос ждёт дольше своего timeout", { timeout: 20_000 }, async () => {
   const api = await silentBotApi();
   try {
-    await withScaledTimeouts(async (asked) => {
+    await withTimeoutsOnArrival(api, async (asked) => {
       const tg = createBridgeTelegramApi("1:test", { base: api.url });
       assert.ok(isTimeout(await failureOf(tg.call("sendMessage", { chat_id: 1, text: "x" }))), "sendMessage оборван сроком");
       assert.ok(isTimeout(await failureOf(tg.call("getUpdates", { offset: 0, timeout: 25 }))), "getUpdates оборван сроком");
@@ -92,7 +101,7 @@ test("секретарь: зависший Bot API — опрос обрывае
       token: "111:TEST", knowledgeDir: dir, operatorChatId: "555", businessOwnerUsername: "owner",
       draftMode: false, maxParallel: 6, model: "x", schedule: { ...DEFAULT_CONFIG },
     }, () => {});
-    await withScaledTimeouts(async (asked) => {
+    await withTimeoutsOnArrival(api, async (asked) => {
       assert.ok(isTimeout(await failureOf(secretary.poll())), "опрос оборван сроком");
       assert.deepEqual(asked, [50_000 + LONG_POLL_GRACE_MS]);
     });
@@ -106,7 +115,7 @@ test("секретарь: зависший Bot API — опрос обрывае
 });
 
 test("негатив-контроль: клиент без сроков срока попытки не ставит — сроки выше задал отправитель", async () => {
-  await withScaledTimeouts(async (asked) => {
+  await withTimeoutsOnArrival({}, async (asked) => {
     let signal = "нет вызова";
     const fetchImpl = async (_url, init) => { signal = init.signal; return new Response(JSON.stringify({ ok: true, result: [] })); };
     await createTelegramApi("1:test", { fetchImpl, timeouts: NO_TIMEOUTS }).call("getUpdates", { timeout: 25 });

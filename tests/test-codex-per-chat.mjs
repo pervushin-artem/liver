@@ -286,7 +286,7 @@ test("мост: поток на чат, профили, свои папки, п�
     ];
     const bot = await startFakeBotApi({ username: ME });
     let bridge = startBridge(s, bot, script, { maxLiveChats: 2 });
-    await bridgeUp(s, bridge);
+    await bridgeUp(bridge);
     assert.equal(requests(s, "thread/start").length, 0, "потоки чатов начинаются перед первым ходом, не при запуске");
 
     // 1. Два чата — два потока; у гостя — ограниченный профиль.
@@ -389,7 +389,7 @@ test("мост: поток на чат, профили, свои папки, п�
     writeFileSync(join(s.stateDir, "chats", `dm-${GUEST}`, "thread.json"), JSON.stringify({ ...guestRecord, activeTurnId: "turn-lost", lastCompletedTurnId: guestRecord.lastCompletedTurnId ?? "turn-1" }));
     const before = readLog(s).length;
     bridge = startBridge(s, bot, script, { maxLiveChats: 2 });
-    await bridgeUp(s, bridge);
+    await bridgeUp(bridge);
     dm(bot, OWNER, "ПОТОМ после перезапуска");
     dm(bot, GUEST, "ПОТОМ гость после перезапуска");
     await until(() => textsTo(bot, GUEST).filter((text) => text === "потом").length >= 2, { what: () => `ответ гостю после перезапуска\n${bridge.output()}` });
@@ -420,7 +420,7 @@ test("мост: переход режимов — общий поток откл
     const s = setup(t);
     const bot = await startFakeBotApi({ username: ME });
     let bridge = startBridge(s, bot, [], { mode: "shared" });
-    await bridgeUp(s, bridge);
+    await bridgeUp(bridge);
     dm(bot, OWNER, "в общем режиме");
     await until(() => textsTo(bot, OWNER).length >= 1, { what: () => `ответ\n${bridge.output()}` });
     const sharedThread = bridgeState(s).threadId;
@@ -429,7 +429,7 @@ test("мост: переход режимов — общий поток откл
     await bridge.stop();
 
     bridge = startBridge(s, bot, [], { mode: "per-chat" });
-    await bridgeUp(s, bridge);
+    await bridgeUp(bridge);
     assert.equal(bridgeState(s).shared.threadId, sharedThread, "общий поток отложен");
     assert.equal(bridgeState(s).threadId, null);
     dm(bot, OWNER, "в сессии на чат");
@@ -440,7 +440,7 @@ test("мост: переход режимов — общий поток откл
 
     const before = readLog(s).length;
     bridge = startBridge(s, bot, [], { mode: "shared" });
-    await bridgeUp(s, bridge);
+    await bridgeUp(bridge);
     assert.equal(bridgeState(s).threadId, sharedThread, "общий поток вернулся");
     assert.equal(bridgeState(s).shared, null);
     assert.equal(existsSync(join(s.stateDir, "router", "status.json")), false, "статус прошлой «сессии на чат» убран");
@@ -457,7 +457,7 @@ test("мост: простой чата — поток выгружается (t
     // Простой — семь минут: срок с ровно такой паузой наступает, когда тест создаёт файл.
     const idlePassed = join(s.root, "idle-passed");
     const bridge = startBridge(s, bot, [], { idleMinutes: 7, timers: { [7 * 60_000]: { hold: idlePassed } } });
-    await bridgeUp(s, bridge);
+    await bridgeUp(bridge);
     dm(bot, GUEST, "первое");
     await until(() => textsTo(bot, GUEST).length >= 1, { what: () => `ответ\n${bridge.output()}` });
     const thread = threadRecord(s, `dm-${GUEST}`).threadId;
@@ -481,7 +481,7 @@ test("мост: самопроверка потока гостя, /status гос
     const bot = await startFakeBotApi({ username: ME });
     // 1. Ответ app-server называет у потока гостя не «только чтение» — поток не берётся, чат закрыт.
     let bridge = startBridge(s, bot, [{ threadSandbox: { type: "workspaceWrite" } }]);
-    await bridgeUp(s, bridge);
+    await bridgeUp(bridge);
     dm(bot, GUEST, "привет");
     await until(() => said(textsTo(bot, GUEST), "codex.chat.blocked"), { what: () => `гостю — чат закрыт\n${bridge.output()}` });
     await until(() => chatOf(s, `dm-${GUEST}`)?.state === "isolation-blocked", { what: () => `статус гостя\n${JSON.stringify(status(s))}` });
@@ -508,7 +508,7 @@ test("мост: самопроверка потока гостя, /status гос
     // 2. Обычный app-server: /status гостя — его песочница и его очередь.
     const LIMIT = "You've hit your usage limit.";
     bridge = startBridge(s, bot, [{ match: "ЛИМИТ", steps: [{ fail: LIMIT }] }]);
-    await bridgeUp(s, bridge);
+    await bridgeUp(bridge);
     dm(bot, GUEST, "первое");
     await until(() => textsTo(bot, GUEST).includes("ok"), { what: () => `ответ гостю\n${bridge.output()}` });
     dm(bot, GUEST, "/status");
@@ -536,7 +536,7 @@ test("мост: самопроверка потока гостя, /status гос
     await until(() => chatOf(s, `dm-${GUEST}`)?.state === "limit", { what: "гость — ЛИМИТ" });
     await bridge.stop();
     bridge = startBridge(s, bot, []);
-    await bridgeUp(s, bridge);
+    await bridgeUp(bridge);
     await until(() => status(s)?.pid === bridge.child.pid, { what: "статус нового моста" });
     assert.equal(chatOf(s, `dm-${GUEST}`).state, "limit", "лимит чата пережил перезапуск");
     assert.notEqual(chatOf(s, `dm-${OWNER}`).state, "limit", "чат, не упиравшийся в лимит, — без отметки");
@@ -603,7 +603,7 @@ test("мост DeepSeek в «сессии на чат»: шлюз перееха
     const bot = await startFakeBotApi({ username: ME });
     // «Печатает» — каждые 50 мс вместо 4 с: замолчало оно или нет, видно сразу.
     const bridge = startBridge(s, bot, script, { engine: "deepseek", timers: { 4000: { every: 50 } } });
-    await bridgeUp(s, bridge);
+    await bridgeUp(bridge);
     const appServers = () => requests(s, "initialize").length;
     await until(() => appServers() === 1, { what: () => `app-server на шлюзе\n${bridge.output()}` });
     const firstPort = daemon.state.deepseekPort;
@@ -673,7 +673,7 @@ test("мост: владелец видит все чаты агента и от
   ];
   const bot = await startFakeBotApi({ username: ME });
   const bridge = startBridge(s, bot, script);
-  await bridgeUp(s, bridge);
+  await bridgeUp(bridge);
   dm(bot, GUEST, "секрет гостя");
   await until(() => textsTo(bot, GUEST).includes("ok"), { what: () => `первый ответ гостю\n${bridge.output()}` });
   dm(bot, GUEST, "ГОСТЬ-ПРОБУЕТ");

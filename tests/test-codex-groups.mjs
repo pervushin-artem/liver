@@ -229,7 +229,7 @@ test("мост: app-server упал посреди инструмента — м
   const bridge = startBridge(s, bot, [
     { match: "СБОЙ-ПОД-ИНСТРУМЕНТОМ", steps: [{ tool: "TelegramReact", args: { emoji: "👍" }, noWait: true }, { exit: 1 }] },
   ]);
-  await bridgeUp(s, bridge);
+  await bridgeUp(bridge);
   const release = bot.holdMethod("setMessageReaction");
   bot.push({ message: { message_id: 1, date: 1, chat: { id: Number(OWNER), type: "private" }, from: { id: Number(OWNER), username: "owner" }, text: "СБОЙ-ПОД-ИНСТРУМЕНТОМ" } });
   await until(() => bot.sent("setMessageReaction").length === 1, { what: `инструмент начался\n${bridge.output()}` });
@@ -256,7 +256,7 @@ test("мост: группа в общем режиме — адресат, ко
       { match: "ЖДИ", steps: [{ waitFile: s.release }, { final: { message: "поздно" } }] },
       { match: "ПРИВЕТ-ЛИЧКА", steps: [{ final: { message: "ответ в личку" } }] },
     ]);
-    await bridgeUp(s, bridge);
+    await bridgeUp(bridge);
     let nextUpdateId = 0;
     const group = (from, body, { id, chat = -100, bot: isBot = false, username } = {}) => bot.push({ message: {
       message_id: id ?? ++nextUpdateId + 500, date: Math.floor(Date.now() / 1000), chat: { id: chat, type: "supergroup", title: chat === -100 ? "Team" : "Second" },
@@ -386,7 +386,7 @@ test("мост: финальный ответ в группе доходит, с
       { match: "БОЛТУН-3", steps: [{ say: "сверх-предела" }, { final: { message: "ИТОГ-3" } }] },
       { match: "ЖДИ-ПАУЗУ", steps: [{ waitFile: s.release }, { final: { message: "НЕ-ДОЙДЁТ" } }] },
     ], { botLoop: { maxConsecutive: 1, debounceMs: 0, replyBurst: 2, replyPer10Min: 20 } });
-    await bridgeUp(s, bridge);
+    await bridgeUp(bridge);
     let id = 600;
     const say = (text, from = GUEST, extra = {}) => bot.push({ message: {
       message_id: ++id, date: Math.floor(Date.now() / 1000), chat: { id: -100, type: "supergroup", title: "Team" },
@@ -442,7 +442,7 @@ test("мост: сбой в группе — участникам коротко
       { match: "ТАЙМЕРЫ-ВЛАДЕЛЬЦА", steps: [{ tool: "PanelTimers", args: { action: "list" } }, { final: { message: "список" } }] },
       { match: "ПОДДЕЛКА", steps: [{ final: { message: "" } }] },
     ]);
-    await bridgeUp(s, bridge);
+    await bridgeUp(bridge);
     let id = 700;
     const push = (chat, from, body, extraFrom = {}) => bot.push({ message: {
       message_id: ++id, date: Math.floor(Date.now() / 1000), chat: chat < 0 ? { id: chat, type: "supergroup", title: "Team" } : { id: chat, type: "private" },
@@ -493,7 +493,7 @@ test("мост: агент только для групп (личка пуста
     { match: "ТОЛЬКО-ГРУППА", steps: [{ final: { message: "ответ группе" } }] },
     { match: "ГРУППА-ПАДАЙ", steps: [{ fail: "СЕКРЕТ-СБОЯ" }] },
   ]);
-  await bridgeUp(s, bridge);
+  await bridgeUp(bridge);
   const push = (id, text) => bot.push({ message: { message_id: id, date: Math.floor(Date.now() / 1000), chat: { id: -100, type: "supergroup", title: "Team" }, from: { id: Number(GUEST), is_bot: false, username: "guest" }, ...mention(ME, text) } });
   push(801, "ТОЛЬКО-ГРУППА");
   await until(() => textsTo(bot, -100).includes("ответ группе"), { what: `ответ группе\n${bridge.output()}` });
@@ -517,7 +517,7 @@ test("мост, общий режим: данных агента для влад
       { match: "ГРУППА-СПРОСИ", steps: [{ tool: "owner_chats" }, { tool: "owner_history", args: { chat: `dm-${OWNER}` } }, { final: { message: "ответ группе" } }] },
       { match: "ВЛАДЕЛЕЦ-СПРОСИ", steps: [{ tool: "owner_chats" }, { tool: "owner_history", args: { chat: "grp-100" } }, { tool: "owner_history", args: { chat: "shared" } }, { tool: "owner_history", args: { chat: "grp-300" } }, { final: { message: "ответ владельцу" } }] },
     ]);
-    await bridgeUp(s, bridge);
+    await bridgeUp(bridge);
     const group = (id, chat, title, extra) => bot.push({ message: { message_id: id, date: Math.floor(Date.now() / 1000), chat: { id: chat, type: "supergroup", title }, from: { id: Number(GUEST), is_bot: false, username: "guest" }, ...extra } });
 
     // Бота добавили в группу без записи в списке, потом в ней его позвали: хода нет, группа отмечена.

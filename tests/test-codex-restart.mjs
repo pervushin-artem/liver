@@ -53,7 +53,7 @@ test("мост Codex: /restart — меню у владельца, отказы,
   const s = setup(t);
   const bot = await startFakeBotApi({ username: ME });
   const first = startBridge(s, bot);
-  await bridgeUp(s, first);
+  await bridgeUp(first);
 
   const menu = await until(() => bot.calls.find((c) => c.method === "setMyCommands"), { what: () => `меню бота\n${first.output()}` });
   assert.deepEqual(menu.body.scope, { type: "chat", chat_id: OWNER });
