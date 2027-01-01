@@ -5,7 +5,9 @@
 // окно ждёт до минуты: сколько страница рисуется, зависит от машины. quiet — и того, что страница получила все данные,
 // которые попросила: QUIET_MS подряд ни одного запроса к панели в пути. waitMs — пауза после этого; без ready и quiet она одна.
 // failOnce — путь ("/api/…"), первый запрос к которому обрывается, как при перезапуске сервера.
-// Отчёт: {pages: [{route, errors, text, dock, title, cut}]}; cut — сорван ли к этому времени запрос failOnce.
+// Отчёт: {pages: [{route, errors, text, dock, title, cut, reread}]}; cut — сорван ли к этому времени запрос failOnce;
+// reread — файлы страницы, которых она не получила и потому перечиталась сама (page-load.js): ошибки той её половины
+// — следствие, в errors их нет.
 // Или {errorPage: <data: URL>} — нажать ссылку страницы ошибки. Отчёт: {navigations, text}.
 const { app, BrowserWindow } = require("electron");
 const fs = require("node:fs");
@@ -74,8 +76,25 @@ app.whenReady().then(async () => {
     if (/^https?:/.test(details.url) && !/\/stream(?:$|\?)/.test(details.url)) pending.add(details.id);
     callback({});
   });
-  win.webContents.session.webRequest.onCompleted(done);
-  win.webContents.session.webRequest.onErrorOccurred(done);
+  // Скрипт или стиль, которого страница не получила, Chromium сам в console-message не сообщает: видно было бы
+  // только следствие («… is not a function»).
+  const part = ({ resourceType }) => resourceType === "script" || resourceType === "stylesheet";
+  const lost = (details, why) => {
+    if (!part(details)) return;
+    errors.push(`не загрузилось ${new URL(details.url).pathname}: ${why}`);
+    if (/^net::/.test(why)) half = `${new URL(details.url).pathname}: ${why}`;
+  };
+  // Сеть не отдала часть страницы: занятой Windows в CI не хватает места для соединения (ERR_NO_BUFFER_SPACE).
+  let half = "";
+  const reread = [];
+  win.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+    if (!half || !isMainFrame || isSameDocument) return;
+    reread.push(half);
+    half = "";
+    errors = [];
+  });
+  win.webContents.session.webRequest.onCompleted((details) => { done(details); if (details.statusCode >= 400) lost(details, details.statusCode); });
+  win.webContents.session.webRequest.onErrorOccurred((details) => { done(details); lost(details, details.error); });
   const quiet = () => pending.size === 0 && Date.now() - quietSince >= QUIET_MS;
   const pages = [];
   // Страница ошибки программы (desktop/tray-menu.mjs errorPage): кнопка «Попробовать снова»
@@ -96,6 +115,7 @@ app.whenReady().then(async () => {
   let step = "загрузка ссылки входа";
   let loadNote = "";
   const settle = async (route) => {
+    await until(() => !half && !win.webContents.isLoadingMainFrame(), "страница получена целиком").catch((error) => { throw new Error(`${error.message} (${half})`); });
     // Ошибка выражения — страница ещё перезагружается (вход меняет адрес): не готова.
     if (job.ready) await until(() => win.webContents.executeJavaScript(`((route) => Boolean(${job.ready}))(${JSON.stringify(route)})`).catch(() => false), `готовность страницы ${route}`);
     if (job.quiet) {
@@ -113,6 +133,8 @@ app.whenReady().then(async () => {
     });
     step = "ожидание после загрузки";
     await settle("/");
+    const unread = await win.webContents.executeJavaScript(`[...document.scripts].filter(({ src }) => src && !(performance.getEntriesByName(src)[0]?.decodedBodySize > 0)).map(({ src }) => src + " " + JSON.stringify(performance.getEntriesByName(src)[0] ?? null))`);
+    for (const script of unread) errors.push(`скрипт страницы пуст или не получен: ${script}`);
     // Нарушения CSP и необработанные ошибки — и из обработчиков страницы.
     await win.webContents.executeJavaScript(`
       window.__e2e = [];
@@ -133,7 +155,7 @@ app.whenReady().then(async () => {
       const text = await win.webContents.executeJavaScript("((document.querySelector('main') || {}).innerText || '').trim() || document.body.innerText", true).then((x) => String(x).slice(0, job.textMax ?? 400));
       const dock = await win.webContents.executeJavaScript("(() => { const d = document.querySelector('.term-dock'); return d && !d.hidden ? d.innerText : ''; })()");
       const title = await win.webContents.executeJavaScript("document.title");
-      pages.push({ route, errors: [...errors, ...inPage], text, dock: String(dock).slice(0, 2000), title: String(title), cut: Boolean(job.failOnce) && !failOnce });
+      pages.push({ route, errors: [...errors, ...inPage], text, dock: String(dock).slice(0, 2000), title: String(title), cut: Boolean(job.failOnce) && !failOnce, reread });
     }
   } catch (error) {
     pages.push({ route: "(load)", errors: [`${step}: ${String(error && error.stack || error)}`, ...(loadNote ? [loadNote] : []), `адрес окна: ${win.webContents.getURL().replace(/[?#].*$/, "")}`, ...errors], text: "" });

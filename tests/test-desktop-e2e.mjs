@@ -346,6 +346,14 @@ for (const failOnce of ["/api/i18n", "/api/state"]) test(`первый запр�
   assert.doesNotMatch(page.text, /Failed to fetch/, "ошибка ушла вместе с причиной");
 });
 
+// Браузер незагруженный скрипт молча пропускает: панель стояла бы наполовину мёртвой.
+for (const failOnce of ["/dash-agent.js", "/app-api.js", "/polls.js", "/style.css"]) test(`страница не получила свой файл (${failOnce}) — перечитывается сама и открывается целиком`, { skip, timeout: 180_000 }, async () => {
+  const [page] = await inApp(["/"], { settings: { language: "ru", consoles: "liver" }, failOnce });
+  assert.ok(page.reread.some((file) => file.startsWith(failOnce)), JSON.stringify(page.reread));
+  assert.deepEqual(page.errors, []);
+  assert.ok(page.text.trim().length > 0);
+});
+
 test("первые данные не приходят: человеку — понятная фраза, без словаря — на обоих языках; повтор её не перерисовывает", { skip, timeout: 180_000 }, async () => {
   const afterRoute = `(async () => {${PAGE}
     const main = document.querySelector("main"), real = window.api, seen = [];

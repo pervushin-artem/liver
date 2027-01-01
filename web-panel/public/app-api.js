@@ -60,6 +60,23 @@ function api(method, path, body) {
   return method === "GET" ? answer : LiverUnfinished.during(answer);
 }
 
+let asks = 0;
+/** Путь снимка → самый свежий ответ: { asked — номер вопроса, answer }. */
+const newestAnswers = new Map();
+/**
+ * Снимок, который страница спрашивает из нескольких мест (опрос, после действия, переход). Ответы
+ * приходят не в порядке вопросов: ответ на вопрос старше уже пришедшего вернул бы на страницу
+ * прошлое — вместо него возвращается тот, что свежее.
+ */
+async function newest(path) {
+  const asked = ++asks;
+  const answer = await api("GET", path);
+  const known = newestAnswers.get(path);
+  if (known?.asked > asked) return known.answer;
+  newestAnswers.set(path, { asked, answer });
+  return answer;
+}
+
 async function request(method, path, body) {
   const session = sessionNumber;
   const response = await fetch(path, {

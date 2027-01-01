@@ -4,7 +4,7 @@
 "use strict";
 
 async function refresh() {
-  state = await api("GET", "/api/state");
+  state = await newest("/api/state");
   globalThis.AgentDash.setEngines(state.engineCaps);
   // Название платформы — Liver; свой заголовок панели (panelTitle) — подписью рядом,
   // если владелец его задал. Прежний заголовок по умолчанию «Агенты» подписью не считается.
@@ -171,7 +171,7 @@ function actionLabel(id) { return fleet?.actions.find((a) => a.id === id)?.label
 function stateOf(code) { return fleet?.states.find((s) => s.code === code) ?? null; }
 
 async function refreshFleet() {
-  fleet = await api("GET", "/api/status");
+  fleet = await newest("/api/status");
   renderSupervisorInfo();
   if (typeof renderPause === "function") renderPause(); // pause.js
   return fleet;

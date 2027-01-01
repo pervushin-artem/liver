@@ -138,7 +138,7 @@ const SERVER = "ответ сервера: придёт заново";
 const WORKINGS = "внутреннее: таймер, подпись нарисованного";
 const FREE = {
   "app-wizard.js": { "timer": WORKINGS },
-  "app-api.js": { reloginUntil: WORKINGS, sessionNumber: WORKINGS, csrf: SERVER, state: SERVER, appName: WORKINGS },
+  "app-api.js": { reloginUntil: WORKINGS, sessionNumber: WORKINGS, asks: WORKINGS, newestAnswers: SERVER, csrf: SERVER, state: SERVER, appName: WORKINGS },
   "app-dom.js": { openTech: VIEW, "toast.*": WORKINGS },
   "app-guard.js": { noteCache: SERVER, state: SERVER, done: "диалог" },
   "app-disk.js": { offline: WORKINGS, starting: "запрос переезда: держит api()", shown: SERVER, layoutFollow: WORKINGS, layoutWatch: WORKINGS },
@@ -155,7 +155,8 @@ const FREE = {
   "card.js": Object.fromEntries([...["sel", "dismissed", "tab", "wide", "visible"].map((name) => [name, VIEW]),
     ...["activity", "chat", "timers", "history", "probe"].map((name) => [name, SERVER]),
     ...["chatFor", "timersFor", "timersAt", "timersBusy", "historyBusy", "historySig", "historyWant", "headSig", "tabsSig", "overviewSig", "chatActsSig", "messagesTimer"].map((name) => [name, WORKINGS])]),
-  "terminals.js": Object.fromEntries([...["open", "size", "view", "sel", "routerShown", "hostShown", "follow"].map((name) => [name, VIEW]),
+  "terminals.js": Object.fromEntries([["wanted", "консоль входа, которую покажет ближайший ответ со списком: дальше её держит special"],
+    ...["open", "size", "view", "sel", "routerShown", "hostShown", "follow"].map((name) => [name, VIEW]),
     ...["list", "typing", "ready", "feed", "feedKey"].map((name) => [name, SERVER]),
     ...["term", "fit", "stream", "streamFor", "host", "lastHuman", "sizeTimer", "lastSize", "asked", "dragging", "moved", "resumeFor", "pinFrame", "pinned", "document.*", "cardShown", "barSig", "footSig"].map((name) => [name, WORKINGS])]),
 };
@@ -329,8 +330,18 @@ test("обзор: начатое включение 2FA и ожидание ит
     let login = [{ id: "login-claude", title: "Claude" }];
     window.fetch = async (url, init) => (String(url) === "/api/terminals" ? new Response(JSON.stringify({ mode: "liver", supported: true, platform: "linux", typing: true, terminals: login }), { headers: { "content-type": "application/json" } })
       : String(url).startsWith("/api/terminals/") ? new Response("{}", { status: 404 }) : real(url, init));
+    // Опрос, начатый до входа, отвечает после: его список без консоли входа — уже прошлое. Посреди — обрыв связи.
+    const server = window.fetch;
+    const late = [];
+    window.fetch = (url, init) => (String(url) !== "/api/terminals" ? server(url, init)
+      : late.length === 0 ? new Promise((answer) => late.push(() => answer(new Response(JSON.stringify({ mode: "liver", supported: true, platform: "linux", typing: true, terminals: [] }), { headers: { "content-type": "application/json" } }))))
+        : late.length === 1 ? (late.push(null), Promise.reject(new TypeError("нет связи"))) : server(url, init));
+    window.dispatchEvent(new CustomEvent("liver:open-terminal", { detail: "another-login" }));
     window.dispatchEvent(new CustomEvent("liver:open-terminal", { detail: "login-claude" }));
     if (!await until(() => LiverUnfinished.held() === "console")) { held("console", "идёт вход"); return; }
+    late[0]();
+    await pause(300);
+    held("console", "пришёл ответ на прежний вопрос");
     const { visible } = LiverPolls;
     LiverPolls.visible = () => false;
     login = [];

@@ -48,6 +48,8 @@
   let sel = { agent: "", chat: "" };
   // Консоль без агента — вход в Claude на Linux и macOS (liver:open-terminal): свой заголовок.
   let special = "";
+  // Консоль без агента, которую просили показать: её ждут в следующем ответе со списком консолей.
+  let wanted = "";
   // «Сессия на чат»: служебная консоль роутера — только по ссылке, для поддержки.
   let routerShown = false;
   let feed = null, feedKey = "";
@@ -693,9 +695,12 @@
   }
 
   async function poll() {
+    const asked = wanted;
     try {
-      list = await api("GET", "/api/terminals");
-    } catch { return; }
+      list = await newest("/api/terminals");
+    } catch { return; } // связь оборвалась — следующий опрос
+    if (wanted && list.terminals.some((item) => item.id === wanted)) { special = wanted; wanted = ""; setOpen(true); }
+    else if (wanted === asked) wanted = ""; // спросили уже о ней, а её нет: вход кончился
     typing = Boolean(list.typing);
     if (!list.terminals.length) lastSize = "";
     paint();
@@ -746,12 +751,10 @@
 
   applyLayout();
   // Страница просит показать консоль без агента (вход в Claude на Linux и macOS): ящик
-  // разворачивается на неё со своим заголовком.
-  window.addEventListener("liver:open-terminal", async (event) => {
-    await poll();
-    if (!list.terminals.some((item) => item.id === event.detail)) return;
-    special = event.detail;
-    setOpen(true);
+  // разворачивается на неё со своим заголовком. Список не пришёл — покажет следующий опрос.
+  window.addEventListener("liver:open-terminal", (event) => {
+    wanted = event.detail;
+    poll();
   });
 
   i18nReady.then(() => {
