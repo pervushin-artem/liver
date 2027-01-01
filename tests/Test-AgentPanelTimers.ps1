@@ -70,6 +70,7 @@ try {
     function Start-AgentTabs { $script:calls.Add('BYPASS:Start-AgentTabs') }
     function Get-AgentStatusRows { $script:calls.Add('fresh-rows'); return @($sleepyRow) }
     function Get-ActiveRows([object[]]$Rows) { return @($Rows) }
+    function Update-AgentCodeChangedAt { $script:calls.Add('code-mark') }
     # Пауза агентов (agent-pause.ps1): во время паузы таймеры никого не поднимают.
     $script:fleetPaused = $false
     $script:portionStarting = $false
@@ -80,6 +81,7 @@ try {
     $script:timerInputs = @{}
     $notice = Invoke-PanelTimersSync @($sleepyRow)
     $trace = $script:calls -join ' | '
+    Assert-True 'отметка о коде обновлена до обмена: по ней узнают демона прежней версии' ($trace.StartsWith('code-mark | cli:panel-sync')) $trace
     Assert-True 'спящий передан планировщику как спящий' ((@($script:cliInputs['panel-sync'].sleeping) -join ',') -eq 'sleepy')
     Assert-True 'строки перечитаны перед запуском (устаревшая подняла бы дубль)' ($trace.Contains('fresh-rows | action:start:claude:sleepy'))
     Assert-True 'запуск — действием «start» пульта (замок, доступ, изоляция, токен)' ($trace.Contains('action:start:claude:sleepy'))

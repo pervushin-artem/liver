@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { AGENT_CODE_DIRS, agentCodeStamp, codeChangedAt, isOutdated } from "../console-core/agent-code.mjs";
+import { AGENT_CODE_DIRS, agentCodeStamp, codeChangedAt, currentCodeStamp, isOutdated, knownCodeStamp } from "../console-core/agent-code.mjs";
 
 function world() {
   const dir = mkdtempSync(join(tmpdir(), "ac-code-"));
@@ -39,10 +39,13 @@ test("момент смены: держится, пока код тот же; н
   const w = world();
   try {
     const t0 = new Date("2026-12-19T10:00:00Z");
+    assert.equal(knownCodeStamp(w.env), null, "отметки ещё нет");
     const first = codeChangedAt({ env: w.env, now: t0, root: w.root });
+    assert.deepEqual([knownCodeStamp(w.env), currentCodeStamp({ env: w.env, root: w.root })], Array(2).fill(agentCodeStamp(w.root)));
     assert.equal(first, t0.toISOString(), "первый запуск: код агентов неизвестен — все поднятые устарели");
     assert.equal(codeChangedAt({ env: w.env, now: new Date("2026-12-19T11:00:00Z"), root: w.root }), first, "тот же код — тот же момент");
     writeFileSync(join(w.root, "console-core", "agent-guide.md"), "правка");
+    assert.notEqual(knownCodeStamp(w.env), agentCodeStamp(w.root), "отметка без обхода файлов — прежняя");
     const later = new Date("2026-12-19T12:00:00Z");
     assert.equal(codeChangedAt({ env: w.env, now: later, root: w.root }), later.toISOString());
     assert.equal(isOutdated(Date.parse("2026-12-19T11:59:00Z"), later.toISOString()), true);

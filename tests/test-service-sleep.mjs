@@ -153,6 +153,18 @@ async function asleep(t, service) {
   t.started.length = 0;
 }
 
+test("отметка о коде обновляется и когда живых агентов нет — раньше, чем по ней сверяют демона таймеров; не чаще раза в минуту", () => withWorld(async (t) => {
+  const seen = [];
+  t.fleet = [];
+  const timers = { ensureDaemon() { seen.push("демон"); }, requests: () => [], waiting: () => false, clear() {}, fail() {}, reportSleeping() {} };
+  const service = t.make({ codeChanged: () => { seen.push("отметка"); return null; }, timers });
+  await t.step(service);
+  await t.step(service);
+  assert.deepEqual(seen, ["отметка", "демон", "демон"]);
+  await t.step(service, 60_000);
+  assert.deepEqual(seen.slice(3), ["отметка", "демон"]);
+}));
+
 test("устаревший агент (поднят до смены кода) засыпает после 5 минут простоя, свежий — после 30", () => withWorld(async (t) => {
   const service = t.make();
   for (const a of [t.cx, t.chat]) assert.equal((await t.command(service, "start", a.key)).ok, true);

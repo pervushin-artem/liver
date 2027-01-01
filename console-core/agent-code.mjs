@@ -18,7 +18,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { runtimeDir } from "./agent-status.mjs";
-import { writeFileAtomic } from "./fsutil.mjs";
+import { readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
 
 import { isMain } from "./platform/is-main.mjs";
 import { SUPERVISOR_POLICY } from "./supervisor-policy.mjs";
@@ -52,20 +52,26 @@ export function agentCodeStamp(root = ROOT) {
 
 export function agentCodeFile(env = process.env) { return join(runtimeDir(env), "agent-code.json"); }
 
-/**
- * Когда сменился код агентов (ISO). Отпечаток другой или его нет — отметка «сейчас».
- * Агент, поднятый раньше этого момента, — устаревший.
- */
-export function codeChangedAt({ env = process.env, now = new Date(), root = ROOT } = {}) {
+const savedMark = (env) => readJsonOrDefault(agentCodeFile(env), null); // нет — заведёт currentMark
+
+/** Отметка о коде на диске: { stamp, changedAt }. Отпечаток другой или его нет — записывается новая, «сейчас». */
+function currentMark({ env = process.env, now = new Date(), root = ROOT } = {}) {
   const stamp = agentCodeStamp(root);
-  const file = agentCodeFile(env);
-  let saved = null;
-  try { saved = JSON.parse(readFileSync(file, "utf8")); } catch { /* нет — заводим */ }
-  if (saved?.stamp === stamp && Number.isFinite(Date.parse(saved.changedAt))) return saved.changedAt;
-  const changedAt = now.toISOString();
-  writeFileAtomic(file, JSON.stringify({ stamp, changedAt }));
-  return changedAt;
+  const saved = savedMark(env);
+  if (saved?.stamp === stamp && Number.isFinite(Date.parse(saved.changedAt))) return saved;
+  const mark = { stamp, changedAt: now.toISOString() };
+  writeFileAtomic(agentCodeFile(env), JSON.stringify(mark));
+  return mark;
 }
+
+/** Когда сменился код агентов (ISO). Агент, поднятый раньше этого момента, — устаревший. */
+export const codeChangedAt = (options) => currentMark(options).changedAt;
+
+/** Отпечаток кода на диске; отметка обновлена. Долгий процесс панели называет им код, с которым поднят. */
+export const currentCodeStamp = (options) => currentMark(options).stamp;
+
+/** Отпечаток из отметки, без обхода файлов (её обновляют службы раз в минуту); отметки нет — null. */
+export const knownCodeStamp = (env = process.env) => savedMark(env)?.stamp ?? null;
 
 /** Устарел ли процесс, поднятый в startedMs (мс эпохи). Неизвестное время — нет: не будим зря. */
 export function isOutdated(startedMs, changedAtIso) {

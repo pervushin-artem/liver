@@ -12,6 +12,8 @@ import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
+import { agentCodeFile, currentCodeStamp } from "../console-core/agent-code.mjs";
+import { pidAlive } from "../console-core/platform/processes.mjs";
 import { LISTENER_NODE_FLAGS } from "../console-core/timer-listener-flags.mjs";
 import { createTimerBridge } from "../claude-router/timer-bridge.mjs";
 
@@ -733,7 +735,7 @@ function writeInput(dir, value) {
 
 // --- поверхность команды для агента (SEC: закрыть чтение секретов через поле задания) ---
 
-import { AGENT_ALLOWED_FLAGS, foreverHint } from "../console-core/timers-cli.mjs";
+import { AGENT_ALLOWED_FLAGS, ensureDaemon, foreverHint } from "../console-core/timers-cli.mjs";
 
 /** Запуск CLI как агент (лаунчер ставит AGENT_CONSOLE_AGENT_ID). */
 function asAgentCli(s, args) {
@@ -968,6 +970,60 @@ test("демон и слушатель живы по пульсу, а не по 
     assert.deepEqual([readListener("legacy", s.env).alive, readListener("legacy", s.env).sessionAlive], [true, true]);
     assert.ok(!staleEvents({ env: s.env }).some((e) => e.agent === "legacy"), "его события не уходят вводом в консоль");
   } finally { s.done(); }
+});
+
+test("демон с кодом прежней версии заменяется, с нынешним — нет; просроченное за время замены срабатывает один раз", () => {
+  const s = sandbox();
+  try {
+    const mark = (stamp) => { mkdirSync(dirname(agentCodeFile(s.env)), { recursive: true }); writeFileSync(agentCodeFile(s.env), JSON.stringify({ stamp, changedAt: T0.toISOString() })); };
+    const seen = [];
+    const ensure = (extra = {}) => ensureDaemon(s.env, { start: () => seen.push("start"), kill: (pid) => seen.push(pid), ...extra });
+    assert.deepEqual([ensure(), seen.splice(0)], [true, ["start"]], "никого нет");
+    claimDaemon(s.env, new Date(), { code: "old" });
+    assert.deepEqual([ensure(), seen.splice(0)], [false, []], "какой код нынешний, неизвестно — живого не трогают");
+    mark("old");
+    assert.deepEqual([ensure(), seen.splice(0)], [false, []], "код тот же");
+    mark("new");
+    assert.deepEqual([ensure(), seen.splice(0)], [true, [process.pid, "start"]], "код другой");
+    assert.deepEqual([heartbeat(s.env), readDaemon(s.env).alive], [false, false], "место свободно: прежний, даже если жив, выйдет сам");
+    claimDaemon(s.env, new Date());
+    assert.deepEqual([ensure({ kill: () => { throw Object.assign(new Error("нет прав"), { code: "EPERM" }); } }), seen.splice(0)], [true, ["start"]], "демон версии, которая кода не называла; сигнал не прошёл");
+    claimDaemon(s.env, new Date(), { code: "new" });
+    assert.deepEqual([ensure(), seen], [false, []], "новый — на месте");
+
+    // Срок подошёл, пока демона меняли; прежний и новый успели обойти хранилище оба.
+    fakeListening(s.env, "mail");
+    const timer = addTimer(hourly(), { env: s.env, caller: OPERATOR, now: T0 });
+    for (let i = 0; i < 2; i++) tick({ env: s.env, now: at(minutes(61)) });
+    assert.deepEqual(readInbox("mail", s.env).map((e) => e.timerId), [timer.id]);
+  } finally { s.done(); }
+});
+
+test("настоящий демон: код сменился — на его месте новый процесс с новым отпечатком, прежний снят", { timeout: 120_000 }, async () => {
+  const s = sandbox();
+  const wait = async (what, ready) => {
+    for (const end = Date.now() + 40_000; !ready();) { assert.ok(Date.now() < end, what); await new Promise((r) => setTimeout(r, 100)); }
+  };
+  const pids = [];
+  try {
+    const code = currentCodeStamp({ env: s.env });
+    assert.equal(ensureDaemon(s.env), true);
+    await wait("первый поднялся", () => readDaemon(s.env).alive);
+    const first = readDaemon(s.env);
+    pids.push(first.pid);
+    assert.equal(first.code, code);
+    assert.equal(ensureDaemon(s.env), false);
+    writeFileSync(agentCodeFile(s.env), JSON.stringify({ stamp: "другая версия", changedAt: new Date().toISOString() }));
+    assert.equal(ensureDaemon(s.env), true);
+    await wait("второй поднялся", () => readDaemon(s.env).alive && readDaemon(s.env).pid !== first.pid);
+    pids.push(readDaemon(s.env).pid);
+    assert.equal(readDaemon(s.env).code, code, "называет код, который на диске");
+    await wait("прежний снят", () => !pidAlive(first.pid));
+  } finally {
+    stopDaemon(s.env);
+    await wait("никого не осталось", () => !pids.some(pidAlive));
+    s.done();
+  }
 });
 
 test("агент завёл бессрочный таймер — спокойная подсказка про срок; владельцу и таймеру со сроком — ничего", () => {

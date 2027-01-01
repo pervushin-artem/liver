@@ -4,6 +4,8 @@
 # функции — состояние ($script:… и настройки) заводит launch-all.ps1 до первого вызова.
 
 function Invoke-PanelTimersSync([object[]]$Rows) {
+    # По отметке о коде обмен узнаёт демона прежней версии (ensureDaemon): она нужна и без сна, и без живых агентов.
+    Update-AgentCodeChangedAt
     $sleeping = @($Rows | Where-Object { [string]$_.StateCode -in @('sleeping', 'sleep-probe-failed') } | ForEach-Object { Get-RowAgentId $_ } | Where-Object { $_ })
     $sync = Invoke-TimersCli @('panel-sync') @{ sleeping = @($sleeping) }
     $script:panelTimersSync = $sync

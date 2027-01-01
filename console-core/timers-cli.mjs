@@ -16,9 +16,10 @@ import { fileURLToPath } from "node:url";
 
 import {
   addTimer, callerFromEnv, claimConsole, claimDaemon, clearStartRequest, deleteTimer, describeSchedule, failPending, fireNow, heartbeat,
-  listStartRequests, listTimers, markDelivered, parseEvery, parseMoment, readDaemon, readHistory, readListener,
+  listStartRequests, listTimers, markDelivered, parseEvery, parseMoment, readDaemon, readHistory, readListener, retireDaemon,
   releaseConsole, resolveAgent, staleEvents, tick, timersDir, updateTimer, writePanelState,
 } from "./timers.mjs";
+import { currentCodeStamp, knownCodeStamp } from "./agent-code.mjs";
 import { agentRoots, consoleHome, secretaryRoot } from "./paths.mjs";
 import { colleagueLine, listColleagues, mailResultText } from "./agent-mail.mjs";
 import { sendAgentMessageShown } from "./agent-mail-copy.mjs";
@@ -193,20 +194,26 @@ function output(options, value, human) {
   else if (!options["json-out"] && human) process.stdout.write(`${human}\n`);
 }
 
-/** Поднять демона, если живого нет. Живость — по пульсу (readDaemon): номер из файла после
+/** Поднять демона, если живого нет или он работает с прежним кодом: демон переживает и сервер, и службу, и
+ *  без замены новая версия до таймеров не дошла бы. Живость — по пульсу (readDaemon): номер из файла после
  *  перезагрузки мог достаться чужому процессу. */
-export function ensureDaemon(env = process.env) {
-  if (readDaemon(env).alive) return false;
+export function ensureDaemon(env = process.env, { start = startDaemon, kill } = {}) {
+  const code = knownCodeStamp(env);
+  if (readDaemon(env).alive && !(code && retireDaemon(env, code, { kill }))) return false;
+  start(env);
+  return true;
+}
+
+function startDaemon(env) {
   const child = spawn(process.execPath, [SELF, "daemon"], { detached: true, stdio: "ignore", windowsHide: true, env: nodeChildEnv(env) });
   // Без обработчика сбой запуска (Node обновили, прежнего пути нет) уронил бы вызвавшего.
   child.once("error", (error) => console.error(`таймеры: планировщик не запущен: ${error.message}`));
   child.unref();
-  return true;
 }
 
 async function runDaemon(env) {
   securePrivateRoots(env);
-  if (!claimDaemon(env, new Date(), { tickMs: TICK_MS })) return 0;   // уже работает — второй не нужен
+  if (!claimDaemon(env, new Date(), { tickMs: TICK_MS, code: currentCodeStamp({ env }) })) return 0;   // уже работает — второй не нужен
   const logFile = join(timersDir(env), "daemon.log");
   const log = (message) => { try { appendLog(logFile, `${new Date().toISOString()} ${message}\n`); } catch { /* журнал не важнее обхода */ } };
   log(`демон таймеров запущен, pid ${process.pid}`);

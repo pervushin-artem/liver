@@ -49,7 +49,7 @@ export {
 } from "./timers-store.mjs";
 export {
   DAEMON_TICK_MS, LISTENER_BEAT_MS, beatFresh, touchBeat, readListener, writePanelState,
-  readDaemon, claimDaemon, stopDaemon, heartbeat,
+  readDaemon, claimDaemon, retireDaemon, stopDaemon, heartbeat,
 } from "./timers-presence.mjs";
 export {
   AGENT_LIMITS, OPERATOR_LIMITS, parseEvery, parseMoment, scheduleFromInput, validateSchedule,

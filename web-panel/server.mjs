@@ -41,6 +41,7 @@ import { findExternalModels } from "../console-core/model-import.mjs";
 import { PROBE_TIMEOUT_MS, controlRequest, ensureModelServer, modelServerStatus, readModelServer, stopModelServer } from "../console-core/model-server/index.mjs";
 import { hasDeepseekKey, removeDeepseekKey, writeDeepseekKey } from "../console-core/deepseek.mjs";
 import { availableLanguages, loadMessages } from "../console-core/i18n.mjs";
+import { currentCodeStamp } from "../console-core/agent-code.mjs";
 import { ensureDaemon } from "../console-core/timers-cli.mjs";
 import { readAssets, watchCode } from "./build-stamp.mjs";
 import { peerIsSameUser } from "../console-core/platform/peer-owner.mjs";
@@ -184,8 +185,9 @@ if (isMain(import.meta.url)) {
     panel.startFfmpegEnsure();
   }
   // Планировщик таймеров живёт отдельным процессом и переживает и эту панель, и
-  // консольную; здесь лишь поднимаем его, если он не запущен.
-  try { ensureDaemon(process.env); } catch (error) { console.error(`timers: scheduler not started: ${error.message}`); }
+  // консольную; здесь его поднимают, если он не запущен, и меняют, если он с кодом прежней версии:
+  // отметка о коде — сначала, чтобы после перезапуска на новую версию не ждать службу.
+  try { currentCodeStamp({ env: process.env }); ensureDaemon(process.env); } catch (error) { console.error(`timers: scheduler not started: ${error.message}`); }
   // Библиотеки консолей агентов (Windows): версии, что на диске, — в фоне, сервер не ждёт.
   // Нет их — супервизор откроет агента вкладкой Windows Terminal, как раньше.
   import("../console-host/runtime.mjs").then(({ ensureRuntime }) => ensureRuntime({ env: process.env }))

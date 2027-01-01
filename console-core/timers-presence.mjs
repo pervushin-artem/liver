@@ -48,12 +48,12 @@ export function readDaemon(env = process.env) {
   return { ...info, fresh, alive: fresh && pidAlive(info.pid) };
 }
 
-/** Захват места демона. false — уже работает другой. */
-export function claimDaemon(env = process.env, now = new Date(), { tickMs = DAEMON_TICK_MS } = {}) {
+/** Захват места демона. false — уже работает другой. code — отпечаток кода, с которым он поднят (retireDaemon). */
+export function claimDaemon(env = process.env, now = new Date(), { tickMs = DAEMON_TICK_MS, code = null } = {}) {
   return withStoreLock(env, () => {
     const current = readDaemon(env);
     if (current.alive && current.pid !== process.pid) return false;
-    writeFileAtomic(daemonFile(env), JSON.stringify({ pid: process.pid, startedAt: now.toISOString(), tickMs }));
+    writeFileAtomic(daemonFile(env), JSON.stringify({ pid: process.pid, startedAt: now.toISOString(), tickMs, code }));
     return true;
   });
 }
@@ -68,6 +68,22 @@ export function stopDaemon(env = process.env, { kill = (pid) => process.kill(pid
   if (daemon.alive && daemon.pid) { try { kill(daemon.pid); stopped = true; } catch { /* уже вышел */ } }
   rmSync(daemonFile(env), { force: true });
   return stopped;
+}
+
+/**
+ * Снять живого демона, поднятого с другим кодом (code — отпечаток нынешнего). true — место свободно, нужен
+ * новый. Под замком хранилища: обход идёт под ним же, и посреди доставки демона не снимут. Просроченное за
+ * время замены сработает у нового демона один раз: срок сдвигает хранилище, а не процесс. Сигнал не прошёл
+ * (у демона другие права) — место всё равно свободно, и прежний уйдёт сам на ближайшем пульсе.
+ */
+export function retireDaemon(env, code, { kill } = {}) {
+  const outdated = () => { const daemon = readDaemon(env); return daemon.alive && daemon.code !== code; };
+  if (!outdated()) return false;
+  return withStoreLock(env, () => {
+    if (!outdated()) return false; // пока ждали замок, его сменил другой
+    stopDaemon(env, kill ? { kill } : {});
+    return true;
+  });
 }
 
 /** Пульс демона — время файла, без записи. false — место занял другой: демону пора выйти. */
