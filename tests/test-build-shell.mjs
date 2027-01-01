@@ -66,6 +66,17 @@ test("часть shell: архив и sha256 каждой цели; без ар�
   } finally { removeTestDir(dir); }
 });
 
+test("таблица установщика: часть shell — все цели одного номера, протокол тот же, что у панели", () => {
+  const { shell } = JSON.parse(read("tools/package-parts.json"));
+  assert.equal(shell.protocol, PROTOCOL, "протокол поменялся — нужна новая сборка оболочки и её часть в таблице");
+  assert.ok(shell.base.endsWith(`/runtime-shell-${shell.version}/`), shell.base);
+  for (const target of Object.keys(SHELL_TARGETS)) {
+    const [[url, sha256]] = partFiles(shell, target);
+    assert.equal(url, shell.base + archiveName(shell.version, target));
+    assert.match(sha256, /^[0-9a-f]{64}$/, target);
+  }
+});
+
 test("workflow: только вручную и при изменении оболочки, все пять целей, без кэша и без выкладки", () => {
   const workflow = read(".github/workflows/shell.yml");
   const [, triggers] = /^on:\n([\s\S]*?)^permissions:/m.exec(workflow);

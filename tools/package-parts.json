@@ -142,5 +142,30 @@
       "ffmpeg-n9.1-7-gb19b76de55-linuxarm64-lgpl-9.1.tar.xz",
       "73e935cda863b75a3b6d7ff9e4ce69c6a07620de345f6bca4d4a1052ae011f34"
     ]
+  },
+  "shell": {
+    "version": "0.1.0",
+    "protocol": 1,
+    "base": "https://github.com/pervushin-artem/liver/releases/download/runtime-shell-0.1.0/",
+    "win32-x64": [
+      "liver-shell-0.1.0-win32-x64.tar.gz",
+      "7aa1a356cc8c5b245254f6611c36340b00ceafaccf1f3b2d129994f4ba58c413"
+    ],
+    "darwin-arm64": [
+      "liver-shell-0.1.0-darwin-arm64.tar.gz",
+      "95b95aa46005d4006af379e79c2a38815c71573eb0eed66f980edfa10743fcc4"
+    ],
+    "darwin-x64": [
+      "liver-shell-0.1.0-darwin-x64.tar.gz",
+      "92b25456477742b359921a78a8f6c3db6921410ade54db8c3a14b0d667ff18c9"
+    ],
+    "linux-x64": [
+      "liver-shell-0.1.0-linux-x64.tar.gz",
+      "2d568263641f112c15deae0d5d96417f35e2b3dcd7c1afc652f28f19a6db1821"
+    ],
+    "linux-arm64": [
+      "liver-shell-0.1.0-linux-arm64.tar.gz",
+      "8f17ac44ca446b87af8eafb389b335facc82cc3d274a7191e4377aa510deb0b2"
+    ]
   }
 }
