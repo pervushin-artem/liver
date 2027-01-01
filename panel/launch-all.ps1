@@ -528,224 +528,235 @@ try {
     Show-InteractiveDashboard $rows $selectedIndex $notice
 
     $refreshAfter = $null
+    $passFailedAt = $null   # последний сбой прохода: о том же снова — после пяти минут без него
     $tickMilliseconds = Get-SupervisorTickMilliseconds $script:headless
     while ($true) {
-        $eventsReceived = $false
-        foreach ($agentEvent in @(Get-Event -ErrorAction SilentlyContinue | Where-Object {
-            $_.SourceIdentifier -like "$eventPrefix*"
-        })) {
-            Remove-Event -EventIdentifier $agentEvent.EventIdentifier -ErrorAction SilentlyContinue
-            $eventsReceived = $true
-        }
-        if ($eventsReceived) {
-            # Небольшая задержка нужна, чтобы bridge.pid/bot.pid успел появиться
-            # после файлового события старта. Это не периодический опрос.
-            $refreshAfter = (Get-Date).AddMilliseconds(350)
-        }
+        # Сбой прохода, который не поймала его часть, супервизор всех агентов не роняет: причина — в журнал, проход
+        # повторяется. Снимок для веба при этом стареет сам, и панель честно говорит, что супервизор не отвечает.
+        try {
+            $eventsReceived = $false
+            foreach ($agentEvent in @(Get-Event -ErrorAction SilentlyContinue | Where-Object {
+                $_.SourceIdentifier -like "$eventPrefix*"
+            })) {
+                Remove-Event -EventIdentifier $agentEvent.EventIdentifier -ErrorAction SilentlyContinue
+                $eventsReceived = $true
+            }
+            if ($eventsReceived) {
+                # Небольшая задержка нужна, чтобы bridge.pid/bot.pid успел появиться
+                # после файлового события старта. Это не периодический опрос.
+                $refreshAfter = (Get-Date).AddMilliseconds(350)
+            }
 
-        # Клавиши консоли. Здесь — только навигация; всё остальное — действие из
-        # каталога пульта (console-core/panel-actions.json), и исполняет его тот же
-        # Invoke-PanelAction, что и команды веб-панели.
-        if (-not $script:headless -and [Console]::KeyAvailable) {
-            $key = [Console]::ReadKey($true)
-            switch ([string]$key.Key) {
-                'UpArrow' {
-                    if ($rows.Count -gt 0) { $selectedIndex = ($selectedIndex - 1 + $rows.Count) % $rows.Count }
-                    Show-InteractiveDashboard $rows $selectedIndex $notice
-                }
-                'DownArrow' {
-                    if ($rows.Count -gt 0) { $selectedIndex = ($selectedIndex + 1) % $rows.Count }
-                    Show-InteractiveDashboard $rows $selectedIndex $notice
-                }
-                default {
-                    $selected = $(if ($rows.Count -gt 0) { $rows[$selectedIndex] } else { $null })
-                    $action = Resolve-ConsoleKeyAction ([string]$key.Key) ([bool]($selected -and (Test-RowAlive $selected)))
-                    $value = ''
-                    if ($action -eq 'model' -and $selected -and (Get-RowEngine $selected).liveModelSwitch) {
-                        $value = Read-ClaudeModelChoice $rows $selectedIndex
-                        if (-not $value) {
-                            $action = $null
-                            $notice = Get-PanelText 'ps.console.model_cancelled'
-                            Show-InteractiveDashboard $rows $selectedIndex $notice
-                        }
-                    }
-                    # Экран таймеров — только с клавиатуры: команда извне его не откроет.
-                    if ($action -eq 'timers') { $value = 'screen' }
-                    if ($action) {
-                        if ($action -in @('start', 'restart', 'model')) {
-                            # Строка могла устареть на секунды: запуск по ней поднял бы второй экземпляр.
-                            $script:processSnapshot = $null
-                            $rows = @(Get-AgentStatusRows)
-                            $selected = $(if ($rows.Count -gt 0) { $rows[[Math]::Min($selectedIndex, $rows.Count - 1)] } else { $null })
-                        }
-                        $result = Invoke-PanelActionSafely $action $selected $value $rows
-                        if ($result.Quit) { return }
-                        $notice = $result.Message
+            # Клавиши консоли. Здесь — только навигация; всё остальное — действие из
+            # каталога пульта (console-core/panel-actions.json), и исполняет его тот же
+            # Invoke-PanelAction, что и команды веб-панели.
+            if (-not $script:headless -and [Console]::KeyAvailable) {
+                $key = [Console]::ReadKey($true)
+                switch ([string]$key.Key) {
+                    'UpArrow' {
+                        if ($rows.Count -gt 0) { $selectedIndex = ($selectedIndex - 1 + $rows.Count) % $rows.Count }
                         Show-InteractiveDashboard $rows $selectedIndex $notice
-                        $refreshAfter = (Get-Date).AddMilliseconds($result.RefreshMs)
+                    }
+                    'DownArrow' {
+                        if ($rows.Count -gt 0) { $selectedIndex = ($selectedIndex + 1) % $rows.Count }
+                        Show-InteractiveDashboard $rows $selectedIndex $notice
+                    }
+                    default {
+                        $selected = $(if ($rows.Count -gt 0) { $rows[$selectedIndex] } else { $null })
+                        $action = Resolve-ConsoleKeyAction ([string]$key.Key) ([bool]($selected -and (Test-RowAlive $selected)))
+                        $value = ''
+                        if ($action -eq 'model' -and $selected -and (Get-RowEngine $selected).liveModelSwitch) {
+                            $value = Read-ClaudeModelChoice $rows $selectedIndex
+                            if (-not $value) {
+                                $action = $null
+                                $notice = Get-PanelText 'ps.console.model_cancelled'
+                                Show-InteractiveDashboard $rows $selectedIndex $notice
+                            }
+                        }
+                        # Экран таймеров — только с клавиатуры: команда извне его не откроет.
+                        if ($action -eq 'timers') { $value = 'screen' }
+                        if ($action) {
+                            if ($action -in @('start', 'restart', 'model')) {
+                                # Строка могла устареть на секунды: запуск по ней поднял бы второй экземпляр.
+                                $script:processSnapshot = $null
+                                $rows = @(Get-AgentStatusRows)
+                                $selected = $(if ($rows.Count -gt 0) { $rows[[Math]::Min($selectedIndex, $rows.Count - 1)] } else { $null })
+                            }
+                            $result = Invoke-PanelActionSafely $action $selected $value $rows
+                            if ($result.Quit) { return }
+                            $notice = $result.Message
+                            Show-InteractiveDashboard $rows $selectedIndex $notice
+                            $refreshAfter = (Get-Date).AddMilliseconds($result.RefreshMs)
+                        }
                     }
                 }
             }
-        }
 
-        # Команды веб-панели. Опрос каталога раз в 300 мс — один системный вызов,
-        # пока команд нет.
-        if ((Get-Date) -ge $script:nextCommandCheck) {
-            $script:nextCommandCheck = (Get-Date).AddMilliseconds(300)
-            $quitRequested = $false
-            foreach ($command in @(Read-PanelCommands $script:commandsDir $script:panelActions.Ids (Get-Date))) {
-                if ($command.Error) {
-                    Send-PanelCommandResult $command.Id $false $command.Error
-                    continue
+            # Команды веб-панели. Опрос каталога раз в 300 мс — один системный вызов,
+            # пока команд нет.
+            if ((Get-Date) -ge $script:nextCommandCheck) {
+                $script:nextCommandCheck = (Get-Date).AddMilliseconds(300)
+                $quitRequested = $false
+                foreach ($command in @(Read-PanelCommands $script:commandsDir $script:panelActions.Ids (Get-Date))) {
+                    if ($command.Error) {
+                        Send-PanelCommandResult $command.Id $false $command.Error
+                        continue
+                    }
+                    if ($command.Action -in @('start', 'restart', 'model')) {
+                        $script:processSnapshot = $null
+                        $rows = @(Get-AgentStatusRows)
+                    }
+                    $target = $(if ($command.Target) { Find-RowByKey $rows $command.Target } else { $null })
+                    $result = Invoke-PanelActionSafely $command.Action $target $command.Value $rows
+                    Send-PanelCommandResult $command.Id $result.Ok $result.Message
+                    if ($result.Quit) { $quitRequested = $true }
+                    $notice = $result.Message
+                    $refreshAfter = (Get-Date).AddMilliseconds($result.RefreshMs)
                 }
-                if ($command.Action -in @('start', 'restart', 'model')) {
-                    $script:processSnapshot = $null
-                    $rows = @(Get-AgentStatusRows)
+                if ($quitRequested) { return }
+                try { $pauseNotice = Invoke-AgentPauseTick $rows; if ($pauseNotice) { $notice = $pauseNotice; $refreshAfter = (Get-Date).AddMilliseconds(700) } } catch { Write-SupervisorLog "pause: $($_.Exception.Message)" }
+                # Реестр поменяли в вебе — пересчитать сразу, даже когда флот стоит
+                # без живых агентов и периодического пересчёта нет.
+                if (-not $refreshAfter -and (Test-RegistryChanged)) { $refreshAfter = Get-Date }
+                if ((Get-Date) -ge $script:nextResultsCleanup) {
+                    $script:nextResultsCleanup = (Get-Date).AddMinutes(1)
+                    Remove-StalePanelResults $script:resultsDir (Get-Date)
                 }
-                $target = $(if ($command.Target) { Find-RowByKey $rows $command.Target } else { $null })
-                $result = Invoke-PanelActionSafely $command.Action $target $command.Value $rows
-                Send-PanelCommandResult $command.Id $result.Ok $result.Message
-                if ($result.Quit) { $quitRequested = $true }
-                $notice = $result.Message
-                $refreshAfter = (Get-Date).AddMilliseconds($result.RefreshMs)
             }
-            if ($quitRequested) { return }
-            try { $pauseNotice = Invoke-AgentPauseTick $rows; if ($pauseNotice) { $notice = $pauseNotice; $refreshAfter = (Get-Date).AddMilliseconds(700) } } catch { Write-SupervisorLog "pause: $($_.Exception.Message)" }
-            # Реестр поменяли в вебе — пересчитать сразу, даже когда флот стоит
-            # без живых агентов и периодического пересчёта нет.
-            if (-not $refreshAfter -and (Test-RegistryChanged)) { $refreshAfter = Get-Date }
-            if ((Get-Date) -ge $script:nextResultsCleanup) {
-                $script:nextResultsCleanup = (Get-Date).AddMinutes(1)
-                Remove-StalePanelResults $script:resultsDir (Get-Date)
-            }
-        }
 
-        if ($refreshAfter -and (Get-Date) -ge $refreshAfter) {
-            $script:processSnapshot = $null
-            $newRows = @(Get-AgentStatusRows)
-            # Агент вышел, а его лаунчер завис на уборке: снять, иначе замок не даст поднять агента.
-            try { if ((Stop-StuckLaunchers $newRows { Send-SupervisorPulse }) -gt 0) { $newRows = @(Get-AgentStatusRows) } }
-            catch { Write-SupervisorLog "stuck launchers: $($_.Exception.Message)" }
-
-            # Оборванного агента панель поднимает сама: оператор может отойти от
-            # компьютера, а сессия будет стоять ровно до его возвращения.
-            $wakeNotice = $(if (Test-FleetPaused) { '' } else { Invoke-AgentAutoWake (Get-ActiveRows $newRows) })
-            if ($wakeNotice) {
-                $newRows = @(Get-AgentStatusRows)  # в статусе появился счётчик попыток
-                $notice = $wakeNotice
-            }
-            # Упавшего секретаря тоже поднимает панель: сообщением его не разбудить.
-            $reviveNotice = ''
-            try { $reviveNotice = $(if (Test-FleetPaused) { '' } else { Invoke-SecretaryWatch (Select-RowsNotHeldByPause $newRows) }) }
-            catch { $reviveNotice = Get-PanelText 'ps.notice.secretary_watch_failed' @{ error = $_.Exception.Message } }
-            if ($reviveNotice) {
+            if ($refreshAfter -and (Get-Date) -ge $refreshAfter) {
                 $script:processSnapshot = $null
                 $newRows = @(Get-AgentStatusRows)
-                $notice = $reviveNotice
+                # Агент вышел, а его лаунчер завис на уборке: снять, иначе замок не даст поднять агента.
+                try { if ((Stop-StuckLaunchers $newRows { Send-SupervisorPulse }) -gt 0) { $newRows = @(Get-AgentStatusRows) } }
+                catch { Write-SupervisorLog "stuck launchers: $($_.Exception.Message)" }
+
+                # Оборванного агента панель поднимает сама: оператор может отойти от
+                # компьютера, а сессия будет стоять ровно до его возвращения.
+                $wakeNotice = $(if (Test-FleetPaused) { '' } else { Invoke-AgentAutoWake (Get-ActiveRows $newRows) })
+                if ($wakeNotice) {
+                    $newRows = @(Get-AgentStatusRows)  # в статусе появился счётчик попыток
+                    $notice = $wakeNotice
+                }
+                # Упавшего секретаря тоже поднимает панель: сообщением его не разбудить.
+                $reviveNotice = ''
+                try { $reviveNotice = $(if (Test-FleetPaused) { '' } else { Invoke-SecretaryWatch (Select-RowsNotHeldByPause $newRows) }) }
+                catch { $reviveNotice = Get-PanelText 'ps.notice.secretary_watch_failed' @{ error = $_.Exception.Message } }
+                if ($reviveNotice) {
+                    $script:processSnapshot = $null
+                    $newRows = @(Get-AgentStatusRows)
+                    $notice = $reviveNotice
+                }
+                $newSignature = Get-StatusSignature $newRows
+                $script:latestRows = $newRows
+                Send-ShadowPass $newRows
+                if ($newSignature -ne $lastSignature) { Publish-PanelStatus $newRows $notice }
+                if ($newSignature -ne $lastSignature -or $notice) {
+                    $rows = $newRows
+                    $lastSignature = $newSignature
+                    $notice = ''
+                    # Список агентов может измениться (Codex-папки читаются с диска):
+                    # без этого выбор уезжает за границу массива и Enter падает.
+                    if ($rows.Count -eq 0) { $selectedIndex = 0 }
+                    elseif ($selectedIndex -ge $rows.Count) { $selectedIndex = $rows.Count - 1 }
+                    Set-AgentProcessSubscriptions $rows
+                    Show-InteractiveDashboard $rows $selectedIndex
+                }
+                $refreshAfter = $null
             }
-            $newSignature = Get-StatusSignature $newRows
-            $script:latestRows = $newRows
-            Send-ShadowPass $newRows
-            if ($newSignature -ne $lastSignature) { Publish-PanelStatus $newRows $notice }
-            if ($newSignature -ne $lastSignature -or $notice) {
-                $rows = $newRows
-                $lastSignature = $newSignature
-                $notice = ''
-                # Список агентов может измениться (Codex-папки читаются с диска):
-                # без этого выбор уезжает за границу массива и Enter падает.
-                if ($rows.Count -eq 0) { $selectedIndex = 0 }
-                elseif ($selectedIndex -ge $rows.Count) { $selectedIndex = $rows.Count - 1 }
-                Set-AgentProcessSubscriptions $rows
-                Show-InteractiveDashboard $rows $selectedIndex
+
+            # Сверка списков доступа с одобренными — раз в две минуты (зовёт node).
+            if ((Get-Date) -ge $script:accessGuardNext) {
+                $guardBefore = $script:accessGuardLine
+                try { Update-AccessGuardLine } catch { $script:accessGuardLine = Get-PanelText 'ps.access.check_error' @{ error = $_.Exception.Message } }
+                if ($script:accessGuardLine -ne $guardBefore) { Show-InteractiveDashboard $rows $selectedIndex $notice }
             }
-            $refreshAfter = $null
-        }
 
-        # Сверка списков доступа с одобренными — раз в две минуты (зовёт node).
-        if ((Get-Date) -ge $script:accessGuardNext) {
-            $guardBefore = $script:accessGuardLine
-            try { Update-AccessGuardLine } catch { $script:accessGuardLine = Get-PanelText 'ps.access.check_error' @{ error = $_.Exception.Message } }
-            if ($script:accessGuardLine -ne $guardBefore) { Show-InteractiveDashboard $rows $selectedIndex $notice }
-        }
-
-        # Сон и пробуждение. Запросы к Telegram уходят асинхронно, поэтому вызов
-        # на каждом тике стоит доли миллисекунды: здесь только снятие готовых
-        # ответов и постановка новых.
-        # Сон и расписание — вспомогательные подсистемы. Их сбой не должен
-        # закрывать пульт: 03.09.2026 пустое исключение внутри пробы уронило всю
-        # панель, и оператор остался без управления флотом из-за одного
-        # неудачного сетевого запроса.
-        # Включённые строки — один раз на тик: ими пользуются все подсистемы ниже.
-        $activeRows = Get-ActiveRows $rows
-        $sleepNotice = ''
-        try { if (-not (Test-FleetPaused)) { $sleepNotice = Update-AgentSleep (Select-RowsNotHeldByPause $activeRows) } }
-        catch { $sleepNotice = Get-PanelText 'ps.notice.sleep_failed' @{ error = $_.Exception.Message } }
-        if ($sleepNotice) {
-            $notice = $sleepNotice
-            $refreshAfter = (Get-Date).AddMilliseconds(700)
-        }
-
-        # Расписание. Пересмотр раз в минуту — он читает транскрипты и зовёт node,
-        # это дорого для тика цикла. Доставка проверяется на каждом тике: она
-        # состоит из сравнений по памяти, пока доставлять нечего.
-        if ((Get-Date) -ge $script:scheduleNextSweep -and -not (Test-FleetPaused)) {
-            $script:scheduleNextSweep = (Get-Date).AddSeconds($scheduleSweepSeconds)
-            $sweepNotice = ''
-            try { $sweepNotice = Invoke-ScheduleSweep $activeRows }
-            catch { $sweepNotice = Get-PanelText 'ps.notice.schedule_sweep_failed' @{ error = $_.Exception.Message } }
-            if ($sweepNotice) { $notice = $sweepNotice }
-        }
-        # Таймеры панели: раз в 30 с — сообщить, кто спит, поднять к сроку, доставить
-        # сессиям без слушателя и заодно убедиться, что планировщик жив.
-        if ((Get-Date) -ge $script:panelTimersNextSync) {
-            $script:panelTimersNextSync = (Get-Date).AddSeconds($panelTimersSyncSeconds)
-            $timersNotice = ''
-            try { $timersNotice = Invoke-PanelTimersSync $activeRows }
-            catch { $timersNotice = Get-PanelText 'ps.notice.timers_failed' @{ error = $_.Exception.Message } }
-            if ($timersNotice) { $notice = $timersNotice; $refreshAfter = (Get-Date).AddMilliseconds(700) }
-        }
-        if ((Get-Date) -ge $script:modelServerNextEnsure -and -not (Test-FleetPaused)) {
-            $script:modelServerNextEnsure = (Get-Date).AddSeconds($modelServerEnsureSeconds)
-            try { $null = Invoke-ModelServerEnsure; $script:modelServerLastError = '' }
-            catch {
-                # Сбой сервера моделей пульт не закрывает и в каждой строке не повторяется.
-                $text = [string]$_.Exception.Message
-                if ($text -ne $script:modelServerLastError) { Write-SupervisorLog "model server: $text" }
-                $script:modelServerLastError = $text
+            # Сон и пробуждение. Запросы к Telegram уходят асинхронно, поэтому вызов
+            # на каждом тике стоит доли миллисекунды: здесь только снятие готовых
+            # ответов и постановка новых.
+            # Сон и расписание — вспомогательные подсистемы. Их сбой не должен
+            # закрывать пульт: 03.09.2026 пустое исключение внутри пробы уронило всю
+            # панель, и оператор остался без управления флотом из-за одного
+            # неудачного сетевого запроса.
+            # Включённые строки — один раз на тик: ими пользуются все подсистемы ниже.
+            $activeRows = Get-ActiveRows $rows
+            $sleepNotice = ''
+            try { if (-not (Test-FleetPaused)) { $sleepNotice = Update-AgentSleep (Select-RowsNotHeldByPause $activeRows) } }
+            catch { $sleepNotice = Get-PanelText 'ps.notice.sleep_failed' @{ error = $_.Exception.Message } }
+            if ($sleepNotice) {
+                $notice = $sleepNotice
+                $refreshAfter = (Get-Date).AddMilliseconds(700)
             }
-        }
-        $deliveryNotice = ''
-        try { if (-not (Test-FleetPaused)) { $deliveryNotice = Invoke-ScheduleDelivery $activeRows } }
-        catch { $deliveryNotice = Get-PanelText 'ps.notice.schedule_delivery_failed' @{ error = $_.Exception.Message } }
-        if ($script:consoleInputs.Count -gt 0) { Clear-AbandonedConsoleInputs $script:consoleInputs (Get-Date) }
-        if ($script:timerInputs.Count -gt 0) {
-            try { $injectNotice = Update-TimerConsoleInputs (Get-Date); if ($injectNotice) { $deliveryNotice = $injectNotice } }
-            catch { $deliveryNotice = Get-PanelText 'ps.notice.timers_failed' @{ error = $_.Exception.Message } }
-        }
-        if ($deliveryNotice) {
-            $notice = $deliveryNotice
-            $refreshAfter = (Get-Date).AddMilliseconds(700)
-        }
 
-        # Событий процессов недостаточно: переход «работает → простаивает» не
-        # порождает ни одного события Windows — агент просто перестаёт считать.
-        # Поэтому пока хоть кто-то жив, состояние пересчитывается раз в 4 секунды.
-        #
-        # При включённом сне пересчёт нужен и когда живых нет вовсе: иначе спящий
-        # флот замер бы на старой картинке, а разбуженный агент не появился бы в
-        # таблице до первого нажатия клавиши.
-        # Секретари — тоже: упавшего замечает только пересчёт, и он нужен даже когда
-        # живых нет вовсе, а сон выключен.
-        if (-not $refreshAfter -and ((Test-AnyRowOccupied $rows) -or
-                $script:sleepEnabled -or $script:schedulePending.Count -gt 0 -or $script:secretaryBots.Count -gt 0)) {
+            # Расписание. Пересмотр раз в минуту — он читает транскрипты и зовёт node,
+            # это дорого для тика цикла. Доставка проверяется на каждом тике: она
+            # состоит из сравнений по памяти, пока доставлять нечего.
+            if ((Get-Date) -ge $script:scheduleNextSweep -and -not (Test-FleetPaused)) {
+                $script:scheduleNextSweep = (Get-Date).AddSeconds($scheduleSweepSeconds)
+                $sweepNotice = ''
+                try { $sweepNotice = Invoke-ScheduleSweep $activeRows }
+                catch { $sweepNotice = Get-PanelText 'ps.notice.schedule_sweep_failed' @{ error = $_.Exception.Message } }
+                if ($sweepNotice) { $notice = $sweepNotice }
+            }
+            # Таймеры панели: раз в 30 с — сообщить, кто спит, поднять к сроку, доставить
+            # сессиям без слушателя и заодно убедиться, что планировщик жив.
+            if ((Get-Date) -ge $script:panelTimersNextSync) {
+                $script:panelTimersNextSync = (Get-Date).AddSeconds($panelTimersSyncSeconds)
+                $timersNotice = ''
+                try { $timersNotice = Invoke-PanelTimersSync $activeRows }
+                catch { $timersNotice = Get-PanelText 'ps.notice.timers_failed' @{ error = $_.Exception.Message } }
+                if ($timersNotice) { $notice = $timersNotice; $refreshAfter = (Get-Date).AddMilliseconds(700) }
+            }
+            if ((Get-Date) -ge $script:modelServerNextEnsure -and -not (Test-FleetPaused)) {
+                $script:modelServerNextEnsure = (Get-Date).AddSeconds($modelServerEnsureSeconds)
+                try { $null = Invoke-ModelServerEnsure; $script:modelServerLastError = '' }
+                catch {
+                    # Сбой сервера моделей пульт не закрывает и в каждой строке не повторяется.
+                    $text = [string]$_.Exception.Message
+                    if ($text -ne $script:modelServerLastError) { Write-SupervisorLog "model server: $text" }
+                    $script:modelServerLastError = $text
+                }
+            }
+            $deliveryNotice = ''
+            try { if (-not (Test-FleetPaused)) { $deliveryNotice = Invoke-ScheduleDelivery $activeRows } }
+            catch { $deliveryNotice = Get-PanelText 'ps.notice.schedule_delivery_failed' @{ error = $_.Exception.Message } }
+            if ($script:consoleInputs.Count -gt 0) { Clear-AbandonedConsoleInputs $script:consoleInputs (Get-Date) }
+            if ($script:timerInputs.Count -gt 0) {
+                try { $injectNotice = Update-TimerConsoleInputs (Get-Date); if ($injectNotice) { $deliveryNotice = $injectNotice } }
+                catch { $deliveryNotice = Get-PanelText 'ps.notice.timers_failed' @{ error = $_.Exception.Message } }
+            }
+            if ($deliveryNotice) {
+                $notice = $deliveryNotice
+                $refreshAfter = (Get-Date).AddMilliseconds(700)
+            }
+
+            # Событий процессов недостаточно: переход «работает → простаивает» не
+            # порождает ни одного события Windows — агент просто перестаёт считать.
+            # Поэтому пока хоть кто-то жив, состояние пересчитывается раз в 4 секунды.
+            #
+            # При включённом сне пересчёт нужен и когда живых нет вовсе: иначе спящий
+            # флот замер бы на старой картинке, а разбуженный агент не появился бы в
+            # таблице до первого нажатия клавиши.
+            # Секретари — тоже: упавшего замечает только пересчёт, и он нужен даже когда
+            # живых нет вовсе, а сон выключен.
+            if (-not $refreshAfter -and ((Test-AnyRowOccupied $rows) -or
+                    $script:sleepEnabled -or $script:schedulePending.Count -gt 0 -or $script:secretaryBots.Count -gt 0)) {
+                $refreshAfter = (Get-Date).AddSeconds(4)
+            }
+
+            Receive-ShadowAnswer   # не ждёт: ответ берётся, когда готов
+
+            # Пульс снимка: веб отличает живой супервизор от упавшего по свежести.
+            if (((Get-Date) - $script:lastPublishAt).TotalSeconds -ge $statusHeartbeatSeconds) {
+                Publish-PanelStatus $script:latestRows
+            }
+            if ($passFailedAt -and ((Get-Date) - $passFailedAt).TotalMinutes -ge 5) { Clear-SupervisorProblem 'pass'; $passFailedAt = $null }
+        }
+        catch {
+            [void](Write-SupervisorProblem 'pass' 'ps.log.pass_failed' @{ error = "$($_.Exception.Message) $($_.InvocationInfo.PositionMessage)" })
+            $passFailedAt = Get-Date
             $refreshAfter = (Get-Date).AddSeconds(4)
-        }
-
-        Receive-ShadowAnswer   # не ждёт: ответ берётся, когда готов
-
-        # Пульс снимка: веб отличает живой супервизор от упавшего по свежести.
-        if (((Get-Date) - $script:lastPublishAt).TotalSeconds -ge $statusHeartbeatSeconds) {
-            Publish-PanelStatus $script:latestRows
         }
 
         Start-Sleep -Milliseconds $tickMilliseconds

@@ -5,11 +5,12 @@
 
 # Строка агента, чей каталог не определить (негодный проект в реестре): путей нет, процесса
 # нет, состояние «закрыт» (как у службы Linux и macOS); Problem — причина, ею отвечают команды.
-# Сон, расписание и таймеры такую строку не видят (Get-ActiveRows).
+# Сон, расписание и таймеры такую строку не видят (Get-ActiveRows). Такая же — у агента, чью строку
+# не собрать, когда прошлой нет (Get-GuardedStatusRow).
 function New-BrokenAgentRow([int]$Index, [string]$Engine, [string]$Name, [string]$Role, [bool]$Enabled, [string]$Project, [string]$Problem) {
     return [pscustomobject]@{
         Индекс = $Index; Kind = $Engine; Key = ('{0}:{1}' -f $Engine, $Name); StateCode = 'closed'; LastActivity = $null; Chats = $null
-        Провайдер = [string](Get-EngineInfo $Engine).label; Бот = $Name; Роль = $Role; Модель = ''; Статус = (Get-AgentStateLabel 'closed')
+        Провайдер = $(if ($Engine -eq 'secretary') { 'Секретарь' } else { [string](Get-EngineInfo $Engine).label }); Бот = $Name; Роль = $Role; Модель = ''; Статус = (Get-AgentStateLabel 'closed')
         PID = '-'; Действие = ''; Dir = $null; Title = $Name; Launcher = $null; Arguments = @(); Disabled = (-not $Enabled); Project = $Project
         ProcessId = 0; ProcessIds = @(); ПамятьМб = 0; ModelId = ''; ВнеВкладки = $false; ApiStall = $null; LimitUntil = $null; ChannelUp = $false; Problem = $Problem
     }
@@ -23,9 +24,278 @@ function Format-AgentModelCell([string]$Engine, [string]$ModelLabel, [string]$Ef
     return ('{0} · {1}' -f $ModelLabel, $Effort)
 }
 
+# Строка агента Claude.
+function Get-ClaudeStatusRow($Bot, [int]$AgentIndex, $MemorySnapshot, $ChildIndex) {
+    $dir = $bot.StateDir
+    $info = Get-ClaudeAgentInfo $dir
+    $process = $(if ($info.Primary) { $info.Primary.Process } else { $null })
+    $modelId = Get-ClaudeConfiguredModel $dir $bot.DefaultModel
+    $modelLabel = Get-ClaudeModelLabel $modelId
+
+    # Порядок важен: сначала аномалии, которые оператор должен увидеть и
+    # устранить, и только потом обычная пара «работает / простаивает».
+    # Состояние — КОД из console-core/agent-states.json; подпись берётся
+    # оттуда же (Get-AgentStateLabel), её же показывает веб-панель.
+    $state = 'closed'
+    $stateArgs = @()
+    $apiStall = $null
+    $stallKind = $null
+    $limit = $null
+    $helpers = $false
+    if ($process) { $script:launchRequestedAt.Remove($dir) } else { $script:channelLostAt.Remove($dir) }
+    if ($info.Duplicates -gt 0) { $state = 'duplicate'; $stateArgs = @($info.Duplicates + 1) }
+    # Выключенный в реестре — не «спит»: сам он не поднимется ни на сообщение,
+    # ни к сроку задания, и путать эти состояния нельзя.
+    elseif (-not $process -and -not $bot.Enabled) { $state = 'disabled' }
+    elseif (-not $process -and $script:accessBlocked[('claude:{0}' -f $bot.Dir)]) { $state = 'access-blocked' }
+    elseif (-not $process) { $state = (Get-SleepStatusCode $dir) }
+    # Канал пропал на миг (плагин переподключается, сессия только встала) — не тревога.
+    elseif (Test-ChannelLossConfirmed $script:channelLostAt $dir ([bool]$info.ChannelAlive) (Get-Date)) { $state = $(if (Test-ClaudeTrustPromptLikely $bot.Dir) { 'trust-prompt' } else { 'no-channel' }) }
+    elseif ($info.RouterStatus) {
+        # Режим «сессия на чат»: состояние агента — худшее из состояний его чатов.
+        $chatStates = @($info.RouterStatus.chats | ForEach-Object { [string]$_.state })
+        if ($chatStates -contains 'isolation-blocked') { $state = 'isolation-blocked' }
+        elseif ($chatStates -contains 'loop-paused') { $state = 'loop-paused' }
+        elseif ($chatStates -contains 'permission-wait') { $state = 'permission-wait' }
+        # Лимит подписки общий для всех чатов агента: упёрся один — упрётся любой.
+        elseif ($chatStates -contains 'limit') {
+            $state = 'limit'
+            $untils = @($info.RouterStatus.chats | Where-Object { [string]$_.state -eq 'limit' -and $_.limitUntil } | ForEach-Object { [string]$_.limitUntil } | Sort-Object)
+            $limit = [pscustomobject]@{ at = $null; until = $(if ($untils.Count) { $untils[-1] } else { $null }) }
+        }
+        elseif ($chatStates -contains 'working') { $state = 'working' }
+        elseif ($chatStates -contains 'queued') { $state = 'queued' }
+        else { $state = 'idle' }
+    }
+    # Роутер без свежего status.json (поднялся или завис) — не «простаивает»: как activityOf службы Linux и macOS.
+    elseif ($info.Primary.Router) { $state = 'starting' }
+    else {
+        $activity = Get-ClaudeAgentActivity $dir (Get-ProcessCreation $process)
+        $apiStall = $activity.Stall
+        $stallKind = $activity.StallKind
+        $helpers = [bool]$activity.Helpers
+        if ($activity.Busy) { $state = 'working' }
+        elseif ($apiStall -and $stallKind -eq 'limit' -and (Test-UsageLimitActive $activity.Limit)) {
+            # Лимит подписки: до срока будить бесполезно. Срок прошёл — ветка ниже, обычный
+            # обрыв: будильник поднимет агента, и он продолжит прерванное.
+            $state = 'limit'
+            $limit = $activity.Limit
+        }
+        elseif ($apiStall -and $stallKind -eq 'auth' -and -not (Test-LoginRenewedAfter ([string]$apiStall) (Get-ClaudeLoginAt))) {
+            # Разлогин: пока вход не восстановлен, пробуждение не поможет — сессия упрётся
+            # в ту же стену. Оператор входит сам; после входа это обычный обрыв, его будят.
+            $state = 'need-login'
+        }
+        elseif ($apiStall) {
+            # Стоит по своей воле или его обронило ошибкой API — разные вещи.
+            $state = 'api-stall'
+            $attempts = Get-WakeAttempts $dir
+            if ($attempts -gt 0) { $stateArgs = @($attempts, $wakeMaxAttempts) }
+        }
+        else { $state = 'idle' }
+    }
+    $status = Get-AgentStateLabel $state $stateArgs
+
+    return [pscustomobject]@{
+        Индекс     = $agentIndex
+        Kind       = 'claude'
+        Key        = ('claude:{0}' -f $bot.Dir)
+        StateCode  = $state
+        # Слышит ли агент Telegram прямо сейчас — без выдержки, с которой канал входит в состояние.
+        ChannelUp  = [bool]$info.ChannelAlive
+        Helpers    = $helpers   # своего хода нет, работают помощники (Test-RowTakesInput)
+        LastActivity = $(if ($info.RouterStatus) { Get-ChatRouterLastActivity $info.RouterStatus } else { Get-ClaudeLastActivity $dir $claudeProjectsRoot })
+        Chats        = $(if ($info.RouterStatus) { @($info.RouterStatus.chats) } else { $null })
+        ChatRouter   = [bool]($info.Primary -and $info.Primary.Router)
+        Провайдер  = 'Claude'
+        Бот        = $bot.Dir
+        Роль       = $bot.Role
+        Модель     = (Format-AgentModelCell $bot.Engine $modelLabel ([string]$bot.Effort))
+        Статус     = $status
+        PID        = $(if ($process) { [string]$process.ProcessId } else { '-' })
+        Действие   = (Get-RowActionText ([bool]$process) ([bool]$bot.Enabled))
+        Dir        = $dir
+        Title      = (Get-ClaudeTabTitle $bot $dir)
+        Launcher   = (Get-ClaudeLauncher $bot.Dir)
+        Arguments  = @('-AgentId', [string]$bot.Dir)
+        Disabled   = (-not $bot.Enabled)
+        Project    = $bot.Project
+        ProcessId  = $(if ($process) { [int]$process.ProcessId } else { 0 })
+        ProcessIds = @($info.Sessions | ForEach-Object { [int]$_.Process.ProcessId })
+        ПамятьМб   = (Get-AgentTreeMemoryMb $memorySnapshot.ById $childIndex ($rootIds = Get-AgentRootProcessIds $memorySnapshot.ById @($info.Sessions | ForEach-Object { [int]$_.Process.ProcessId }) (Get-ClaudeLauncher $bot.Dir) $consoleHostStart)); RootIds = @($rootIds)
+        ModelId    = $modelId
+        ВнеВкладки = ($process -and -not $info.InTab)
+        ApiStall   = $apiStall
+        StallKind  = $stallKind
+        LimitActive = ($state -eq 'limit')
+        LimitUntil = $(if ($state -eq 'limit') { Get-UsageLimitUntil $limit } else { $null })
+    }
+}
+
+# Строка агента на мосте Codex.
+function Get-CodexStatusRow($Bot, [int]$AgentIndex, $MemorySnapshot, $ChildIndex) {
+    $process = Get-CodexBotProcess $bot.Dir
+    $hasToken = Test-Path -LiteralPath (Join-Path $bot.Dir 'token.dpapi')
+
+    # У моста Codex есть точный признак занятости: activeTurnId в state.json
+    # заполнен ровно пока идёт turn. Гадать по CPU здесь не нужно.
+    $state = 'closed'
+    # Бот старой схемы (без реестра) — Codex.
+    $botEngine = [string]$bot.Engine
+    if (-not $botEngine) { $botEngine = 'codex' }
+    # «Сессия на чат» у моста Codex: чаты и их состояния — в state\router\status.json моста,
+    # формат роутера чатов Claude; принимается, только если его записал этот мост и недавно.
+    $codexRouter = $(if ($process) { Read-ChatRouterStatus $bot.Dir ([int]$process.ProcessId) (Get-EngineInfo $botEngine) } else { $null })
+    $codexLimit = $null
+    if ($process) { $script:launchRequestedAt.Remove($bot.Dir) }
+    if (-not $process -and -not $bot.Enabled) { $state = 'disabled' }
+    elseif (-not $process -and $script:accessBlocked[$bot.GuardKey]) { $state = 'access-blocked' }
+    elseif (-not $process -and ($bot.IsolationProblem -or (Test-CodexIsolationFailed $bot.Dir))) { $state = 'isolation-blocked' }
+    elseif (-not $process) { $state = $(if ($hasToken) { Get-SleepStatusCode $bot.Dir } else { 'need-token' }) }
+    elseif (Test-CodexAuthFailure $bot.Dir) { $state = 'need-login' }
+    elseif ($codexRouter) {
+        $chatsState = Get-CodexChatsState $codexRouter $bot.Dir
+        $state = $chatsState.State
+        $codexLimit = $chatsState.Limit
+    }
+    elseif (Test-CodexAgentBusy $bot.Dir) { $state = 'working' }
+    elseif ($codexLimit = Get-CodexUsageLimit $bot.Dir) { $state = 'limit' }
+    # Ход закончен, а помощники работают (codex-bridge/helper-threads.mjs). Лимит важнее: новый ход не пойдёт.
+    elseif ((Get-CodexAgentState $bot.Dir).helpersActive) { $state = 'working' }
+    else { $state = 'idle' }
+    $status = Get-AgentStateLabel $state
+
+    return [pscustomobject]@{
+        Индекс     = $agentIndex
+        # Движок строки: codex или local (агент на локальной модели — тот же мост Codex).
+        Kind       = $botEngine
+        Key        = ('{0}:{1}' -f $botEngine, (Split-Path $bot.Dir -Leaf))
+        StateCode  = $state
+        ChannelUp  = [bool]$process   # канал держит сам мост
+        LastActivity = $(if ($codexRouter) { Get-ChatRouterLastActivity $codexRouter } else { Get-NewestFileTime @((Join-Path $bot.Dir 'state\state.json')) })
+        Chats        = $(if ($codexRouter) { @($codexRouter.chats) } else { $null })
+        Провайдер  = [string](Get-EngineInfo $botEngine).label
+        Бот        = $bot.Name
+        Роль       = $bot.Role
+        Модель     = $(if (-not $bot.Effort) { [string]$bot.ModelLabel } else { Format-AgentModelCell $botEngine $(if ($bot.ModelLabel) { [string]$bot.ModelLabel } else { 'GPT' }) ([string]$bot.Effort) })
+        Статус     = $status
+        PID        = $(if ($process) { [string]$process.ProcessId } else { '-' })
+        Действие   = (Get-RowActionText ([bool]$process) ([bool]$bot.Enabled))
+        Dir        = $bot.Dir
+        Title      = $bot.Title
+        Launcher   = $bot.Launcher
+        Arguments  = @($bot.Arguments)
+        Disabled   = (-not $bot.Enabled)
+        Project    = $bot.Project
+        IsolationProblem = [string]$bot.IsolationProblem
+        ProcessId  = $(if ($process) { [int]$process.ProcessId } else { 0 })
+        ProcessIds = @($(if ($process) { [int]$process.ProcessId } else { }))
+        ПамятьМб   = (Get-AgentTreeMemoryMb $memorySnapshot.ById $childIndex ($rootIds = Get-AgentRootProcessIds $memorySnapshot.ById @($(if ($process) { [int]$process.ProcessId } else { })) $bot.Launcher $consoleHostStart)); RootIds = @($rootIds)
+        ModelId    = ''
+        ВнеВкладки = $false
+        ApiStall   = $null
+        LimitUntil = $(if ($state -eq 'limit') { Get-UsageLimitUntil $codexLimit } else { $null })
+    }
+}
+
+# Строка секретаря.
+function Get-SecretaryStatusRow($Bot, [int]$AgentIndex) {
+    $process = Get-SecretaryProcess $bot.Dir
+    # Все копии службы на этот каталог: две — дубль, а «Остановить» снимает обе.
+    $copies = @(Find-SecretaryBridgeProcesses (Get-ProcessSnapshot).ById $bot.Dir)
+    if ($process -and $copies.ProcessId -notcontains $process.ProcessId) { $copies = @($process) + $copies }
+    # У службы нет «работает / простаивает»: она либо слышит сообщения, либо
+    # нет. Статус «на связи» намеренно не входит в список усыпляемых —
+    # уснувший секретарь не услышит собеседника, а стоит он мало.
+    if ($process) { $script:launchRequestedAt.Remove($bot.Dir) }
+    $launched = $script:launchRequestedAt[$bot.Dir]
+    $operatorStopped = Test-SecretaryOperatorStop $bot.Dir
+    $stateArgs = @()
+    # Неживой секретарь без отметки «в резерве» (operator-stop.json) — упал: он не спит
+    # никогда. Такого поднимает сторож (Invoke-SecretaryWatch), а сдавшийся сторож
+    # даёт «ПАДАЕТ». «Закрыт» у секретаря не бывает: так выглядел инцидент 01.11.2026.
+    $state = $(if ($copies.Count -gt 1) { 'duplicate' }
+        elseif ($process) { 'online' }
+        elseif ($script:accessBlocked[('secretary:{0}' -f (Split-Path $bot.Dir -Leaf))]) { 'access-blocked' }
+        elseif ($launched -and ((Get-Date) - $launched).TotalSeconds -lt $launchGraceSeconds) { 'starting' }
+        elseif ($operatorStopped) { 'reserve' }
+        elseif (Test-SecretaryWatchGaveUp $script:secretaryWatch $bot.Dir) { 'crash-loop' }
+        else { 'crashed' })
+    if ($state -eq 'duplicate') { $stateArgs = @($copies.Count) }
+    $status = Get-AgentStateLabel $state $stateArgs
+    $draft = $true
+    $secretaryProject = ''
+    try {
+        $settings = Get-Content -LiteralPath (Join-Path $bot.Dir 'secretary.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($settings.draftMode -eq $false) { $draft = $false }
+        $secretaryProject = Get-OutsideAgentProject $script:agentConfig $settings 'knowledgeDir'
+    }
+    catch { }
+
+    return [pscustomobject]@{
+        Индекс     = $agentIndex
+        Kind       = 'secretary'
+        Key        = ('secretary:{0}' -f (Split-Path $bot.Dir -Leaf))
+        Project    = $secretaryProject
+        StateCode  = $state
+        ChannelUp  = [bool]$process
+        LastActivity = (Get-SecretaryLastActivity $bot.Dir)
+        Провайдер  = 'Секретарь'
+        Бот        = $bot.Name
+        Роль       = $(if ($bot.Role) { $bot.Role } else { Get-PanelText 'ps.secretary.role' })
+        # Режим виден в таблице: спутать «показывает черновики» с «отвечает
+        # сам от вашего имени» — самая дорогая ошибка чтения этой строки.
+        Модель     = $(if ($draft) { Get-PanelText 'ps.secretary.mode.drafts' } else { Get-PanelText 'ps.secretary.mode.auto' })
+        Статус     = $status
+        PID        = $(if ($process) { [string]$process.ProcessId } else { '-' })
+        Действие   = (Get-RowActionText ([bool]$process) $true)
+        Dir        = $bot.Dir
+        Title      = $bot.Title
+        Launcher   = $secretaryLauncher
+        Arguments  = @('-AgentDir', [string]$bot.Dir)
+        OperatorStopped = $operatorStopped
+        ProcessId  = $(if ($process) { [int]$process.ProcessId } else { 0 })
+        ProcessIds = @($(if ($copies.Count) { $copies | ForEach-Object { [int]$_.ProcessId } } elseif ($process) { [int]$process.ProcessId } else { }))
+        ModelId    = ''
+        ВнеВкладки = $false
+        ApiStall   = $null
+    }
+}
+
+# Одна строка: готовый ответ $Make с признаком замка и временем запуска процесса. Сбой её сборки (папка агента
+# закрыта, файл занят) — дело одного агента: остальные строки, а с ними и супервизор, его не замечают. Остаётся
+# строка прошлого прохода с пометкой Stale — по ней работают действия, но не сон (Update-AgentSleep). Её нет или
+# её процесс уже другой — строка без процесса с причиной (Problem). В журнал — один раз, пока не починится.
+function Get-GuardedStatusRow([string]$Engine, [string]$Name, $Bot, [int]$AgentIndex, $ById, [scriptblock]$Make) {
+    $key = '{0}:{1}' -f $Engine, $Name
+    try {
+        if ($Bot.Problem) { $row = New-BrokenAgentRow $AgentIndex $Engine $Name $Bot.Role $Bot.Enabled $Bot.Project $Bot.Problem }
+        else { $row = & $Make }
+        Set-RowLockState $row
+        # Когда запущен процесс: простой после перезапуска панели — не раньше него (panel/state-since.ps1).
+        $row | Add-Member -NotePropertyName ProcessStartedAt -NotePropertyValue (Get-SnapshotProcessStart $ById ([int]$row.ProcessId)) -Force
+        Clear-SupervisorProblem "row:$key"
+        return $row
+    }
+    catch {
+        $reason = $_.Exception.Message
+        [void](Write-SupervisorProblem "row:$key" 'ps.log.agent_row_failed' @{ agent = $key; error = $reason })
+    }
+    $known = @($script:latestRows | Where-Object { $_ -and [string]$_.Key -eq $key })[0]
+    if ($known -and ([int]$known.ProcessId -le 0 -or ((Get-SnapshotProcessStart $ById ([int]$known.ProcessId)) -eq $known.ProcessStartedAt -and $ById.ContainsKey([int]$known.ProcessId)))) {
+        $row = $known.PSObject.Copy()
+        $row.Индекс = $AgentIndex
+        $row | Add-Member -NotePropertyName Stale -NotePropertyValue $true -Force
+        return $row
+    }
+    $row = New-BrokenAgentRow $AgentIndex $Engine $Name $Bot.Role ($Bot.Enabled -ne $false) $Bot.Project $reason
+    Set-RowLockState $row
+    $row | Add-Member -NotePropertyName ProcessStartedAt -NotePropertyValue $null -Force
+    return $row
+}
+
 function Get-AgentStatusRows {
     $statusRows = @()
-    $agentIndex = 0
     # Один индекс «родитель -> дети» на весь обход строк: снимок процессов уже
     # собран ради статуса, память берётся из него же и нового опроса системы не
     # требует.
@@ -37,245 +307,17 @@ function Get-AgentStatusRows {
     # службы Linux и macOS, а не раз при старте; упавшего нового поднимет сторож секретарей.
     if (-not $Once) { Update-BotsFromRegistry; $script:secretaryBots = @(Get-SecretaryBots) }
     foreach ($bot in $script:claudeBots) {
-        if ($bot.Problem) { $statusRows += New-BrokenAgentRow $agentIndex 'claude' $bot.Dir $bot.Role $bot.Enabled $bot.Project $bot.Problem; $agentIndex++; continue }
-        $dir = $bot.StateDir
-        $info = Get-ClaudeAgentInfo $dir
-        $process = $(if ($info.Primary) { $info.Primary.Process } else { $null })
-        $modelId = Get-ClaudeConfiguredModel $dir $bot.DefaultModel
-        $modelLabel = Get-ClaudeModelLabel $modelId
-
-        # Порядок важен: сначала аномалии, которые оператор должен увидеть и
-        # устранить, и только потом обычная пара «работает / простаивает».
-        # Состояние — КОД из console-core/agent-states.json; подпись берётся
-        # оттуда же (Get-AgentStateLabel), её же показывает веб-панель.
-        $state = 'closed'
-        $stateArgs = @()
-        $apiStall = $null
-        $stallKind = $null
-        $limit = $null
-        $helpers = $false
-        if ($process) { $script:launchRequestedAt.Remove($dir) } else { $script:channelLostAt.Remove($dir) }
-        if ($info.Duplicates -gt 0) { $state = 'duplicate'; $stateArgs = @($info.Duplicates + 1) }
-        # Выключенный в реестре — не «спит»: сам он не поднимется ни на сообщение,
-        # ни к сроку задания, и путать эти состояния нельзя.
-        elseif (-not $process -and -not $bot.Enabled) { $state = 'disabled' }
-        elseif (-not $process -and $script:accessBlocked[('claude:{0}' -f $bot.Dir)]) { $state = 'access-blocked' }
-        elseif (-not $process) { $state = (Get-SleepStatusCode $dir) }
-        # Канал пропал на миг (плагин переподключается, сессия только встала) — не тревога.
-        elseif (Test-ChannelLossConfirmed $script:channelLostAt $dir ([bool]$info.ChannelAlive) (Get-Date)) { $state = $(if (Test-ClaudeTrustPromptLikely $bot.Dir) { 'trust-prompt' } else { 'no-channel' }) }
-        elseif ($info.RouterStatus) {
-            # Режим «сессия на чат»: состояние агента — худшее из состояний его чатов.
-            $chatStates = @($info.RouterStatus.chats | ForEach-Object { [string]$_.state })
-            if ($chatStates -contains 'isolation-blocked') { $state = 'isolation-blocked' }
-            elseif ($chatStates -contains 'loop-paused') { $state = 'loop-paused' }
-            elseif ($chatStates -contains 'permission-wait') { $state = 'permission-wait' }
-            # Лимит подписки общий для всех чатов агента: упёрся один — упрётся любой.
-            elseif ($chatStates -contains 'limit') {
-                $state = 'limit'
-                $untils = @($info.RouterStatus.chats | Where-Object { [string]$_.state -eq 'limit' -and $_.limitUntil } | ForEach-Object { [string]$_.limitUntil } | Sort-Object)
-                $limit = [pscustomobject]@{ at = $null; until = $(if ($untils.Count) { $untils[-1] } else { $null }) }
-            }
-            elseif ($chatStates -contains 'working') { $state = 'working' }
-            elseif ($chatStates -contains 'queued') { $state = 'queued' }
-            else { $state = 'idle' }
-        }
-        # Роутер без свежего status.json (поднялся или завис) — не «простаивает»: как activityOf службы Linux и macOS.
-        elseif ($info.Primary.Router) { $state = 'starting' }
-        else {
-            $activity = Get-ClaudeAgentActivity $dir (Get-ProcessCreation $process)
-            $apiStall = $activity.Stall
-            $stallKind = $activity.StallKind
-            $helpers = [bool]$activity.Helpers
-            if ($activity.Busy) { $state = 'working' }
-            elseif ($apiStall -and $stallKind -eq 'limit' -and (Test-UsageLimitActive $activity.Limit)) {
-                # Лимит подписки: до срока будить бесполезно. Срок прошёл — ветка ниже, обычный
-                # обрыв: будильник поднимет агента, и он продолжит прерванное.
-                $state = 'limit'
-                $limit = $activity.Limit
-            }
-            elseif ($apiStall -and $stallKind -eq 'auth' -and -not (Test-LoginRenewedAfter ([string]$apiStall) (Get-ClaudeLoginAt))) {
-                # Разлогин: пока вход не восстановлен, пробуждение не поможет — сессия упрётся
-                # в ту же стену. Оператор входит сам; после входа это обычный обрыв, его будят.
-                $state = 'need-login'
-            }
-            elseif ($apiStall) {
-                # Стоит по своей воле или его обронило ошибкой API — разные вещи.
-                $state = 'api-stall'
-                $attempts = Get-WakeAttempts $dir
-                if ($attempts -gt 0) { $stateArgs = @($attempts, $wakeMaxAttempts) }
-            }
-            else { $state = 'idle' }
-        }
-        $status = Get-AgentStateLabel $state $stateArgs
-
-        $statusRows += [pscustomobject]@{
-            Индекс     = $agentIndex
-            Kind       = 'claude'
-            Key        = ('claude:{0}' -f $bot.Dir)
-            StateCode  = $state
-            # Слышит ли агент Telegram прямо сейчас — без выдержки, с которой канал входит в состояние.
-            ChannelUp  = [bool]$info.ChannelAlive
-            Helpers    = $helpers   # своего хода нет, работают помощники (Test-RowTakesInput)
-            LastActivity = $(if ($info.RouterStatus) { Get-ChatRouterLastActivity $info.RouterStatus } else { Get-ClaudeLastActivity $dir $claudeProjectsRoot })
-            Chats        = $(if ($info.RouterStatus) { @($info.RouterStatus.chats) } else { $null })
-            ChatRouter   = [bool]($info.Primary -and $info.Primary.Router)
-            Провайдер  = 'Claude'
-            Бот        = $bot.Dir
-            Роль       = $bot.Role
-            Модель     = (Format-AgentModelCell $bot.Engine $modelLabel ([string]$bot.Effort))
-            Статус     = $status
-            PID        = $(if ($process) { [string]$process.ProcessId } else { '-' })
-            Действие   = (Get-RowActionText ([bool]$process) ([bool]$bot.Enabled))
-            Dir        = $dir
-            Title      = (Get-ClaudeTabTitle $bot $dir)
-            Launcher   = (Get-ClaudeLauncher $bot.Dir)
-            Arguments  = @('-AgentId', [string]$bot.Dir)
-            Disabled   = (-not $bot.Enabled)
-            Project    = $bot.Project
-            ProcessId  = $(if ($process) { [int]$process.ProcessId } else { 0 })
-            ProcessIds = @($info.Sessions | ForEach-Object { [int]$_.Process.ProcessId })
-            ПамятьМб   = (Get-AgentTreeMemoryMb $memorySnapshot.ById $childIndex ($rootIds = Get-AgentRootProcessIds $memorySnapshot.ById @($info.Sessions | ForEach-Object { [int]$_.Process.ProcessId }) (Get-ClaudeLauncher $bot.Dir) $consoleHostStart)); RootIds = @($rootIds)
-            ModelId    = $modelId
-            ВнеВкладки = ($process -and -not $info.InTab)
-            ApiStall   = $apiStall
-            StallKind  = $stallKind
-            LimitActive = ($state -eq 'limit')
-            LimitUntil = $(if ($state -eq 'limit') { Get-UsageLimitUntil $limit } else { $null })
-        }
-        $agentIndex++
+        $statusRows += Get-GuardedStatusRow 'claude' $bot.Dir $bot $statusRows.Count $memorySnapshot.ById { Get-ClaudeStatusRow $bot $statusRows.Count $memorySnapshot $childIndex }
     }
     foreach ($bot in $script:codexBots) {
-        if ($bot.Problem) { $statusRows += New-BrokenAgentRow $agentIndex ([string]$bot.Engine) $bot.Name $bot.Role $bot.Enabled $bot.Project $bot.Problem; $agentIndex++; continue }
-        $process = Get-CodexBotProcess $bot.Dir
-        $hasToken = Test-Path -LiteralPath (Join-Path $bot.Dir 'token.dpapi')
-
-        # У моста Codex есть точный признак занятости: activeTurnId в state.json
-        # заполнен ровно пока идёт turn. Гадать по CPU здесь не нужно.
-        $state = 'closed'
-        # Бот старой схемы (без реестра) — Codex.
-        $botEngine = [string]$bot.Engine
-        if (-not $botEngine) { $botEngine = 'codex' }
-        # «Сессия на чат» у моста Codex: чаты и их состояния — в state\router\status.json моста,
-        # формат роутера чатов Claude; принимается, только если его записал этот мост и недавно.
-        $codexRouter = $(if ($process) { Read-ChatRouterStatus $bot.Dir ([int]$process.ProcessId) (Get-EngineInfo $botEngine) } else { $null })
-        $codexLimit = $null
-        if ($process) { $script:launchRequestedAt.Remove($bot.Dir) }
-        if (-not $process -and -not $bot.Enabled) { $state = 'disabled' }
-        elseif (-not $process -and $script:accessBlocked[$bot.GuardKey]) { $state = 'access-blocked' }
-        elseif (-not $process -and ($bot.IsolationProblem -or (Test-CodexIsolationFailed $bot.Dir))) { $state = 'isolation-blocked' }
-        elseif (-not $process) { $state = $(if ($hasToken) { Get-SleepStatusCode $bot.Dir } else { 'need-token' }) }
-        elseif (Test-CodexAuthFailure $bot.Dir) { $state = 'need-login' }
-        elseif ($codexRouter) {
-            $chatsState = Get-CodexChatsState $codexRouter $bot.Dir
-            $state = $chatsState.State
-            $codexLimit = $chatsState.Limit
-        }
-        elseif (Test-CodexAgentBusy $bot.Dir) { $state = 'working' }
-        elseif ($codexLimit = Get-CodexUsageLimit $bot.Dir) { $state = 'limit' }
-        # Ход закончен, а помощники работают (codex-bridge/helper-threads.mjs). Лимит важнее: новый ход не пойдёт.
-        elseif ((Get-CodexAgentState $bot.Dir).helpersActive) { $state = 'working' }
-        else { $state = 'idle' }
-        $status = Get-AgentStateLabel $state
-
-        $statusRows += [pscustomobject]@{
-            Индекс     = $agentIndex
-            # Движок строки: codex или local (агент на локальной модели — тот же мост Codex).
-            Kind       = $botEngine
-            Key        = ('{0}:{1}' -f $botEngine, (Split-Path $bot.Dir -Leaf))
-            StateCode  = $state
-            ChannelUp  = [bool]$process   # канал держит сам мост
-            LastActivity = $(if ($codexRouter) { Get-ChatRouterLastActivity $codexRouter } else { Get-NewestFileTime @((Join-Path $bot.Dir 'state\state.json')) })
-            Chats        = $(if ($codexRouter) { @($codexRouter.chats) } else { $null })
-            Провайдер  = [string](Get-EngineInfo $botEngine).label
-            Бот        = $bot.Name
-            Роль       = $bot.Role
-            Модель     = $(if (-not $bot.Effort) { [string]$bot.ModelLabel } else { Format-AgentModelCell $botEngine $(if ($bot.ModelLabel) { [string]$bot.ModelLabel } else { 'GPT' }) ([string]$bot.Effort) })
-            Статус     = $status
-            PID        = $(if ($process) { [string]$process.ProcessId } else { '-' })
-            Действие   = (Get-RowActionText ([bool]$process) ([bool]$bot.Enabled))
-            Dir        = $bot.Dir
-            Title      = $bot.Title
-            Launcher   = $bot.Launcher
-            Arguments  = @($bot.Arguments)
-            Disabled   = (-not $bot.Enabled)
-            Project    = $bot.Project
-            IsolationProblem = [string]$bot.IsolationProblem
-            ProcessId  = $(if ($process) { [int]$process.ProcessId } else { 0 })
-            ProcessIds = @($(if ($process) { [int]$process.ProcessId } else { }))
-            ПамятьМб   = (Get-AgentTreeMemoryMb $memorySnapshot.ById $childIndex ($rootIds = Get-AgentRootProcessIds $memorySnapshot.ById @($(if ($process) { [int]$process.ProcessId } else { })) $bot.Launcher $consoleHostStart)); RootIds = @($rootIds)
-            ModelId    = ''
-            ВнеВкладки = $false
-            ApiStall   = $null
-            LimitUntil = $(if ($state -eq 'limit') { Get-UsageLimitUntil $codexLimit } else { $null })
-        }
-        $agentIndex++
+        # Бот старой схемы (без реестра) — Codex. Каталога у негодного нет: его ключ — по имени.
+        $engine = $(if ([string]$bot.Engine) { [string]$bot.Engine } else { 'codex' })
+        $name = $(if ($bot.Dir) { Split-Path $bot.Dir -Leaf } else { [string]$bot.Name })
+        $statusRows += Get-GuardedStatusRow $engine $name $bot $statusRows.Count $memorySnapshot.ById { Get-CodexStatusRow $bot $statusRows.Count $memorySnapshot $childIndex }
     }
     foreach ($bot in $script:secretaryBots) {
-        $process = Get-SecretaryProcess $bot.Dir
-        # Все копии службы на этот каталог: две — дубль, а «Остановить» снимает обе.
-        $copies = @(Find-SecretaryBridgeProcesses (Get-ProcessSnapshot).ById $bot.Dir)
-        if ($process -and $copies.ProcessId -notcontains $process.ProcessId) { $copies = @($process) + $copies }
-        # У службы нет «работает / простаивает»: она либо слышит сообщения, либо
-        # нет. Статус «на связи» намеренно не входит в список усыпляемых —
-        # уснувший секретарь не услышит собеседника, а стоит он мало.
-        if ($process) { $script:launchRequestedAt.Remove($bot.Dir) }
-        $launched = $script:launchRequestedAt[$bot.Dir]
-        $operatorStopped = Test-SecretaryOperatorStop $bot.Dir
-        $stateArgs = @()
-        # Неживой секретарь без отметки «в резерве» (operator-stop.json) — упал: он не спит
-        # никогда. Такого поднимает сторож (Invoke-SecretaryWatch), а сдавшийся сторож
-        # даёт «ПАДАЕТ». «Закрыт» у секретаря не бывает: так выглядел инцидент 01.11.2026.
-        $state = $(if ($copies.Count -gt 1) { 'duplicate' }
-            elseif ($process) { 'online' }
-            elseif ($script:accessBlocked[('secretary:{0}' -f (Split-Path $bot.Dir -Leaf))]) { 'access-blocked' }
-            elseif ($launched -and ((Get-Date) - $launched).TotalSeconds -lt $launchGraceSeconds) { 'starting' }
-            elseif ($operatorStopped) { 'reserve' }
-            elseif (Test-SecretaryWatchGaveUp $script:secretaryWatch $bot.Dir) { 'crash-loop' }
-            else { 'crashed' })
-        if ($state -eq 'duplicate') { $stateArgs = @($copies.Count) }
-        $status = Get-AgentStateLabel $state $stateArgs
-        $draft = $true
-        $secretaryProject = ''
-        try {
-            $settings = Get-Content -LiteralPath (Join-Path $bot.Dir 'secretary.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($settings.draftMode -eq $false) { $draft = $false }
-            $secretaryProject = Get-OutsideAgentProject $script:agentConfig $settings 'knowledgeDir'
-        }
-        catch { }
-
-        $statusRows += [pscustomobject]@{
-            Индекс     = $agentIndex
-            Kind       = 'secretary'
-            Key        = ('secretary:{0}' -f (Split-Path $bot.Dir -Leaf))
-            Project    = $secretaryProject
-            StateCode  = $state
-            ChannelUp  = [bool]$process
-            LastActivity = (Get-SecretaryLastActivity $bot.Dir)
-            Провайдер  = 'Секретарь'
-            Бот        = $bot.Name
-            Роль       = $(if ($bot.Role) { $bot.Role } else { Get-PanelText 'ps.secretary.role' })
-            # Режим виден в таблице: спутать «показывает черновики» с «отвечает
-            # сам от вашего имени» — самая дорогая ошибка чтения этой строки.
-            Модель     = $(if ($draft) { Get-PanelText 'ps.secretary.mode.drafts' } else { Get-PanelText 'ps.secretary.mode.auto' })
-            Статус     = $status
-            PID        = $(if ($process) { [string]$process.ProcessId } else { '-' })
-            Действие   = (Get-RowActionText ([bool]$process) $true)
-            Dir        = $bot.Dir
-            Title      = $bot.Title
-            Launcher   = $secretaryLauncher
-            Arguments  = @('-AgentDir', [string]$bot.Dir)
-            OperatorStopped = $operatorStopped
-            ProcessId  = $(if ($process) { [int]$process.ProcessId } else { 0 })
-            ProcessIds = @($(if ($copies.Count) { $copies | ForEach-Object { [int]$_.ProcessId } } elseif ($process) { [int]$process.ProcessId } else { }))
-            ModelId    = ''
-            ВнеВкладки = $false
-            ApiStall   = $null
-        }
-        $agentIndex++
+        $statusRows += Get-GuardedStatusRow 'secretary' (Split-Path $bot.Dir -Leaf) $bot $statusRows.Count $memorySnapshot.ById { Get-SecretaryStatusRow $bot $statusRows.Count }
     }
-    foreach ($row in $statusRows) { Set-RowLockState $row }
-    # Когда запущен процесс: простой после перезапуска панели — не раньше него (panel/state-since.ps1).
-    foreach ($row in $statusRows) { $row | Add-Member -NotePropertyName ProcessStartedAt -NotePropertyValue (Get-SnapshotProcessStart $memorySnapshot.ById ([int]$row.ProcessId)) -Force }
     $script:processSnapshotHoldUntil = [DateTime]::MinValue
     return $statusRows
 }

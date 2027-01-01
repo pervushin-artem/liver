@@ -159,6 +159,8 @@
   "ps.log.history_write_failed": "the agents' state history cannot be written: {error}",
   "ps.log.command_result_failed": "the answer to a web panel command cannot be written ({path}): {error}. The page will wait until its own timeout",
   "ps.log.registry_unreadable": "the registry cannot be read; agents follow the previous list until the file is fixed: {error}",
+  "ps.log.pass_failed": "a supervisor pass failed, retrying: {error}",
+  "ps.log.agent_row_failed": "{agent}: its state cannot be read, the panel shows the previous one: {error}",
   "ps.log.process_list_failed": "could not get the Windows process list ({error}); agent states follow the previous snapshot",
   "ps.log.process_list_empty": "WMI returned an empty list",
   "ps.notice.registry_unreadable": "The agent registry (config.json) cannot be read; agents follow the previous list until the file is fixed. The reason is in the supervisor log.",

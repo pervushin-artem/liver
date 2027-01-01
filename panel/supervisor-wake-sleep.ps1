@@ -263,6 +263,7 @@ function New-SupervisorSleepActions {
 function Update-AgentSleep([object[]]$Rows) {
     if (-not $script:sleepEnabled) { return '' }
     Update-AgentCodeChangedAt
+    $Rows = @($Rows | Where-Object { -not $_.Stale })   # строку не собрать — чем занят агент, неизвестно: сон его не трогает
     Set-RowOutdated $Rows
     $notice = Update-SleepState $script:sleepState $Rows (Get-Date) $script:sleepConfig $script:sleepActions
     # Статус «спит·сбой» читает эту же отметку, поэтому она живёт в состоянии

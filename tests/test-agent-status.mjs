@@ -72,7 +72,7 @@ test("у каждого состояния решено, нужен ли чел�
 });
 
 test("супервизор выдаёт РОВНО те состояния, что в каталоге", () => {
-  const rows = psFunction(supervisor, "Get-AgentStatusRows") + psFunction(supervisor, "Set-RowLockState");
+  const rows = ["Get-ClaudeStatusRow", "Get-CodexStatusRow", "Get-SecretaryStatusRow", "Set-RowLockState"].map((name) => psFunction(supervisor, name)).join("\n");
   const sleep = psFunction(supervisor, "Get-SleepStatusCode");
   const emitted = new Set([
     ...[...rows.matchAll(/\$state\s*=\s*'([a-z-]+)'/g)].map((m) => m[1]),
@@ -108,7 +108,7 @@ test("действия супервизора, клавиши консоли и 
 
   // Клавиши: сама консоль обрабатывает только навигацию, остальное — через каталог.
   const loop = launchAll.slice(launchAll.indexOf("switch ([string]$key.Key)"));
-  const own = new Set([...loop.slice(0, loop.indexOf("default {")).matchAll(/^\s{16}'([A-Za-z]+)'\s*\{/gm)].map((m) => m[1]));
+  const own = new Set([...loop.slice(0, loop.indexOf("default {")).matchAll(/^\s+'([A-Za-z]+)'\s*\{/gm)].map((m) => m[1]));
   assert.deepEqual([...own].sort(), JSON.parse(readFileSync(join(root, "console-core", "panel-actions.json"), "utf8")).navigationKeys.sort());
   assert.match(loop, /Resolve-ConsoleKeyAction \(\[string\]\$key\.Key\)/);
   // Клавиша есть у каждого действия, КРОМЕ действий чата: строк чатов в консоли нет

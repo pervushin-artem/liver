@@ -420,6 +420,34 @@ try {
 }
 finally { if (-not (Remove-TestTempDir $root)) { $script:failed++ } }
 
+Write-Host 'Строку одного агента не собрать — остальные на месте:' -ForegroundColor Cyan
+function Get-ClaudeStatusRow($Bot, [int]$AgentIndex, $MemorySnapshot, $ChildIndex) {
+    if ($script:rowBroken -eq $Bot.Dir) { throw 'папка закрыта' }
+    return [pscustomobject]@{ Индекс = $AgentIndex; Key = "claude:$($Bot.Dir)"; StateCode = 'idle'; ProcessId = $Bot.Pid; Dir = $Bot.Dir }
+}
+$Once = $true
+$script:codexBots = @(); $script:secretaryBots = @(); $script:lockHeldSince = @{}; $script:agentSeenAt = @{}; $script:supervisorProblems = @{}
+$script:latestRows = @(); $script:rowBroken = ''
+$script:claudeBots = @([pscustomobject]@{ Dir = 'a'; Pid = 31; Enabled = $true }, [pscustomobject]@{ Dir = 'b'; Pid = 32; Enabled = $true })
+$script:fakeProcesses = @{}
+foreach ($id in 31, 32) { $script:fakeProcesses[$id] = [pscustomobject]@{ ProcessId = $id; ParentProcessId = 1; Name = 'claude.exe'; CommandLine = ''; CreationDate = (Get-Date).AddHours(-1); WorkingSetSize = [long]0; PrivatePageCount = [long]0 } }
+$pass = { @(Get-AgentStatusRows | ForEach-Object { '{0}={1}{2}{3}' -f $_.Key, $_.StateCode, $(if ($_.Stale) { ' прежняя' }), $(if ($_.Problem) { " $($_.Problem)" }) }) -join '; ' }
+$script:rowBroken = 'a'
+$script:supervisorLogLines.Clear()
+Assert-Equal 'прошлой строки нет — строка с причиной' (& $pass) 'claude:a=closed папка закрыта; claude:b=idle'
+$null = & $pass
+Assert-Equal 'повтор в журнал не пишется' $script:supervisorLogLines.Count 1
+$script:rowBroken = ''
+$script:latestRows = @(Get-AgentStatusRows)
+Assert-Equal 'собралась — обычная строка' (& $pass) 'claude:a=idle; claude:b=idle'
+$script:rowBroken = 'a'
+Assert-Equal 'есть прошлая — она и остаётся' (& $pass) 'claude:a=idle прежняя; claude:b=idle'
+$script:fakeProcesses[31].CreationDate = Get-Date
+Assert-Equal 'номер достался другому процессу — прошлой строке не верят' (& $pass) 'claude:a=closed папка закрыта; claude:b=idle'
+Assert-Equal 'новый сбой — новая запись в журнале' $script:supervisorLogLines.Count 2
+. (Get-RealFunction 'Get-ClaudeStatusRow')
+$script:latestRows = @(); $Once = $false
+
 Write-Host 'Транскрипт, занятый другой программой:' -ForegroundColor Cyan
 $root = New-TestTempDir 'ac-busy-transcript'
 try {

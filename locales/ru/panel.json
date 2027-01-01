@@ -163,6 +163,8 @@
   "ps.log.history_write_failed": "история состояний агентов не записывается: {error}",
   "ps.log.command_result_failed": "ответ на команду веб-панели не записывается ({path}): {error}. Страница дождётся своего срока",
   "ps.log.registry_unreadable": "реестр не читается, агенты — по прежнему списку, пока файл не исправят: {error}",
+  "ps.log.pass_failed": "проход супервизора прерван сбоем, повторяю: {error}",
+  "ps.log.agent_row_failed": "{agent}: состояние не узнать, в панели — прежнее: {error}",
   "ps.log.process_list_failed": "список процессов Windows не получен ({error}) — состояние агентов по прежнему снимку",
   "ps.log.process_list_empty": "WMI вернул пустой список",
   "ps.notice.registry_unreadable": "Реестр агентов (config.json) не читается — агенты работают по прежнему списку, пока файл не исправят. Причина — в журнале супервизора.",
