@@ -2,10 +2,12 @@
 // в tmux (свой сервер `tmux -L liver`, сессия `agent-<id>`; console-core/platform/consoles.mjs),
 // держатель не нужен: сервер панели снимает экран открытой вкладки и печатает в неё.
 //
-// Экран — опросом `capture-pane` раз в 250 мс и только у вкладки, на которую смотрят;
-// кадр уходит, только когда изменился. Управляющий режим tmux (-C) дал бы поток без
-// опроса, но без обратного давления (pause-after — tmux 3.2+) и с разбором %output;
-// для просмотра агента опроса хватает (независимая проверка 04.12.2026).
+// Экран — опросом `capture-pane` и только у вкладки, на которую смотрят; кадр уходит, только
+// когда изменился. Снимок — один запуск tmux: раз в FRAME_MS, пока экран меняется, и раз в
+// IDLE_FRAME_MS, когда он QUIET_FRAMES снимков подряд прежний; ввод и новый размер возвращают
+// частый темп сразу. Открытых потоков — не больше MAX_STREAMS, как у держателей. Управляющий
+// режим tmux (-C) дал бы поток без опроса, но без обратного давления (pause-after — tmux 3.2+) и
+// с разбором %output; для просмотра агента опроса хватает (независимая проверка 04.12.2026).
 // Все вызовы tmux — асинхронные: сервер панели не ждёт их.
 
 import { execFile } from "node:child_process";
@@ -16,10 +18,13 @@ import { STREAM_BACKLOG_LIMIT, streamLagging } from "../console-core/bounded.mjs
 import { TMUX_SOCKET } from "../console-core/platform/consoles.mjs";
 import { CLAUDE_LOGIN_SESSION } from "../console-core/accounts.mjs";
 import { panelTranslator } from "../console-core/i18n.mjs";
+import { MAX_STREAMS } from "./terminals.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 
 const run = promisify(execFile);
 export const FRAME_MS = 250;
+export const IDLE_FRAME_MS = 1000;
+export const QUIET_FRAMES = 8;
 export const SEND_BATCH = 1000;   // байт на одну команду send-keys
 const SESSION = /^agent-([a-z0-9][a-z0-9-]{0,63})$/;
 const CODEX_SESSION = /^codex-([a-z0-9][a-z0-9-]{0,63})$/;
@@ -43,6 +48,10 @@ export function frame(screen, cursor) {
 export const hexKeys = (data) => [...Buffer.from(String(data), "utf8")].map((b) => b.toString(16).padStart(2, "0"));
 
 export function createTmuxTerminals({ tmux = defaultTmux, frameMs = FRAME_MS, heartbeatMs = 15_000, env = process.env, backlogLimit = STREAM_BACKLOG_LIMIT } = {}) {
+  let streams = 0;
+  const watching = new Map();   // сессия → Set(вернуть потоку частый темп)
+  const wake = (session) => { for (const faster of watching.get(session) ?? []) faster(); };
+
   async function list() {
     let out = "";
     try { out = await tmux(["list-sessions", "-F", "#{session_name}"]); } catch { return []; }   // нет сервера — нет консолей
@@ -59,13 +68,16 @@ export function createTmuxTerminals({ tmux = defaultTmux, frameMs = FRAME_MS, he
 
   const alive = async (session) => { try { await tmux(["has-session", "-t", `=${session}`]); return true; } catch { return false; } };
 
+  // Две команды одним запуском (`;`): первая строка — курсор и размер, дальше — экран.
   async function capture(session) {
-    const [screen, cursor] = await Promise.all([
-      tmux(["capture-pane", "-p", "-e", "-J", "-t", target(session)]),
-      tmux(["display-message", "-p", "-t", target(session), "#{cursor_x},#{cursor_y},#{pane_width},#{pane_height}"]),
+    const out = await tmux([
+      "display-message", "-p", "-t", target(session), "#{cursor_x},#{cursor_y},#{pane_width},#{pane_height}", ";",
+      "capture-pane", "-p", "-e", "-J", "-t", target(session),
     ]);
-    const [, , cols, rows] = cursor.trim().split(",").map(Number);
-    return { data: frame(screen, cursor), cols, rows };
+    const cut = out.indexOf("\n");
+    const cursor = out.slice(0, cut);
+    const [, , cols, rows] = cursor.split(",").map(Number);
+    return { data: frame(out.slice(cut + 1), cursor), cols, rows };
   }
 
   return {
@@ -74,28 +86,55 @@ export function createTmuxTerminals({ tmux = defaultTmux, frameMs = FRAME_MS, he
 
     async stream(id, res) {
       const session = sessionOf(id);
-      if (!session || !(await alive(session))) return false;
-      if (res.destroyed || res.socket?.destroyed) return true;   // окно ушло, пока проверяли
+      if (!session) return false;
+      if (streams >= MAX_STREAMS) throw Object.assign(new Error("too many streams"), { code: "EBUSYTERM" });
+      // Место занимается до проверки сессии: иначе одновременные запросы обошли бы предел.
+      streams++;
+      if (!(await alive(session))) { streams--; return false; }
+      if (res.destroyed || res.socket?.destroyed) { streams--; return true; }   // окно ушло, пока проверяли
       res.writeHead(200, { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
       const line = (message) => { if (!res.writableEnded) res.write(`${JSON.stringify(message)}\n`); };
-      let last = "", ended = false, busy = false;
-      const end = () => { if (ended) return; ended = true; clearInterval(timer); clearInterval(beat); if (!res.writableEnded) res.end(); };
+      let last = "", ended = false, quiet = 0, timer = null, released = false;
+      const beat = setInterval(() => { if (!streamLagging(res, backlogLimit)) line({ type: "ping" }); }, heartbeatMs);
+      const end = () => {
+        if (ended) return;
+        ended = true;
+        clearTimeout(timer);
+        clearInterval(beat);
+        const others = watching.get(session);
+        others.delete(faster);
+        if (!others.size) watching.delete(session);
+        if (!res.writableEnded) res.end();
+      };
+      const next = () => { timer = setTimeout(tick, quiet < QUIET_FRAMES ? frameMs : IDLE_FRAME_MS); };
+      // Снимок за снимком: следующий назначается, когда кончился прежний, — они не наслаиваются.
       const tick = async () => {
-        if (busy || ended) return;
-        busy = true;
+        timer = null;
         try {
-          const shot = await capture(session);
           // Кадр — экран целиком: окну, которое не успевает читать (в очереди потока больше
-          // backlogLimit), новые кадры не копятся, а пропускаются — следующий кадр после того,
-          // как очередь разойдётся, вернёт ему экран (last не меняется: он уйдёт обязательно).
-          if (shot.data !== last && !streamLagging(res, backlogLimit)) { last = shot.data; line({ type: "snapshot", ...shot, title: id.replace(/^claude-/, "") }); }
+          // backlogLimit), кадры не копятся и не снимаются — первый после того, как очередь
+          // разойдётся, вернёт ему экран.
+          if (!streamLagging(res, backlogLimit)) {
+            const shot = await capture(session);
+            quiet = shot.data === last ? quiet + 1 : 0;
+            if (shot.data !== last) { last = shot.data; line({ type: "snapshot", ...shot, title: id.replace(/^claude-/, "") }); }
+          }
         } catch {
           if (!(await alive(session))) { line({ type: "exit", code: 0 }); end(); }
-        } finally { busy = false; }
+        }
+        if (!ended) next();
       };
-      const timer = setInterval(tick, frameMs);
-      const beat = setInterval(() => { if (!streamLagging(res, backlogLimit)) line({ type: "ping" }); }, heartbeatMs);
-      res.on("close", end);
+      // Ждущий редкого снимка — снимается скоро; частый темп не сдвигается: иначе быстрый набор
+      // откладывал бы кадр без конца. Снимок уже идёт (timer пуст) — темп сменит он сам.
+      const faster = () => {
+        const idle = quiet >= QUIET_FRAMES;
+        quiet = 0;
+        if (idle && timer) { clearTimeout(timer); next(); }
+      };
+      if (!watching.has(session)) watching.set(session, new Set());
+      watching.get(session).add(faster);
+      // Место в пределе освобождает закрытие соединения, а не конец потока (terminals.mjs).
+      res.on("close", () => { if (!released) { released = true; streams--; } end(); });
       line({ type: "info", title: id.replace(/^claude-/, "") });
       await tick();
       return true;
@@ -110,6 +149,7 @@ export function createTmuxTerminals({ tmux = defaultTmux, frameMs = FRAME_MS, he
       // Команда клиента tmux не длиннее 16 КБ: длинную вставку — кусками, по порядку.
       const keys = hexKeys(text);
       for (let i = 0; i < keys.length; i += SEND_BATCH) await tmux(["send-keys", "-t", target(session), "-H", ...keys.slice(i, i + SEND_BATCH)]);
+      wake(session);
     },
 
     async resize(id, cols, rows) {
@@ -118,6 +158,7 @@ export function createTmuxTerminals({ tmux = defaultTmux, frameMs = FRAME_MS, he
       // Не ниже CONSOLE_MIN_ROWS строк — как у держателя (console-core/holder-protocol.mjs).
       const size = consoleSize(cols, rows);
       if (size) await tmux(["resize-window", "-t", `=${session}`, "-x", String(size.cols), "-y", String(size.rows)]);
+      wake(session);
     },
 
     close() {},

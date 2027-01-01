@@ -1,10 +1,12 @@
 // Консоли агентов в окне Liver на Linux и macOS: tmux-сессии `agent-<id>` сервера liver.
-// tmux подменён: проверяются команды, кадры и разбор, а не сам tmux.
+// tmux подменён: проверяются команды, кадры, темп и разбор; последний тест — настоящий tmux, где он есть.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { createTmuxTerminals, frame, hexKeys } from "../web-panel/terminals-tmux.mjs";
+import { createConsoles, tmuxConsoles } from "../console-core/platform/consoles.mjs";
+import { FRAME_MS, IDLE_FRAME_MS, QUIET_FRAMES, createTmuxTerminals, frame, hexKeys } from "../web-panel/terminals-tmux.mjs";
+import { MAX_STREAMS } from "../web-panel/terminals.mjs";
 
 function fakeTmux({ sessions = ["agent-dev", "other", "agent-x-2"], screens = ["первый\nэкран\n"] } = {}) {
   const calls = [];
@@ -14,14 +16,15 @@ function fakeTmux({ sessions = ["agent-dev", "other", "agent-x-2"], screens = ["
     const [cmd] = args;
     if (cmd === "list-sessions") return sessions.join("\n") + "\n";
     if (cmd === "has-session") { if (!sessions.includes(args[2].slice(1))) throw new Error("no session"); return ""; }
-    if (cmd === "capture-pane") {
+    // Снимок — одним запуском: курсор и размер, затем экран.
+    if (cmd === "display-message") {
+      assert.equal(args[args.indexOf(";") + 1], "capture-pane");
       if (!sessions.includes(args.at(-1).slice(1, -1))) throw new Error("no session");
-      return screens[Math.min(shot++, screens.length - 1)];
+      return `3,1,100,30\n${screens[Math.min(shot++, screens.length - 1)]}`;
     }
-    if (cmd === "display-message") return "3,1,100,30\n";
     return "";
   };
-  return { tmux, calls, sessions };
+  return { tmux, calls, sessions, screens, shots: () => calls.filter(([cmd]) => cmd === "display-message").length };
 }
 
 function fakeRes() {
@@ -34,6 +37,10 @@ function fakeRes() {
 }
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Ждать события, а не срока: машина CI бывает медленной. */
+async function until(happened, what, ms = 30_000) {
+  for (const end = Date.now() + ms; !happened(); await wait(10)) assert.ok(Date.now() < end, `не дождались: ${what}`);
+}
 
 test("список: только сессии агентов, вкладка claude-<id>; нет сервера tmux — пусто", async () => {
   const t = createTmuxTerminals(fakeTmux());
@@ -53,13 +60,13 @@ test("кадр: строки — с \r\n, курсор на место; пото
   const t = createTmuxTerminals({ tmux: fake.tmux, frameMs: 20 });
   const res = fakeRes();
   assert.equal(await t.stream("claude-dev", res), true);
-  await wait(120);
+  await until(() => fake.shots() > 3, "четвёртый снимок");
   res.handlers.close();
   const snaps = res.lines.filter((l) => l.type === "snapshot");
   assert.deepEqual(snaps.map((s) => s.data.includes("один") ? "один" : "два"), ["один", "два"], "одинаковый кадр не повторяется");
   assert.equal(snaps[0].cols, 100);
   assert.equal(res.headers["Cache-Control"], "no-store");
-  assert.ok(fake.calls.some((a) => a[0] === "capture-pane" && a.includes("=agent-dev:")), "точное имя сессии");
+  assert.ok(fake.calls.some((a) => a.includes("capture-pane") && a.at(-1) === "=agent-dev:"), "точное имя сессии");
 });
 
 // Окно не читает поток: кадры не копятся в очереди, а пропускаются; разошлась очередь —
@@ -76,7 +83,7 @@ test("отставшему окну кадры не копятся: пропус
     await wait(150);
     assert.equal(res.lines.filter((l) => l.type === "snapshot").length, 1, "кадры не копятся");
     res.writableLength = 0;     // прочитало
-    await wait(150);
+    await until(() => /четыре/.test(res.lines.at(-1).data), "свежий кадр");
   } finally { res.handlers.close(); }
   const snaps = res.lines.filter((l) => l.type === "snapshot");
   assert.ok(snaps.length >= 2, "после очереди — свежий кадр");
@@ -94,7 +101,7 @@ test("сессия пропала — поток сообщает выход и 
   await wait(50);
   assert.equal(res.writableEnded, false, "пока сессия есть — поток живёт");
   fake.sessions.splice(0);
-  await wait(80);
+  await until(() => res.writableEnded, "конец потока");
   assert.equal(res.lines.at(-1).type, "exit");
   assert.equal(res.writableEnded, true);
 });
@@ -135,7 +142,7 @@ test("окно ушло, пока проверяли сессию, — опро�
   res.destroyed = true;
   assert.equal(await t.stream("claude-dev", res), true);
   await wait(50);
-  assert.equal(fake.calls.filter((a) => a[0] === "capture-pane").length, 0);
+  assert.equal(fake.shots(), 0);
 });
 
 test("вход в Claude (сессия login-claude) — первой вкладкой, с подписью на языке панели", async () => {
@@ -146,4 +153,92 @@ test("вход в Claude (сессия login-claude) — первой вклад
   assert.ok(list[0].title && list[0].title !== "registry.accounts.claude_tab", "подпись из словаря");
   await t.input("login-claude", "\r");
   assert.deepEqual(fake.calls.at(-1).slice(0, 3), ["send-keys", "-t", "=login-claude:"]);
+});
+
+/** Часы — подставные: step(ms) идёт по 50 мс и даёт дойти ответам tmux. */
+function mockClock(t) {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  return async (ms) => { for (let at = 0; at < ms; at += 50) { t.mock.timers.tick(50); await new Promise((done) => setImmediate(done)); } };
+}
+
+test("темп: снимок — один запуск tmux; экран прежний 2 с — раз в секунду; ввод, размер и перемена экрана возвращают частый", async (t) => {
+  const step = mockClock(t);
+  const fake = fakeTmux({ screens: ["один\n"] });
+  const terminals = createTmuxTerminals({ tmux: fake.tmux });
+  const res = fakeRes();
+  await terminals.stream("claude-dev", res);
+  const during = async (ms) => { const before = fake.calls.length; await step(ms); return fake.calls.length - before; };
+  try {
+    assert.equal(await during(QUIET_FRAMES * FRAME_MS), QUIET_FRAMES, "один запуск на снимок");
+    assert.equal(await during(10 * IDLE_FRAME_MS), 10, "в покое — раз в секунду");
+    for (const act of [() => terminals.input("claude-dev", "a"), () => terminals.resize("claude-dev", 90, 45)]) {
+      await act();
+      assert.equal(await during(4 * FRAME_MS), 4, "после действия — снова часто");
+      await step(QUIET_FRAMES * FRAME_MS + IDLE_FRAME_MS);
+    }
+    // Быстрый набор кадров не откладывает: между нажатиями меньше, чем между снимками.
+    const shots = fake.shots();
+    for (let i = 0; i < 20; i++) { await terminals.input("claude-dev", "a"); await step(50); }
+    assert.ok(fake.shots() - shots >= 3, `снимков за секунду набора: ${fake.shots() - shots}`);
+    await step(QUIET_FRAMES * FRAME_MS + IDLE_FRAME_MS);
+    fake.screens.splice(0, 1, "два\n");
+    await step(IDLE_FRAME_MS);
+    assert.match(res.lines.filter((l) => l.type === "snapshot").at(-1).data, /два/);
+    assert.equal(await during(4 * FRAME_MS), 4, "экран сменился — снова часто");
+  } finally { res.handlers.close(); }
+  assert.equal(await during(5000), 0, "окно ушло — tmux не запускается");
+});
+
+test("отставшее окно tmux не занимает: пока очередь не разойдётся, снимков нет", async (t) => {
+  const step = mockClock(t);
+  const fake = fakeTmux();
+  const terminals = createTmuxTerminals({ tmux: fake.tmux, backlogLimit: 100 });
+  const res = fakeRes();
+  await terminals.stream("claude-dev", res);
+  res.writableLength = 101;
+  await step(3000);
+  assert.equal(fake.shots(), 1);
+  res.writableLength = 0;
+  await step(FRAME_MS);
+  assert.equal(fake.shots(), 2);
+  res.handlers.close();
+});
+
+test(`потоков не больше ${MAX_STREAMS}; место освобождает закрытие соединения, а консоль, которой нет, его не занимает`, async () => {
+  const fake = fakeTmux();
+  const terminals = createTmuxTerminals({ tmux: fake.tmux });
+  const open = [];
+  const stream = async () => { const res = fakeRes(); await terminals.stream("claude-dev", res); open.push(res); };
+  try {
+    for (let i = 0; i < 3; i++) assert.equal(await terminals.stream("claude-nobody", fakeRes()), false);
+    const gone = fakeRes();
+    gone.destroyed = true;
+    assert.equal(await terminals.stream("claude-dev", gone), true);
+    await Promise.all(Array.from({ length: MAX_STREAMS }, stream));
+    await assert.rejects(stream(), (error) => error.code === "EBUSYTERM");
+    const closed = open.pop();
+    closed.handlers.close();
+    closed.handlers.close();
+    await stream();
+    await assert.rejects(stream(), (error) => error.code === "EBUSYTERM");
+  } finally { for (const res of open) res.handlers.close(); }
+});
+
+const realTmux = tmuxConsoles() ? createConsoles() : null;
+test("настоящий tmux: экран, курсор и размер — одним запуском", { skip: !realTmux?.available() && "нет tmux", timeout: 60_000 }, async () => {
+  const id = `frame-${process.pid}`;
+  const res = fakeRes();
+  const terminals = createTmuxTerminals();
+  realTmux.start(`agent-${id}`, { cwd: process.cwd(), command: [process.execPath, "-e", "process.stdout.write('first\\r\\nsecond'); setInterval(() => {}, 1000)"] });
+  try {
+    assert.equal(await terminals.stream(`claude-${id}`, res), true);
+    const last = () => res.lines.filter((l) => l.type === "snapshot").at(-1);
+    await until(() => /second/.test(last()?.data ?? ""), "вывод программы");
+    assert.match(last().data, /^\x1b\[H\x1b\[2Jfirst\r\nsecond/, "первая строка экрана — не строка курсора");
+    assert.match(last().data, /\x1b\[2;7H$/, "курсор — после «second»");
+    assert.ok(last().cols >= 20 && last().rows >= 5, `${last().cols}x${last().rows}`);
+  } finally {
+    res.handlers.close?.();
+    realTmux.stop(`agent-${id}`);
+  }
 });

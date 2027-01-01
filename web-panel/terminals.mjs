@@ -23,7 +23,8 @@ import { STATUS_FILE } from "../console-host/holder.mjs";
 export const TERMINAL_ID = /^[a-z0-9][a-z0-9-]{0,80}$/;
 const MAX_INPUT = 16 * 1024;
 const HEARTBEAT_MS = 15_000;
-const MAX_STREAMS = 16;
+/** Открытых потоков консолей разом — и у tmux (terminals-tmux.mjs). */
+export const MAX_STREAMS = 16;
 
 export function consolesRoot(env) { return join(runtimeDir(env), "consoles"); }
 
