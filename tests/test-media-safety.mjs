@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 
 import { makeFrameSheet } from "../console-core/motion-frames.mjs";
-import { PDF_CSP, electronPrinter, findBrowser, findPdfPrinter, renderPdf, renderPdfInto } from "../claude-router/pdf-render.mjs";
+import { PDF_CSP, electronPrinter, findBrowser, findPdfPrinter, printFailure, renderPdf, renderPdfInto } from "../claude-router/pdf-render.mjs";
 import { thumbArgs, videoMeta } from "../claude-router/video-meta.mjs";
 import { SAFE_INPUT_ARGS } from "../console-core/media-input.mjs";
 import { VIDEO_MARK, applyCaptionPatch, applyReplyPatch, applyVideoPatch } from "../console-core/plugin-reply-patch.mjs";
@@ -66,6 +66,17 @@ test("PDF: без браузера печатает Electron программы 
   assert.equal(findPdfPrinter({ browser: "/нет/такого", electron: () => "/L/electron" }), null, "явный браузер не подменяется");
   assert.equal(electronPrinter({ desktop: "/d", platform: "darwin", exists: (p) => p.replaceAll("\\", "/").endsWith("Electron.app/Contents/MacOS/Electron") }), "/d/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron".replaceAll("/", sep));
   await assert.rejects(renderPdf("<p>x</p>", "x.pdf", { printer: null }), /Edge, Chrome или Chromium/);
+});
+
+test("PDF не напечатан: в ошибке — код выхода, сигнал или срок, дошёл ли до страницы и stderr; без командной строки", () => {
+  const command = "Command failed: C:\\Edge\\msedge.exe --user-data-dir=C:\\Users\\x";
+  const failure = (error, stderr, served) => printFailure(Object.assign(new Error(command), error), stderr, { served });
+  assert.equal(failure({ code: 21 }, "строка\r\n", true), "браузер не напечатал PDF: вышел с кодом 21; страницу отчёта открыл\nстрока");
+  assert.match(failure({ code: 3221225477 }, "", false), /вышел с кодом 3221225477 \(0xc0000005\); страницу отчёта не открыл$/);
+  assert.match(failure({ code: null, killed: true, signal: "SIGTERM" }, "", false), /не уложился в 60 с и снят/);
+  assert.match(failure({ code: null, signal: "SIGSEGV" }, "", false), /завершён сигналом SIGSEGV/);
+  assert.match(failure({ code: "ENOENT" }, "", false), /не запустился: ENOENT/);
+  assert.doesNotMatch(failure({ code: 1 }, Array.from({ length: 9 }, (_, i) => `s${i}`).join("\n"), true), /user-data-dir|s3/);
 });
 
 test("PDF: браузер не запросил страницу — ошибка, а не чужой PDF", () => withDir(async (dir) => {

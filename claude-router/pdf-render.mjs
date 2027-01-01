@@ -88,6 +88,18 @@ function servePage(html, csp) {
 }
 
 /**
+ * Почему программа печати не дала PDF — агенту и журналу: чем кончилась (код выхода, сигнал, срок),
+ * дошла ли до страницы и последние строки её stderr. Командной строки с путями компьютера здесь нет.
+ */
+export function printFailure(error, stderr, { served }) {
+  const how = error.killed ? `не уложился в ${TIMEOUT_MS / 1000} с и снят`
+    : error.signal ? `завершён сигналом ${error.signal}`
+      : typeof error.code === "number" ? `вышел с кодом ${error.code}${error.code > 255 ? ` (0x${error.code.toString(16)})` : ""}` : `не запустился: ${error.code ?? error.message}`;
+  const said = String(stderr ?? "").trim().split(/\r?\n/).slice(-5).join("\n").slice(-1500);
+  return `браузер не напечатал PDF: ${how}; страницу отчёта ${served ? "открыл" : "не открыл"}${said ? `\n${said}` : ""}`;
+}
+
+/**
  * Печатает HTML в PDF. Бросает ошибку с понятной причиной — её увидит агент.
  * @param {Buffer|string} html
  * @param {string} outPdf
@@ -101,7 +113,7 @@ export async function renderPdf(html, outPdf, { browser, csp = PDF_CSP, printer 
   try {
     if (existsSync(outPdf)) rmSync(outPdf);
     await new Promise((resolve, reject) => {
-      const done = (err) => (err && !existsSync(outPdf) ? reject(new Error(`браузер не напечатал PDF: ${err.message}`)) : resolve());
+      const done = (err, _stdout, stderr) => (err && !existsSync(outPdf) ? reject(new Error(printFailure(err, stderr, { served: srv.served() }))) : resolve());
       if (printer.kind === "electron") {
         const env = { ...desktopAppEnv(process.env), LIVER_PDF_URL: srv.url, LIVER_PDF_PROXY: `http://127.0.0.1:${srv.port}`, LIVER_PDF_OUT: outPdf, LIVER_PDF_PROFILE: profile };
         return execFile(program, [ELECTRON_SCRIPT], { windowsHide: true, timeout: TIMEOUT_MS, env }, done);
