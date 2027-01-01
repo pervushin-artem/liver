@@ -1,6 +1,8 @@
 # Сборка своей оболочки окна (shell/) для раздачи: пять целей, каждая — архив с программой и текстами
-# лицензий, проверенный на той же машине. Идёт, когда менялась оболочка, и вручную:
+# лицензий, проверенный на той же машине. Идёт на ветке, когда менялось то, из чего архив собран или чем
+# проверен (список держит tests/test-build-shell.mjs), и вручную:
 #   gh workflow run shell.yml --ref main
+# На main сам не идёт: слитое уже собрано на ветке, а повторная сборка дала бы другие sha256.
 # Файлы остаются при запуске. В постоянный выпуск runtime-shell-<номер> их выкладывает разработчик
 # (docs/РАЗРАБОТКА.md, «Сборка своей оболочки окна»): прав на запись у автопроверок нет.
 name: shell
@@ -8,10 +10,24 @@ name: shell
 on:
   workflow_dispatch:
   push:
+    branches-ignore: [main]
     paths:
-      - "shell/**"
-      - "tools/build-shell.mjs"
       - ".github/workflows/shell.yml"
+      - "shell/**"
+      - "LICENSE"
+      - "desktop/icon.png"
+      - "desktop/tray.png"
+      - "locales/en/desktop.json"
+      - "locales/ru/desktop.json"
+      - "tools/build-shell.mjs"
+      - "console-core/notices.mjs"
+      - "console-core/runtime-parts.mjs"
+      - "console-core/platform/desktop.mjs"
+      - "console-core/platform/is-main.mjs"
+      - "console-core/platform/programs.mjs"
+      - "tools/with-screen.sh"
+      - "tests/test-shell-window.mjs"
+      - "tests/fixtures/shell/**"
 
 permissions:
   contents: read
@@ -74,14 +90,21 @@ jobs:
         with:
           name: notices
           path: dist/shell
+      # Сумма — сразу, до чужих библиотек и проверок: выгружается ровно то, что собрано.
       - name: Build
-        run: node tools/build-shell.mjs
+        id: build
+        run: |
+          node tools/build-shell.mjs
+          sum="$(openssl dgst -sha256 -r dist/shell/liver-shell-*.tar.gz)"
+          echo "sha256=$sum" | tee -a "$GITHUB_OUTPUT"
       # Проверяется то, что внутри архива, а не то, что лежит после сборки: на macOS — сам Liver.app.
       - name: Real window from the archive
         run: |
           npm ci --prefix codex-bridge
           mkdir dist/unpacked
           tar -xzf dist/shell/liver-shell-*.tar.gz -C dist/unpacked
+          test -f dist/unpacked/LICENSE
+          test -f dist/unpacked/NOTICE-shell.txt
           program="$PWD/dist/unpacked/liver-shell"
           if [ "$RUNNER_OS" = Windows ]; then program="$(cygpath -m "$program.exe")"; fi
           if [ "$RUNNER_OS" = macOS ]; then
@@ -90,6 +113,12 @@ jobs:
           fi
           test -f "$program"
           LIVER_TEST_SHELL="$program" tools/with-screen.sh node --import ./tests/helpers/sandbox.mjs --test --test-timeout=400000 tests/test-shell-window.mjs
+      - name: The archive is still the one that was built
+        env:
+          BUILT: ${{ steps.build.outputs.sha256 }}
+        run: |
+          now="$(openssl dgst -sha256 -r dist/shell/liver-shell-*.tar.gz)"
+          if [ -z "$BUILT" ] || [ "$now" != "$BUILT" ]; then echo "::error::built: $BUILT; now: $now"; exit 1; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: shell-${{ matrix.os }}

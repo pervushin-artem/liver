@@ -10,6 +10,7 @@ use std::io::{self, ErrorKind, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -25,12 +26,19 @@ use crate::{log, platform};
 
 /// Страница не открылась за этот срок — не откроется.
 const LIMIT: Duration = Duration::from_secs(30);
+/// Ответ даётся и тогда, когда главный поток завис внутри движка или системы: больше `LIMIT` на уборку папки.
+const HARD_LIMIT: Duration = Duration::from_secs(40);
 /// Заголовок ставит скрипт страницы: пришёл — движок рисует и исполняет.
 const WORKS: &str = "liver-shell works";
 
 type Outcome = Result<(), String>;
 
 pub fn run() -> ExitCode {
+    thread::spawn(|| {
+        thread::sleep(HARD_LIMIT);
+        let works = answer(Err("the web engine or the screen does not respond"));
+        std::process::exit(i32::from(!works));
+    });
     let Err(reason) = open();
     answer(Err(&reason));
     ExitCode::FAILURE
@@ -74,8 +82,7 @@ fn open() -> Result<Infallible, String> {
             Some(outcome) => {
                 drop(page.take());
                 drop(place.take());
-                let works = outcome.is_ok();
-                answer(
+                let works = answer(
                     outcome
                         .as_ref()
                         .map(|()| engine.as_str())
@@ -87,7 +94,16 @@ fn open() -> Result<Infallible, String> {
     })
 }
 
-fn answer(outcome: Result<&str, &str>) {
+/// Ответ один — первый; возвращает, годится ли программа по нему.
+fn answer(outcome: Result<&str, &str>) -> bool {
+    static ANSWER: OnceLock<bool> = OnceLock::new();
+    *ANSWER.get_or_init(|| {
+        print(outcome);
+        outcome.is_ok()
+    })
+}
+
+fn print(outcome: Result<&str, &str>) {
     let (key, value) = match outcome {
         Ok(engine) => ("engine", engine),
         Err(reason) => ("reason", reason),

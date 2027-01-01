@@ -11,6 +11,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { bundledFfmpegMissing, ensureBundledFfmpeg, ffmpegHome, partFiles } from "../console-core/runtime-parts.mjs";
+import { PREPARED_PARTS } from "../tools/next-version.mjs";
 
 const sha = (buf) => createHash("sha256").update(buf).digest("hex");
 const tarBin = process.platform === "win32" ? join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe") : "tar";
@@ -86,7 +87,7 @@ test("таблица установщика: каждая часть доста�
   const table = JSON.parse(readFileSync(new URL("../tools/package-parts.json", import.meta.url), "utf8"));
   const delivered = new Set(["ffmpeg"]);
   // Своя оболочка окна: часть готова, но её ещё не ставит никто — ни установщик, ни обновление.
-  const unused = new Set(["shell"]);
+  const unused = new Set(PREPARED_PARTS);
   for (const file of ["console-core/update.mjs", "tools/build-package.mjs"]) {
     const text = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
     for (const name of unused) assert.doesNotMatch(text, new RegExp(`\\b(table|parts)\\??\\.${name}\\b|\\("${name}"`), `${file} берёт ${name} — научите обновление доставлять её и уберите отсюда`);

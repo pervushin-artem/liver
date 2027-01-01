@@ -95,6 +95,8 @@ pub struct App {
     last_login: Option<Instant>,
     navigations: usize,
     page_title: String,
+    /// Панель обновилась до другого протокола, и человеку это уже сказано.
+    outdated: bool,
     exiting: bool,
 }
 
@@ -188,6 +190,7 @@ impl App {
             last_login: None,
             navigations: 0,
             page_title: String::new(),
+            outdated: false,
             exiting: false,
         })
     }
@@ -374,8 +377,16 @@ impl App {
     }
 
     fn on_reply(&mut self, asked: Asked, reply: Result<Reply, String>) {
+        if asked == Asked::Navigation {
+            self.navigations -= 1;
+        }
+        // До остальных проверок: новость важна, даже если сам ответ уже не нужен.
+        if let Ok(reply) = &reply
+            && let Action::Mismatch { protocol } = reply.action
+        {
+            return self.on_mismatch(&asked, protocol);
+        }
         match &asked {
-            Asked::Navigation => self.navigations -= 1,
             Asked::Title(title) if *title != self.page_title => return,
             Asked::Failure(opening) if *opening != self.opening => return,
             Asked::Guard(number) if !self.sentry.answered(*number) => return,
@@ -414,6 +425,25 @@ impl App {
             Action::Exit | Action::Open(_) | Action::Mismatch { .. } => {
                 log::line(format_args!("unexpected answer to {asked:?}"))
             }
+        }
+    }
+
+    /// Панель обновилась до другого протокола: ни на один вопрос ответа больше не будет. Открытая
+    /// страница работает, а человеку — один раз — что делать.
+    fn on_mismatch(&mut self, asked: &Asked, panel: u32) {
+        // Сторож ответил бы то же.
+        self.sentry.rest();
+        if matches!(asked, Asked::Login | Asked::Failure(_)) {
+            self.loaded();
+        }
+        if std::mem::replace(&mut self.outdated, true) {
+            return;
+        }
+        log::line(host::mismatch(panel));
+        self.report
+            .note(&json!({ "event": "mismatch", "protocol": panel }));
+        if !self.report.active() {
+            platform::alert(&host::outdated_text());
         }
     }
 

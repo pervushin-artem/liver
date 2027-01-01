@@ -1,8 +1,9 @@
 // Решения для проверки окна своей оболочки (tests/test-shell-window.mjs): настоящие ответы
 // shell/host.mjs, но вместо панели — страница теста, а браузер владельца не открывается.
 // SHELL_TEST_LINK=<файл> — ссылка входа; файла нет — вход не удался. Ссылки наружу — строками
-// в SHELL_TEST_OPENED=<файл>; для no-browser.example браузера «нет».
-import { appendFileSync, readFileSync } from "node:fs";
+// в SHELL_TEST_OPENED=<файл>; для no-browser.example браузера «нет». Появился файл SHELL_TEST_UPDATED —
+// панель обновилась до другого протокола.
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 import * as host from "../../../shell/host.mjs";
@@ -18,5 +19,6 @@ const answers = {
   // Три промаха подряд — как у программы, но без пауз по пять секунд.
   guard: () => host.guard(input, { lines, stopped: () => false, delay: () => 200 }),
 };
-const reply = await (answers[question]?.() ?? host[question](input));
+const updated = existsSync(process.env.SHELL_TEST_UPDATED ?? "");
+const reply = updated ? { do: "mismatch", protocol: 99 } : await (answers[question]?.() ?? host[question](input));
 process.stdout.write(`${JSON.stringify(reply)}\n`, () => process.exit(0));

@@ -23,6 +23,8 @@
   "desktop.reload.detail": "Something on the page is not finished: what you typed or started will be lost.",
   "desktop.reload.confirm": "Reload",
   "desktop.shell.broken": "The Liver window did not open: {reason}. Close Liver and open it again; if that does not help, reinstall Liver — your agents and data stay.",
+  "desktop.shell.outdated": "Liver was updated while this window was open, and the window no longer matches it. Close the app from the Liver tray icon and open Liver again: agents keep running.",
+  "desktop.shell.foreign": "The Liver window program does not match this version of the panel, so the window cannot open. Install Liver again over the existing one: your agents and data stay.",
   "desktop.error.title": "The panel did not open",
   "desktop.error.retry": "Try again",
   "desktop.error.tray_hint": "Or: the Liver tray icon → “Reload window”.",

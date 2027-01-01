@@ -28,8 +28,15 @@ import { isMain } from "../console-core/platform/is-main.mjs";
 // только когда менялся он сам или то, что он кладёт (runtime), — или раз в месяц, чтобы первая
 // загрузка при установке была небольшой. Это напоминание: выпуск делает человек.
 export const RELEASE_AFTER_DAYS = 30;
+const PARTS = "tools/package-parts.json";
 /** Файлы установщика и его частей: изменились с прошлой метки — пора собрать новые. */
-export const INSTALLER_PATHS = ["install/package", "install/install.mjs", "install/finish-install.mjs", "tools/build-package.mjs", "tools/package-parts.json", "console-core/voice-parts.json"];
+export const INSTALLER_PATHS = ["install/package", "install/install.mjs", "install/finish-install.mjs", "tools/build-package.mjs", PARTS, "console-core/voice-parts.json"];
+
+/** Части таблицы, которые установщик ещё не кладёт: ни выпуска, ни доставки обновлением они не просят. */
+export const PREPARED_PARTS = ["shell"];
+
+/** Таблица частей, какой её видит установщик. */
+const installedParts = (text) => JSON.stringify(Object.entries(JSON.parse(text.replace(/^\uFEFF/, ""))).filter(([name]) => !PREPARED_PARTS.includes(name)));
 
 /** Пора ли выпуск: {due, days, installerChanged}. releasedAt и now — мс. */
 export function releaseDue({ releasedAt, now = Date.now(), installerChanged = [] }) {
@@ -38,13 +45,16 @@ export function releaseDue({ releasedAt, now = Date.now(), installerChanged = []
 }
 
 /** Последняя метка выпуска в истории HEAD: {tag, at (мс), installerChanged} или null. */
-function lastRelease(root) {
+export function lastRelease(root) {
   const git = gitIn(root);
   let tag;
   try { tag = git("describe", "--tags", "--abbrev=0", "--first-parent", "--match", "v[0-9]*", "HEAD"); } catch { return null; }
   const at = Number(git("log", "-1", "--format=%ct", `${tag}^{commit}`)) * 1000;
   const installerChanged = git("diff", "--name-only", `${tag}..HEAD`, "--", ...INSTALLER_PATHS).split(/\r?\n/).filter(Boolean);
-  return { tag, at, installerChanged };
+  const sameParts = () => {
+    try { return installedParts(git("show", `${tag}:${PARTS}`)) === installedParts(git("show", `HEAD:${PARTS}`)); } catch { return false; }
+  };
+  return { tag, at, installerChanged: installerChanged.filter((file) => file !== PARTS || !sameParts()) };
 }
 
 const gitIn = (root) => (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }).trim();

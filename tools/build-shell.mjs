@@ -5,13 +5,14 @@
 //   node tools/build-shell.mjs                           программа цели, на которой запущено:
 //                                                        dist/shell/liver-shell-<номер>-<цель>.tar.gz; тексты уже рядом
 //   node tools/build-shell.mjs --part <папка>            часть shell для tools/package-parts.json по архивам из папки
+//   node tools/build-shell.mjs --verify <папка>         архивы из папки (и вложенных) — те, что в таблице
 //
-// В архиве — liver-shell (на macOS Liver.app) и NOTICE-shell.txt. Номер — version из shell/Cargo.toml.
+// В архиве — liver-shell (на macOS Liver.app), LICENSE и NOTICE-shell.txt. Номер — version из shell/Cargo.toml.
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { MAX_TEXT } from "../console-core/notices.mjs";
@@ -110,6 +111,7 @@ function build(target = partTarget()) {
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   place(shellBinary(SHELL), dir, version);
+  cpSync(join(REPO, "LICENSE"), join(dir, "LICENSE"));
   cpSync(notice, join(dir, NOTICE));
   const archive = join(OUT, archiveName(version, target));
   // COPYFILE_DISABLE: tar macOS не добавляет к файлам их двойников «._…» с атрибутами.
@@ -182,10 +184,23 @@ export function shellPart(dir, { version = shellVersion(), protocol = shellProto
   return { version, protocol, base: `${RELEASES}runtime-shell-${version}/`, ...Object.fromEntries(files) };
 }
 
+/** Сверить скачанные для выкладки архивы с частью shell таблицы: все цели и ничего лишнего, иначе исключение. */
+export function verifyPart(dir, part = JSON.parse(readFileSync(join(REPO, "tools", "package-parts.json"), "utf8")).shell) {
+  const wanted = new Map(Object.keys(SHELL_TARGETS).map((target) => part[target]));
+  const found = readdirSync(dir, { recursive: true }).map((file) => join(dir, file)).filter((file) => statSync(file).isFile());
+  for (const file of found) {
+    const sha256 = createHash("sha256").update(readFileSync(file)).digest("hex");
+    if (wanted.get(basename(file)) !== sha256) throw new Error(`${file}: не тот, что в таблице (sha256 ${sha256})`);
+    wanted.delete(basename(file));
+  }
+  if (wanted.size) throw new Error(`нет архивов: ${[...wanted.keys()].join(", ")}`);
+}
+
 if (isMain(import.meta.url)) {
   const [mode, value] = process.argv.slice(2);
   if (mode === "--notices" && value) notices(value);
   else if (mode === "--part" && value) console.log(JSON.stringify({ shell: shellPart(value) }, null, 2));
+  else if (mode === "--verify" && value) { verifyPart(value); console.log("ok"); }
   else if (!mode) console.log(build());
-  else throw new Error("build-shell.mjs [--notices <cargo-about> | --part <папка>]");
+  else throw new Error("build-shell.mjs [--notices <cargo-about> | --part <папка> | --verify <папка>]");
 }

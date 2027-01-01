@@ -48,19 +48,32 @@ fn main() -> ExitCode {
     let report = Report::from_env();
     match run(&report) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            log::line(&message);
-            report.note(&json!({ "event": "error", "message": message }));
+        Err(Refusal { reason, text }) => {
+            log::line(&reason);
+            report.note(&json!({ "event": "error", "message": reason }));
             if !report.active() {
-                platform::alert(&host::broken_text(&message));
+                platform::alert(&text);
             }
             ExitCode::FAILURE
         }
     }
 }
 
+/// Почему окна не будет: строка в журнал и слова человеку.
+struct Refusal {
+    reason: String,
+    text: String,
+}
+
+impl From<String> for Refusal {
+    fn from(reason: String) -> Self {
+        let text = host::broken_text(&reason);
+        Self { reason, text }
+    }
+}
+
 /// Запуск: вопрос `start`, замок одной копии, цикл событий. Возвращается, только если окна не будет.
-fn run(report: &Report) -> Result<(), String> {
+fn run(report: &Report) -> Result<(), Refusal> {
     let options = Options::parse(std::env::args_os().skip(1), std::env::current_exe().ok())?;
     let host = Host::new(&options.folder);
     let reply = host.ask(
@@ -69,8 +82,14 @@ fn run(report: &Report) -> Result<(), String> {
     )?;
     let (start, ui) = match reply.action {
         Action::Exit => return Ok(()),
-        Action::Open(start) => (*start, reply.ui.ok_or("start: no texts")?),
-        other => return Err(format!("start: unexpected answer {other:?}")),
+        Action::Open(start) => (*start, reply.ui.ok_or("start: no texts".to_owned())?),
+        Action::Mismatch { protocol } => {
+            return Err(Refusal {
+                reason: host::mismatch(protocol),
+                text: host::foreign_text(),
+            });
+        }
+        other => return Err(format!("start: unexpected answer {other:?}").into()),
     };
     let command = report
         .command()

@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -47,7 +48,8 @@ function openWindow(folder, env, args = []) {
     events,
     exited: first.exited,
     pid: first.child.pid,
-    send: async (command) => assert.equal(await run({ LIVER_TEST_COMMAND: command }).exited, 0, `второй запуск «${command}» передал команду и вышел`),
+    // Второй запуск после обновления панели (SHELL_TEST_UPDATED) — уже новая программа: протокол у них один.
+    send: async (command) => assert.equal(await run({ LIVER_TEST_COMMAND: command, SHELL_TEST_UPDATED: "" }).exited, 0, `второй запуск «${command}» передал команду и вышел`),
     /** Дождаться события, которого до from ещё не было. */
     async seen(match, { from = 0, ms = 60_000 } = {}) {
       for (const until = Date.now() + ms; Date.now() < until; await wait(100)) {
@@ -107,6 +109,18 @@ test("проверка программы: движок открыл стран�
     assert.match(broken.answer.reason, process.platform === "linux" ? /^no display: / : /^no web engine: /);
     assert.deepEqual(broken.left, []);
   } finally { removeTestDir(empty); }
+});
+
+test("проверка программы: экран не отвечает вовсе — ответ в срок, код 1", { skip: skip || (process.platform !== "linux" && "зависший экран подставляется только на Linux"), timeout: 120_000 }, async () => {
+  // Соединение принято, а ответа нет: программа зависла ещё до цикла событий.
+  const screen = createNetServer(() => {});
+  await new Promise((done) => screen.listen(0, "127.0.0.1", done));
+  try {
+    const { code, answer } = await check({ DISPLAY: `127.0.0.1:${screen.address().port - 6000}`, WAYLAND_DISPLAY: "", GDK_BACKEND: "x11" });
+    assert.equal(code, 1);
+    assert.equal(answer.ok, false);
+    assert.match(answer.reason, /does not respond/);
+  } finally { screen.close(); }
 });
 
 test("панель на другом протоколе: окно не открывается, в отчёте оба номера", { skip, timeout: 60_000 }, async () => {
@@ -392,6 +406,10 @@ async function pageServer() {
     ask: async (expression) => { const from = told.length; scripts.push(`attempt("answer", async () => ${expression.startsWith("{") ? expression : `(${expression})`})`); give(); return heard("answer", { from }); },
     /** Сервер молчит сторожам — и в оболочке, и в Node, — а странице отвечает. */
     ignoreProbes: () => { deaf = true; },
+    /** Браузер попросил /hang и ждёт ответа. */
+    hanging: async () => {
+      for (const until = Date.now() + 60_000; !hung.length; await wait(50)) assert.ok(Date.now() < until, "браузер не попросил /hang");
+    },
     unhang: () => { for (const response of hung.splice(0)) response.end(); },
     stop: () => { server.closeAllConnections(); return new Promise((done) => server.close(done)); },
     again: () => { next = null; server = createServer(handler); return new Promise((done) => server.listen(port, "127.0.0.1", done)); },
@@ -552,7 +570,7 @@ test("сторож сервера: пропал сразу после перво
     const window = openWindow(join(ROOT, "tests", "fixtures", "shell"), env);
     try {
       if (loading) {
-        await window.seen(({ event }) => event === "login");
+        await page.hanging();   // движок на медленной машине поднимается дольше самой паузы
         await wait(8000);   // больше одной пробы видимого окна
         assert.equal(window.events().some(gone), false, "пока страница открывается, заново не входит");
         page.unhang();
@@ -561,6 +579,39 @@ test("сторож сервера: пропал сразу после перво
       const from = window.events().length;
       if (!loading) page.ignoreProbes();
       await window.seen(gone, { from, ms: 25_000 });
+    } finally {
+      await window.stop();
+      await page.stop();
+      removeTestDir(home);
+    }
+  }
+});
+
+test("панель обновилась при открытом окне: об этом говорит любой вопрос, один раз, страница остаётся", { skip, timeout: 170_000 }, async () => {
+  const told = ({ event }) => event === "mismatch";
+  for (const [question, ask] of Object.entries({
+    "ссылка": (page) => page.do('location.href = "https://example.org/"'),
+    "сторож": (page) => page.ignoreProbes(),
+  })) {
+    const home = mkdtempSync(join(tmpdir(), "ac-shell-"));
+    const link = join(home, "link"), updated = join(home, "updated");
+    const env = { ...showing(cleanEnv(home), home), SHELL_TEST_LINK: link, SHELL_TEST_OPENED: join(home, "opened"), SHELL_TEST_UPDATED: updated };
+    const page = await pageServer();
+    writeFileSync(link, `${page.origin}/login?code=x`);
+    const window = openWindow(join(ROOT, "tests", "fixtures", "shell"), env);
+    try {
+      await window.seen(opened(page.origin));
+      await page.heard("agent");
+      writeFileSync(updated, "");
+      ask(page);
+      assert.equal((await window.seen(told, { ms: 25_000 })).protocol, 99, question);
+      page.do('location.href = "https://example.org/again"');
+      await window.send("start");
+      await wait(8000);   // дольше передышки сторожа
+      assert.equal(window.events().filter(told).length, 1, `${question}: один раз`);
+      assert.equal(await page.ask("location.origin"), page.origin, `${question}: страница на месте`);
+      await window.send("quit");
+      assert.equal(await window.exited, 0);
     } finally {
       await window.stop();
       await page.stop();

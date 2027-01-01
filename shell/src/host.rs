@@ -13,23 +13,42 @@ use serde_json::{Value, json};
 use crate::log;
 use crate::options::HOST_FILE;
 use crate::platform;
-use crate::reply::{Action, Reply};
+use crate::reply::Reply;
 
 /// Номер договора о вопросах и ответах — тот же, что `PROTOCOL` в host.mjs. Программа и панель
-/// обновляются порознь: с другим номером `host.mjs` отвечает `mismatch`, и окно не открывается.
+/// обновляются порознь: с другим номером `host.mjs` на любой вопрос отвечает `mismatch`.
 pub const PROTOCOL: u32 = 1;
 
 /// Дольше этого не отвечает ни один вопрос: вход ждёт сервер панели до минуты (panel-link.mjs).
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Текст для человека, когда Node не запустился и сказать на языке панели некому: на обоих языках.
+/// Node не запустился, ответил непонятно или окно не создалось.
 pub fn broken_text(reason: &str) -> String {
-    const KEY: &str = "desktop.shell.broken";
+    in_both_languages("desktop.shell.broken", reason)
+}
+
+/// Панель обновилась, пока окно было открыто: новая программа уже на диске.
+pub fn outdated_text() -> String {
+    in_both_languages("desktop.shell.outdated", "")
+}
+
+/// Программа с диска не подходит панели: открывать её снова бесполезно.
+pub fn foreign_text() -> String {
+    in_both_languages("desktop.shell.foreign", "")
+}
+
+/// Строка в журнал: человеку номера ни о чём не говорят.
+pub fn mismatch(panel: u32) -> String {
+    format!("protocol: window {PROTOCOL}, panel {panel}")
+}
+
+/// Текст для человека, когда сказать на языке панели некому.
+fn in_both_languages(key: &str, reason: &str) -> String {
     let text = |dictionary: &str| {
         serde_json::from_str::<Value>(dictionary)
             .ok()
             .and_then(|words| {
-                words[KEY]
+                words[key]
                     .as_str()
                     .map(|text| text.replace("{reason}", reason))
             })
@@ -163,13 +182,7 @@ fn read_reply(stdout: Option<impl std::io::Read>) -> Result<Reply, String> {
     if line.is_empty() {
         return Err("no answer".into());
     }
-    let reply: Reply = serde_json::from_str(&line).map_err(|error| error.to_string())?;
-    match reply.action {
-        Action::Mismatch { protocol } => Err(format!(
-            "the window program speaks protocol {PROTOCOL}, the panel speaks {protocol}"
-        )),
-        _ => Ok(reply),
-    }
+    serde_json::from_str(&line).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -177,9 +190,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn broken_text_is_in_both_languages() {
+    fn texts_are_in_both_languages() {
         let text = broken_text("because");
         assert_eq!(text.matches("because").count(), 2, "{text}");
+        for text in [outdated_text(), foreign_text()] {
+            let said = text.split("\n\n").filter(|part| part.contains("Liver"));
+            assert_eq!(said.count(), 2, "{text}");
+        }
     }
 
     #[test]
@@ -187,15 +204,6 @@ mod tests {
         assert!(read_reply(Some(&b""[..])).is_err());
         assert!(read_reply(Some(&b"hello\n"[..])).is_err());
         assert!(read_reply(Some(&b"{\"do\":\"none\"}\nmore"[..])).is_ok());
-    }
-
-    #[test]
-    fn another_protocol_is_an_error_with_both_numbers() {
-        let error = read_reply(Some(&b"{\"do\":\"mismatch\",\"protocol\":99}\n"[..])).unwrap_err();
-        assert!(
-            error.contains("99") && error.contains(&PROTOCOL.to_string()),
-            "{error}"
-        );
     }
 
     #[test]

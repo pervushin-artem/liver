@@ -31,8 +31,9 @@ pub enum Action {
     },
     Quit,
     None,
+    /// Другой номер протокола: этот ответ одинаков у всех номеров.
     Mismatch {
-        /// Номер протокола панели; наш — `host::PROTOCOL`.
+        /// Номер панели; наш — `host::PROTOCOL`.
         protocol: u32,
     },
 }
@@ -159,6 +160,10 @@ mod tests {
         assert!(matches!(
             parse(r#"{"do":"load","url":"u","origin":"o"}"#),
             Ok(Action::Load { .. })
+        ));
+        assert!(matches!(
+            parse(r#"{"do":"mismatch","protocol":99}"#),
+            Ok(Action::Mismatch { protocol: 99 })
         ));
         assert!(parse(r#"{"do":"load"}"#).is_err(), "no address");
         assert!(parse(r#"{"do":"format-disk"}"#).is_err(), "unknown action");
