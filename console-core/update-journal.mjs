@@ -27,6 +27,8 @@ import { readJsonOrDefault, readJsonState, retryTransient, writeFileAtomic } fro
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 import { clearLoginOnce, setLoginOnce } from "./platform/login-once.mjs";
 import { pidAlive, processIdentity } from "./platform/processes.mjs";
+import { longLivedNode } from "./platform/programs.mjs";
+import { resumeEnv } from "./update-gate.mjs";
 
 const CORE_DIR = dirname(fileURLToPath(import.meta.url));
 /** Замок, в который владелец не успел записать себя (упал между созданием и записью). */
@@ -67,7 +69,10 @@ export function takeUpdateLock(root) {
     // Windows отвечает «нет доступа» и на занятый замок, и на папку без прав: различает проба.
     if (!release) writeProbe(dir);
     return release;
-  } catch (error) { throw ["EACCES", "EPERM", "EROFS"].includes(error?.code) ? Object.assign(error, { noAccess: true }) : error; }
+  } catch (error) {
+    if (error?.code === "ENOENT") return null; // владелец в этот миг закончил и убрал папку: спросить ещё раз
+    throw ["EACCES", "EPERM", "EROFS"].includes(error?.code) ? Object.assign(error, { noAccess: true }) : error;
+  }
 }
 
 const PROBE = "lock.probe-";
@@ -91,19 +96,20 @@ export function openUpdateDir(root) {
 
 /**
  * Начать: копия кода восстановления, запуск при входе в систему, сторож, последней — запись.
- * С этого мига обрыв в любом месте возвращает прежнюю версию. log — строка о том, что не вышло.
+ * С этого мига обрыв в любом месте возвращает прежнюю версию. log — строка о том, что не вышло; node —
+ * чем выполнять восстановление: { program, electron } (longLivedNode).
  */
-export async function openUpdateRecord(root, record, { log = () => {} } = {}) {
+export async function openUpdateRecord(root, record, { log = () => {}, node = longLivedNode() } = {}) {
   const paths = updatePaths(root);
   rmSync(paths.code, { recursive: true, force: true });
   cpSync(CORE_DIR, join(paths.code, "console-core"), { recursive: true });
   await flushTree(paths.code);
   writeFileDurable(paths.resume, 'const { resumeUpdate } = await import(new URL("code/console-core/update-recover.mjs", import.meta.url).href);\nprocess.exitCode = await resumeUpdate();\n');
-  writeFileDurable(paths.shell, `#!/bin/sh\nexec ${shQuote(process.execPath)} ${shQuote(paths.resume)} "$@"\n`);
+  writeFileDurable(paths.shell, `#!/bin/sh\nexport ELECTRON_RUN_AS_NODE=1\nexec ${shQuote(node.program)} ${shQuote(paths.resume)} "$@"\n`);
   // Без запуска при входе обновление всё равно защищено сторожем и значком программы.
-  try { setLoginOnce({ root, node: process.execPath, script: paths.resume, shell: paths.shell }); } catch (error) { log(`login: ${error.message}`); }
-  writeFileDurable(paths.record, `${JSON.stringify({ format: 1, ...record, node: process.execPath, at: new Date().toISOString() }, null, 2)}\n`);
-  return startWatch(paths.resume, log);
+  try { setLoginOnce({ root, node: node.program, electron: node.electron, script: paths.resume, shell: paths.shell }); } catch (error) { log(`login: ${error.message}`); }
+  writeFileDurable(paths.record, `${JSON.stringify({ format: 1, ...record, node: node.program, at: new Date().toISOString() }, null, 2)}\n`);
+  return startWatch(node.program, paths.resume, log);
 }
 
 /**
@@ -111,9 +117,9 @@ export async function openUpdateRecord(root, record, { log = () => {} } = {}) {
  * закончило, и система, когда его процесс убит. Запись к этому мигу на месте — значит, оборвалось.
  * → закрыть канал.
  */
-function startWatch(resume, log) {
+function startWatch(program, resume, log) {
   // Своя папка — не папка программы: занятую папку Windows не даст ни убрать, ни переименовать.
-  const child = spawn(process.execPath, [resume, "--watch"], { cwd: homedir(), detached: true, stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
+  const child = spawn(program, [resume, "--watch"], { cwd: homedir(), detached: true, stdio: ["pipe", "ignore", "ignore"], windowsHide: true, env: resumeEnv() });
   child.once("error", (error) => log(`watch: ${error.message}`));
   child.stdin.on("error", () => { /* сторож уже вышел */ });
   child.unref();

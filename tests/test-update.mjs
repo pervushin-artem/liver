@@ -2,10 +2,11 @@
 // «GitHub» — голый репозиторий с метками v1.0.0 и v1.1.0, «установка» — его клон.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
+import fs, { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
 
 import { applyUpdate, backupSettings, checkForUpdate, compareVersions, currentVersion, defaultInstallHost, defaultPrepareParts } from "../console-core/update.mjs";
@@ -210,7 +211,7 @@ test("несохранённые правки кода — отказ до ка�
     f.release("1.1.0", "1.1");
     await checkForUpdate({ root: f.install });
     writeFileSync(join(f.install, "code.txt"), "local edit\n");
-    await assert.rejects(applyUpdate("v1.1.0", { env: f.env, root: f.install, selfCheck: async () => {} }), (e) => e.key === "update.dirty");
+    await assert.rejects(applyUpdate("v1.1.0", { env: f.env, root: f.install, selfCheck: async () => {} }), (e) => e.key === "update.dirty" && e.params.files === "code.txt");
     assert.equal(readFileSync(join(f.install, "code.txt"), "utf8"), "local edit\n", "правка владельца цела");
     assert.equal(existsSync(join(f.env.AGENT_CONSOLE_HOME, "backups")), false, "до отказа ничего не делалось");
   } finally { f.cleanup(); }
@@ -478,7 +479,15 @@ test("обновление: библиотеки консолей (Windows) но
     put("console-host/runtime/old/.ready", "1");
     put("console-host/runtime/abc/part", "недоделано");
     assert.deepEqual(await host("linux"), { skipped: true }, "не Windows — нечего");
-    const result = await host();
+    // На диске раньше, чем на месте: иначе после пропажи питания отметка .ready есть, а библиотеки пустые.
+    const order = [];
+    const [open, rename] = [fs.promises.open, fs.renameSync];
+    fs.promises.open = (path, ...rest) => { order.push(`open ${basename(String(path))}`); return open(path, ...rest); };
+    fs.renameSync = (from, to) => { order.push(`rename ${basename(String(to))}`); return rename(from, to); };
+    syncBuiltinESMExports();
+    let result;
+    try { result = await host(); } finally { Object.assign(fs, { renameSync: rename }); fs.promises.open = open; syncBuiltinESMExports(); }
+    assert.ok(order.includes("open .ready") && order.indexOf("open .ready") < order.indexOf("rename abc"), order.join("\n"));
     const ready = join(root, "console-host", "runtime", "abc", ".ready");
     assert.equal(readFileSync(ready, "utf8"), String(result.pid));
     assert.notEqual(result.pid, process.pid, "отдельным процессом Node");

@@ -10,15 +10,15 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { RESUMED_ARG, nodePrograms, pendingUpdate } from "../console-core/update-gate.mjs";
+import { RESUMED_ARG, nodePrograms, pendingUpdate, resumeEnv } from "../console-core/update-gate.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** true — восстановление загрузилось и откроет программу само; false — этим Node не вышло. */
-function startWith(program, resume, env = {}) {
+function startWith(program, resume) {
   const args = [resume, "--wait-pid", String(process.pid), "--open", ...process.argv.slice(2)];
   return new Promise((done) => {
-    const child = spawn(program, args, { cwd: homedir(), detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true, env: { ...process.env, ...env } });
+    const child = spawn(program, args, { cwd: homedir(), detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true, env: resumeEnv() });
     child.once("error", () => done(false));
     child.once("exit", () => done(false));
     child.once("message", () => { child.unref(); done(true); });
@@ -28,11 +28,10 @@ function startWith(program, resume, env = {}) {
 /** Отдать восстановление; true — отдано, эта копия выходит. Вернулись оттуда же — второй раз не пробуем. */
 async function handOver() {
   if (process.argv.includes(RESUMED_ARG) || !pendingUpdate(root)) return false;
-  const programs = [...nodePrograms(root).map((program) => [program]), [process.execPath, { ELECTRON_RUN_AS_NODE: "1" }]];
-  for (const [program, env] of programs) {
+  for (const program of [...nodePrograms(root), process.execPath]) {
     const resume = pendingUpdate(root);   // вернул кто-то другой, пока пробовали, — открываться самим
     if (!resume) return false;
-    if (await startWith(program, resume, env)) return true;
+    if (await startWith(program, resume)) return true;
   }
   return false;
 }

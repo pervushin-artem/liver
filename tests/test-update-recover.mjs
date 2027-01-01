@@ -16,10 +16,11 @@ import { noticeAfter, noticeCommand } from "../console-core/platform/notice.mjs"
 import { clearLoginOnce, loginOncePlan, setLoginOnce } from "../console-core/platform/login-once.mjs";
 import { processIdentity } from "../console-core/platform/processes.mjs";
 import { LIBS_LEFT, nodePrograms, openGate } from "../console-core/update-gate.mjs";
-import { dismissProblems, noteProblem, readProblems, settleProblem, takeUpdateLock, updatePaths } from "../console-core/update-journal.mjs";
+import { dismissProblems, noteProblem, openUpdateRecord, readProblems, settleProblem, takeUpdateLock, updatePaths } from "../console-core/update-journal.mjs";
 import { applyUpdate } from "../console-core/update.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { exited, removeTestDir } from "./helpers/cleanup.mjs";
+import { withFs } from "./helpers/fs-fault.mjs";
 
 const CRASH = join(import.meta.dirname, "fixtures", "update-crash.mjs");
 const SMUDGE = join(import.meta.dirname, "fixtures", "update-smudge.mjs");
@@ -41,13 +42,14 @@ const template = join(base, "template");
   git(work, "config", "user.name", "t");
   git(work, "config", "core.autocrlf", "false");
   const write = (files) => { for (const [path, text] of Object.entries(files)) put(join(work, path), text); };
-  write({ ".gitignore": "node_modules\n", ".gitattributes": "*.slow filter=slow\n", VERSION: "1.0.0\n", "a.txt": "a1\n", "gone/old.txt": "old\n", "m.slow": "m1\n", "same.txt": "same\n", "z.txt": "z1\n" });
+  write({ ".gitignore": "node_modules\n", ".gitattributes": "*.slow filter=slow\n", VERSION: "1.0.0\n", "a.txt": "a1\n", "dir-file/in.txt": "d1\n", "file-dir": "f1\n", "gone/old.txt": "old\n", "m.slow": "m1\n", "same.txt": "same\n", "z.txt": "z1\n" });
   for (const part of PARTS) write({ [`${part}/package-lock.json`]: "libs 1\n", [`${part}/package.json`]: "{}\n" });
   git(work, "add", ".");
   git(work, "commit", "-q", "-m", "1.0");
   git(work, "tag", "-a", "v1.0.0", "-m", "1.0");
-  rmSync(join(work, "gone"), { recursive: true });
-  write({ VERSION: "1.1.0\n", "a.txt": "a2\n", "b/new/added.txt": "added\n", "m.slow": "m2\n", "z.txt": "z2\n", "zz/added.txt": "added\n" });
+  // dir-file была папкой и стала файлом, file-dir — наоборот.
+  for (const path of ["gone", "dir-file", "file-dir"]) removeTestDir(join(work, path));
+  write({ VERSION: "1.1.0\n", "a.txt": "a2\n", "b/new/added.txt": "added\n", "dir-file": "d2\n", "file-dir/in.txt": "f2\n", "m.slow": "m2\n", "z.txt": "z2\n", "zz/added.txt": "added\n" });
   for (const part of PARTS) write({ [`${part}/package-lock.json`]: "libs 2\n" });
   git(work, "add", "-A");
   git(work, "commit", "-q", "-m", "1.1");
@@ -85,8 +87,8 @@ function state(root) {
   return { head: git(root, "rev-parse", "HEAD"), branch, status: git(root, "status", "--porcelain", "--", ".", ":!.liver-update"), files };
 }
 const OLD = state(template);
-const NEW = { ...OLD, head: git(template, "rev-parse", "v1.1.0^{commit}"), files: { ...OLD.files, VERSION: "1.1.0\n", "a.txt": "a2\n", "b/new/added.txt": "added\n", "m.slow": "m2\n", "z.txt": "z2\n", "zz/added.txt": "added\n" } };
-delete NEW.files["gone/old.txt"];
+const NEW = { ...OLD, head: git(template, "rev-parse", "v1.1.0^{commit}"), files: { ...OLD.files, VERSION: "1.1.0\n", "a.txt": "a2\n", "b/new/added.txt": "added\n", "dir-file": "d2\n", "file-dir/in.txt": "f2\n", "m.slow": "m2\n", "z.txt": "z2\n", "zz/added.txt": "added\n" } };
+for (const path of ["gone/old.txt", "dir-file/in.txt", "file-dir"]) delete NEW.files[path];
 for (const part of PARTS) { NEW.files[`${part}/package-lock.json`] = "libs 2\n"; NEW.files[`${part}/node_modules/version`] = "libs 2\n"; }
 
 const same = (a, b) => { try { assert.deepEqual(a, b); return true; } catch { return false; } };
@@ -163,6 +165,7 @@ test("обновление убито перед каждым шагом: сле
       const { code, stderr } = await resume(at);
       assert.equal(code, 0, `шаг ${step}: ${stderr}`);
       assert.equal(existsSync(dir), false, `шаг ${step}: папка обновления убрана`);
+      assert.equal(existsSync(join(at.home, "update-kept")), false, `шаг ${step}: правок человека не было`);
     }
     assert.deepEqual(state(at.root), unfinished || before === "old" ? OLD : NEW, `шаг ${step}`);
     ends.add(whole(state(at.root)));
@@ -259,13 +262,17 @@ test("правки человека после обрыва не пропада�
   put(join(at.root, "gone", "old.txt", "my.txt"), "моё\n");
   rmSync(join(at.root, "z.txt"));
   put(join(at.root, "z.txt", "deep", "my.txt"), "тоже моё\n");
+  // И там, где файл и папку поменяла местами сама новая версия: её собственное — не правка человека.
+  put(join(at.root, "file-dir", "my.txt"), "рядом\n");
+  put(join(at.root, "dir-file"), "поверх\n");
   assert.equal((await resume(at)).code, 0);
   const now = state(at.root);
   assert.equal(now.files["note.txt"], "заметка\n", "файл вне git на месте");
   delete now.files["note.txt"];
   assert.deepEqual({ ...now, status: "" }, OLD);
   const kept = join(at.home, "update-kept", readdirSync(join(at.home, "update-kept"))[0]);
-  assert.deepEqual(["a.txt", "zz/added.txt", "gone/old.txt/my.txt", "z.txt/deep/my.txt"].map((path) => readFileSync(join(kept, path), "utf8")), ["мои правки\n", "дописал\n", "моё\n", "тоже моё\n"]);
+  assert.deepEqual(["a.txt", "zz/added.txt", "gone/old.txt/my.txt", "z.txt/deep/my.txt", "file-dir/my.txt", "dir-file"].map((path) => readFileSync(join(kept, path), "utf8")), ["мои правки\n", "дописал\n", "моё\n", "тоже моё\n", "рядом\n", "поверх\n"]);
+  assert.equal(existsSync(join(kept, "file-dir", "in.txt")), false);
   // Человек узнаёт об этом в панели, и следующие записки этой не затирают, пока он её не закрыл.
   const [note] = readProblems(at.home);
   assert.deepEqual([note.key, note.params.dir, problems(at).length], ["update.recovered_kept", kept, 1]);
@@ -334,6 +341,9 @@ test("номер процесса оборванного обновления д
   await sleep(300);
   const release = takeUpdateLock(at.root);
   assert.equal(typeof release, "function");
+  // Владелец закончил и убрал папку в тот миг, когда ждущий проверяет, можно ли в неё писать.
+  const gone = (real) => (path, ...rest) => { if (String(path).includes("lock.probe-")) throw Object.assign(new Error("gone"), { code: "ENOENT" }); return real(path, ...rest); };
+  assert.equal(withFs("writeFileSync", gone, () => takeUpdateLock(at.root)), null);
   release();
 });
 
@@ -356,7 +366,10 @@ test("запуск при входе в систему: своя запись н
   assert.match(linux.content, /^Exec=\/bin\/sh "\/r\/it's 100%%\/resume\.sh"$/m);
   assert.equal(loginOncePlan({ ...about, platform: "darwin", env: {}, home: "/h" }), null, "macOS: Liver.app возвращает сама");
   const windows = loginOncePlan({ ...about, platform: "win32" });
-  assert.ok(windows.name.startsWith("!") && /conhost\.exe$/i.test(windows.program));
+  assert.ok(windows.name.startsWith("!") && /conhost\.exe --headless /i.test(windows.line));
+  const electron = loginOncePlan({ ...about, platform: "win32", electron: true });
+  assert.ok(electron.line.endsWith("--headless /r/.liver-update/resume.mjs.cmd"), electron.line);
+  assert.match(electron.files[0].content, /^set ELECTRON_RUN_AS_NODE=1\r\n"\/n\/node" "%~dpn0"\r$/m);
   const calls = [];
   const set = (script, env = {}) => setLoginOnce({ ...about, script, platform: "win32", env, run: (args) => calls.push(args) });
   set("C:/a b/resume.mjs");
@@ -367,18 +380,24 @@ test("запуск при входе в систему: своя запись н
 });
 
 test("Windows: команда запуска при входе выполняется без окна", { skip: process.platform !== "win32" && "только Windows" }, async () => {
-  const dir = join(base, "with space");
+  const dir = join(base, "с пробелом (1)");
   const script = join(dir, "resume.mjs");
-  put(script, 'import { writeFileSync } from "node:fs"; writeFileSync(new URL("ran", import.meta.url), "");\n');
+  put(script, 'import { renameSync, writeFileSync } from "node:fs"; const at = (name) => new URL(name, import.meta.url); writeFileSync(at("part"), process.env.ELECTRON_RUN_AS_NODE ?? ""); renameSync(at("part"), at("ran"));\n');
   const about = { root: dir, node: process.execPath, script, shell: "" };
-  // Как вход в систему: без потоков ввода и вывода (с ними conhost ждал бы ввода и закрыл бы программу).
+  const ran = join(dir, "ran");
   const lines = [];
-  setLoginOnce({ ...about, env: {}, run: (args) => lines.push(args[args.indexOf("/d") + 1]) });
-  const [, program, rest] = /^(\S+) (.*)$/.exec(lines[0]);
-  execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", "Start-Process -WindowStyle Hidden -FilePath $env:LIVER_PROGRAM -ArgumentList $env:LIVER_REST"],
-    { windowsHide: true, env: { ...windowsPowerShellEnv(), LIVER_PROGRAM: program, LIVER_REST: rest } });
-  for (const deadline = Date.now() + 30_000; !existsSync(join(dir, "ran")) && Date.now() < deadline;) await sleep(100);
-  assert.ok(existsSync(join(dir, "ran")), lines[0]);
+  const { ELECTRON_RUN_AS_NODE: _drop, ...env } = windowsPowerShellEnv();
+  for (const electron of [false, true]) {
+    setLoginOnce({ ...about, electron, env: {}, run: (args) => lines.push(args[args.indexOf("/d") + 1]) });
+    const [, program, rest] = /^(\S+) (.*)$/.exec(lines.at(-1));
+    // Как вход в систему: без потоков ввода и вывода (с ними conhost ждал бы ввода и закрыл бы программу).
+    execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", "Start-Process -WindowStyle Hidden -FilePath $env:LIVER_PROGRAM -ArgumentList $env:LIVER_REST"],
+      { windowsHide: true, env: { ...env, LIVER_PROGRAM: program, LIVER_REST: rest } });
+    for (const deadline = Date.now() + 30_000; !existsSync(ran) && Date.now() < deadline;) await sleep(100);
+    assert.ok(existsSync(ran), lines.at(-1));
+    assert.equal(readFileSync(ran, "utf8"), electron ? "1" : "", lines.at(-1));
+    rmSync(ran);
+  }
   if (process.env.LIVER_REAL_ELEVATION_TESTS !== "1") return; // настоящий реестр — только на машине GitHub
   const query = () => execFileSync(windowsProgram("reg.exe"), ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce"], { windowsHide: true, encoding: "utf8" });
   const { name } = loginOncePlan(about);
@@ -438,7 +457,12 @@ test("в папку обновления нельзя писать (обновл
   const probe = join(dir, "probe");
   const writes = () => { try { writeFileSync(probe, ""); return true; } catch { return false; } };
   try {
-    if (writes()) { rmSync(probe); t.skip("права этому процессу не мешают"); return; }
+    if (writes()) {
+      rmSync(probe);
+      assert.ok(!process.env.CI, "на машине GitHub запрет обязан действовать: иначе отказ не проверен нигде");
+      t.skip("права этому процессу не мешают");
+      return;
+    }
     const { code, stderr } = await resume(at);
     assert.deepEqual([code, stderr.trim()], [1, JSON.parse(readFileSync(record, "utf8")).texts.access]);
   } finally { if (win) rights("/remove:d", "*S-1-1-0"); else chmodSync(dir, 0o700); }
@@ -502,7 +526,8 @@ test("запуск панели: без записи — дальше; с зап
   put(script, 'process.exit(process.argv.includes("--liver-update-resumed") && process.argv.includes("--x") ? 7 : 1);\n');
   assert.equal(await gate(), null);
   const broke = (text) => { put(record, "{}"); put(resumeFile, text); };
-  broke("");
+  // Без отдельного Node эти же запуски делает Electron: переменная нужна в каждом.
+  broke('process.exitCode = process.env.ELECTRON_RUN_AS_NODE === "1" ? 0 : 9;\n');
   assert.equal(await gate("--x"), 7);
   assert.equal(await gate("--liver-update-resumed"), null, "второй раз не пробует");
   broke(`process.exitCode = ${LIBS_LEFT};\n`);
@@ -516,10 +541,10 @@ test("запуск панели: без записи — дальше; с зап
   try { assert.equal(await gate(), 1); } finally { console.error = real; }
   assert.deepEqual(said, ["причина"]);
   server = true;
-  broke('import { writeFileSync } from "node:fs"; writeFileSync(new URL("argv", import.meta.url), process.argv.slice(2).join(" ")); process.exitCode = 1;\n');
+  broke('import { writeFileSync } from "node:fs"; writeFileSync(new URL("argv", import.meta.url), [...process.argv.slice(2), process.env.ELECTRON_RUN_AS_NODE].join(" ")); process.exitCode = 1;\n');
   assert.equal(await gate(), null, "панель работает — человек попадает в неё сразу");
   for (const deadline = Date.now() + 30_000; !(existsSync(join(dir, "argv")) && readFileSync(join(dir, "argv"), "utf8")) && Date.now() < deadline;) await sleep(50);
-  assert.equal(readFileSync(join(dir, "argv"), "utf8"), "--wait 0", "восстановление пробует рядом");
+  assert.equal(readFileSync(join(dir, "argv"), "utf8"), "--wait 0 1", "восстановление пробует рядом");
 });
 
 test("open.mjs: файлы панели от двух версий не загружаются, а восстановление всё равно идёт первым", async () => {
@@ -584,6 +609,24 @@ test("Liver.app и /usr/bin/liver: восстановление — до сам�
 });
 
 const electron = electronBinary(join(import.meta.dirname, "..", "desktop"));
+test("отдельного Node нет — восстанавливает сам Electron: сторож и resume.sh", { skip: !existsSync(electron) && "Electron не установлен" }, async () => {
+  const variable = process.env.ELECTRON_RUN_AS_NODE;
+  delete process.env.ELECTRON_RUN_AS_NODE;
+  try {
+    for (const how of process.platform === "win32" ? ["watch"] : ["watch", "shell"]) {
+      const at = await broken();
+      const { dir, record, shell } = updatePaths(at.root);
+      const release = await openUpdateRecord(at.root, JSON.parse(readFileSync(record, "utf8")), { node: { program: electron, electron: true } });
+      assert.equal(JSON.parse(readFileSync(record, "utf8")).node, electron);
+      if (how === "shell") execFileSync("/bin/sh", [shell, "--wait", "120000"], { windowsHide: true, env: at.env, timeout: 120_000 });
+      release();
+      for (const deadline = Date.now() + 120_000; existsSync(dir) && Date.now() < deadline;) await sleep(200);
+      assert.equal(existsSync(dir), false, how);
+      assert.deepEqual(state(at.root), OLD, how);
+    }
+  } finally { if (variable !== undefined) process.env.ELECTRON_RUN_AS_NODE = variable; }
+});
+
 test("программа Liver: с записью отдаёт восстановление и выходит, не загружая своих модулей", { skip: !existsSync(electron) && "Electron не установлен" }, async () => {
   const root = join(base, "program");
   const appDir = join(root, "desktop");
@@ -592,16 +635,20 @@ test("программа Liver: с записью отдаёт восстано�
   mkdirSync(join(root, "console-core"));
   cpSync(join(import.meta.dirname, "..", "console-core", "update-gate.mjs"), join(root, "console-core", "update-gate.mjs"));
   put(join(appDir, "main.mjs"), 'import { app } from "electron"; import { writeFileSync } from "node:fs"; writeFileSync(new URL("main", import.meta.url), ""); app.exit(0);\n');
-  put(updatePaths(root).record, JSON.stringify({ node: join(root, "нет-такого-node") })); // найдётся другой
-  put(updatePaths(root).resume, 'import { writeFileSync } from "node:fs"; writeFileSync(new URL("argv.json", import.meta.url), JSON.stringify(process.argv.slice(2))); process.send("ready");\n');
+  put(updatePaths(root).resume, 'import { writeFileSync } from "node:fs"; writeFileSync(new URL("argv.json", import.meta.url), JSON.stringify([...process.argv.slice(2), process.env.ELECTRON_RUN_AS_NODE])); process.send("ready");\n');
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   const start = async (...args) => { await exited(spawn(electron, [appDir, ...args], { env, stdio: "ignore", windowsHide: true }), { timeoutMs: 60_000 }); };
   const argv = join(updatePaths(root).dir, "argv.json");
-  await start("--mine");
-  for (const deadline = Date.now() + 30_000; !existsSync(argv) && Date.now() < deadline;) await sleep(100);
-  const got = JSON.parse(readFileSync(argv, "utf8"));
-  assert.deepEqual([got[0], got[2], got.at(-1)], ["--wait-pid", "--open", "--mine"]);
+  // Записан Node, которого уже нет (найдётся другой), и сам Electron — отдельного Node не было.
+  for (const node of [join(root, "нет-такого-node"), electron]) {
+    rmSync(argv, { force: true });
+    put(updatePaths(root).record, JSON.stringify({ node }));
+    await start("--mine");
+    for (const deadline = Date.now() + 30_000; !existsSync(argv) && Date.now() < deadline;) await sleep(100);
+    const got = JSON.parse(readFileSync(argv, "utf8"));
+    assert.deepEqual([got[0], got[2], ...got.slice(-2)], ["--wait-pid", "--open", "--mine", "1"], node);
+  }
   assert.equal(existsSync(join(appDir, "main")), false);
   await start("--liver-update-resumed");
   assert.ok(existsSync(join(appDir, "main")), "после восстановления — сама программа");

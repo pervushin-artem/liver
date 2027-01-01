@@ -42,7 +42,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { closeDesktopApp, electronBinary, refreshLauncher } from "../install/install-desktop.mjs";
-import { flushPaths } from "./disk-flush.mjs";
+import { flushDir, flushPaths, flushTree } from "./disk-flush.mjs";
 import { retryTransient } from "./fsutil.mjs";
 import { readLanguage, TextError, translator } from "./i18n.mjs";
 import { consoleHome } from "./paths.mjs";
@@ -55,7 +55,7 @@ import { GIT_TO_DISK, changedPaths, restoreCommand, restorePrevious } from "./up
 import { compareVersions, encodeVersion, formatVersion, isSmallStep, parseVersion, SEMVER_TAG, versionFile } from "./version.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 import { consoleHostSupported } from "./platform/consoles.mjs";
-import { npmCommand } from "./platform/programs.mjs";
+import { nodeChildEnv, npmCommand } from "./platform/programs.mjs";
 
 export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export { compareVersions, formatVersion, isSmallStep, SEMVER_TAG };
@@ -308,7 +308,7 @@ export function backupSettings(env, version, now = new Date()) {
 /** Самопроверка нового кода: ядро и сервер панели импортируются в отдельном процессе. */
 async function defaultSelfCheck(root) {
   await run(process.execPath, ["--input-type=module", "-e", "await import('./console-core/index.mjs'); await import('./web-panel/server.mjs');"], {
-    cwd: root, windowsHide: true, timeout: 60_000,
+    cwd: root, windowsHide: true, timeout: 60_000, env: nodeChildEnv(),
   });
 }
 
@@ -321,7 +321,7 @@ async function defaultInstallLibs(dir, cwd) {
   await npmCi(cwd);
   // Бывает, что npm не скачивает сам Electron (скрипты установки отключены) — докачать.
   if (dir === "desktop" && !existsSync(electronBinary(cwd))) {
-    await run(process.execPath, [join(cwd, "node_modules", "electron", "install.js")], { cwd, windowsHide: true, timeout: 600_000 });
+    await run(process.execPath, [join(cwd, "node_modules", "electron", "install.js")], { cwd, windowsHide: true, timeout: 600_000, env: nodeChildEnv() });
   }
   if (dir === "desktop") await defaultCheckDesktop(cwd);
 }
@@ -414,7 +414,7 @@ async function applyLocked(asked, {
   const rewind = !onTop && tag !== head && await rewrittenUpdate(git, tag);
   if (!rewind && await isAncestor(git, tag, "HEAD")) throw new TextError("update.not_newer", shown);
   const dirty = await git(["status", "--porcelain", "--untracked-files=no"]);
-  if (dirty) throw new TextError("update.dirty");
+  if (dirty) throw new TextError("update.dirty", { files: changedNames(dirty) });
   let branch = "";
   try { branch = await git(["symbolic-ref", "--quiet", "--short", "HEAD"]); } catch { branch = ""; }
   // Свои правки кода, сохранённые коммитами (форк, доработка под себя): новая версия
@@ -448,7 +448,9 @@ async function applyLocked(asked, {
   const home = consoleHome(env);
   const changed = await changedPaths(git, head, tag);
   // Файлы вне git на месте новых — не наши: при возврате их не убирать (переход на них откажет сам).
-  const existed = [...changed].filter(([path, { status }]) => status === "A" && existsSync(join(root, path))).map(([path]) => path);
+  // Папка, которая в новой версии стала файлом, — наша: её файлы тоже в changed.
+  const ours = (path) => [...changed.keys()].some((other) => other.startsWith(`${path}/`));
+  const existed = [...changed].filter(([path, { status }]) => status === "A" && existsSync(join(root, path)) && !ours(path)).map(([path]) => path);
   // Восстановление словаря не читает: его слова — здесь, на языке панели.
   const t = translator(readLanguage(env));
   const texts = { failed: t("update.recovery_failed", { error: "{error}" }), busy: t("update.recovery_busy"), working: t("update.recovery_working"), access: t("update.no_access") };
@@ -494,6 +496,12 @@ async function applyLocked(asked, {
     await rollBack(failure);
   }
   return { from, to: (await versionOfRef(git, "HEAD")) ?? versionFile(root), backup };
+}
+
+/** Имена из git status --porcelain: до пяти, дальше «…». */
+function changedNames(status) {
+  const names = status.split(/\r?\n/).map((line) => line.trim().replace(/^\S+\s+/, ""));
+  return [...names.slice(0, 5), ...(names.length > 5 ? ["…"] : [])].join(", ");
 }
 
 /** Причина словами панели: у ошибок частей — ключ словаря (voice.error.*), а не текст. */
@@ -546,14 +554,16 @@ export async function defaultInstallHost(ref, { root, git, dir, platform = proce
     const name = basename(m.runtimeDir(${JSON.stringify(hostDir)}));
     if (!m.runtimeReady(join(${JSON.stringify(join(root, "console-host", "runtime"))}, name))) await m.installRuntime({ hostDir: ${JSON.stringify(hostDir)} });
     process.stdout.write(JSON.stringify({ name, pid: process.pid }));`;
-  const { stdout } = await run(process.execPath, ["--input-type=module", "-e", code], { cwd: src, windowsHide: true, timeout: 900_000 });
+  const { stdout } = await run(process.execPath, ["--input-type=module", "-e", code], { cwd: src, windowsHide: true, timeout: 900_000, env: nodeChildEnv() });
   const result = JSON.parse(String(stdout).trim().split(/\r?\n/).pop());
   const ready = join(hostDir, "runtime", result.name);
   const place = join(root, "console-host", "runtime", result.name);
   if (existsSync(ready)) {
+    await flushTree(ready); // отметка «готово» не должна пережить пропажу питания без самих библиотек
     rmSync(place, { recursive: true, force: true }); // недоделанный остаток: готовый не переставлялся бы
     mkdirSync(dirname(place), { recursive: true });
     retryTransient(() => renameSync(ready, place), { attempts: 25, stepMs: 40, budgetMs: 10_000 });
+    flushDir(dirname(place));
   }
   return result;
 }

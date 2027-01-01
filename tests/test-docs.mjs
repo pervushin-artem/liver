@@ -227,6 +227,7 @@ const FOREIGN_FILES = new Map(Object.entries({
   "liver-setup/install/install.mjs": "папка, в которую склонировали репозиторий",
   ".liver-update/resume.mjs": "запуск восстановления: его пишет само обновление в папку программы",
   ".liver-update/resume.sh": "то же для Linux и macOS",
+  ".liver-update/resume.mjs.cmd": "то же для входа в Windows, когда отдельного Node нет",
 }));
 const FILE_NAME_RE = /(?<![\p{L}\p{N}_<>$%{}.~/\\:*@-])(?:\.{1,2}[\\/])*((?:[\w.*-]+[\\/])*[\w*-][\w.*-]*\.(?:mjs|cjs|js|ts|rs|ps1|psm1|py|cs|sh|cmd|bat|iss|ya?ml|html|css|md|json))(?![\p{L}\p{N}_*<\\/-]|\.\w)/gu;
 /** Расширения, с которыми живут и файлы данных: такое имя сверяется, только если путь — от каталога репозитория. */

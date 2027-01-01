@@ -13,7 +13,7 @@
 // панель говорит об этом. Человек сам перешёл на другую правку — код не трогается вовсе.
 
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, rmdirSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { flushPaths, flushTree } from "./disk-flush.mjs";
@@ -92,11 +92,14 @@ const entryAt = (path) => {
 const isFile = (path) => entryAt(path)?.isFile() ?? false;
 /** Файл или ссылка — то, что git кладёт одним именем. */
 const isEntry = (path) => entryAt(path)?.isDirectory() === false;
-const holdsFiles = (dir) => readdirSync(dir, { withFileTypes: true, recursive: true }).some((entry) => !entry.isDirectory());
+/** Файлы и ссылки папки path, пути — от папки программы, через «/», как у git. */
+const entriesIn = (root, path) => readdirSync(join(root, path), { withFileTypes: true, recursive: true })
+  .filter((entry) => !entry.isDirectory()).map((entry) => relative(root, join(entry.parentPath, entry.name)).replaceAll("\\", "/"));
 
 /**
  * Скопировать в keepDir то, что не совпадает ни с прежней, ни с новой версией; → пути скопированного.
- * git при возврате молча удаляет всё, что стоит на месте его файла, — и папку, и файл на месте папки.
+ * git при возврате молча удаляет всё, что стоит на месте его файла, — и папку, и файл на месте папки. Файл
+ * мог стать папкой (или наоборот) и в самой новой версии: её пути есть в changed, их сверяет содержимое.
  */
 async function keepForeign(root, git, paths, changed, keepDir) {
   const kept = new Set();
@@ -110,11 +113,12 @@ async function keepForeign(root, git, paths, changed, keepDir) {
   for (const path of paths) {
     const full = join(root, path);
     if (changed.get(path)?.status !== "A") {
-      for (let dir = dirname(path); dir !== "."; dir = dirname(dir)) if (isEntry(join(root, dir))) keep(dir);
+      for (let dir = dirname(path); dir !== "."; dir = dirname(dir)) if (isEntry(join(root, dir)) && !changed.has(dir)) keep(dir);
     }
     // Пустой файл — недописанный: сохранять в нём нечего.
     if (isFile(full)) { if (entryAt(full).size > 0) files.push(path); }
-    else if (isEntry(full) || (entryAt(full) && holdsFiles(full))) keep(path);
+    else if (isEntry(full)) keep(path);
+    else if (entryAt(full)) for (const inside of entriesIn(root, path)) if (!changed.has(inside)) keep(inside);
   }
   for (let i = 0; i < files.length; i += HASH_AT_ONCE) {
     const part = files.slice(i, i + HASH_AT_ONCE);

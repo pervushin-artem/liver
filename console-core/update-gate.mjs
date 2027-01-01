@@ -26,6 +26,12 @@ export function pendingUpdate(root) {
   return existsSync(recordFile(root)) && existsSync(resume) ? resume : null;
 }
 
+/**
+ * Окружение для resume.mjs: без отдельного Node его выполняет сам Electron, а без переменной он открылся
+ * бы окном и не вышел. Настоящему Node она не мешает, до программы Liver не доходит (openProgram).
+ */
+export const resumeEnv = () => ({ ...process.env, ELECTRON_RUN_AS_NODE: "1" });
+
 /** Чем запустить восстановление из окна (у Electron своего отдельного Node нет): по порядку. */
 export function nodePrograms(root) {
   let node = null;
@@ -41,7 +47,7 @@ export function nodePrograms(root) {
 export async function openGate({ root, argv = process.argv, running }) {
   const resume = argv.includes(RESUMED_ARG) ? null : pendingUpdate(root);
   if (!resume) return null;
-  const options = { cwd: homedir(), windowsHide: true };
+  const options = { cwd: homedir(), windowsHide: true, env: resumeEnv() };
   // Не загрузилось — файлы от двух версий: узнать нельзя, значит, восстанавливать.
   if (await running().catch(() => false)) {
     spawn(process.execPath, [resume, "--wait", "0"], { ...options, detached: true, stdio: "ignore", windowsHide: true }).on("error", () => { /* попробует следующий запуск */ }).unref();
@@ -54,5 +60,5 @@ export async function openGate({ root, argv = process.argv, running }) {
     return 1;
   }
   // Заново, а не дальше: этот процесс уже мог загрузить файлы от двух версий.
-  return spawnSync(process.execPath, [...argv.slice(1), RESUMED_ARG], { stdio: "inherit", windowsHide: true }).status ?? 1;
+  return spawnSync(process.execPath, [...argv.slice(1), RESUMED_ARG], { stdio: "inherit", windowsHide: true, env: process.versions.electron ? resumeEnv() : process.env }).status ?? 1;
 }
