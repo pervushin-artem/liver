@@ -116,7 +116,11 @@ export function createLocalModels({ env, clock, tr, platform, loadOrEmpty }, { l
     const end = (fields) => { localJob = { running: false, ...base, done: 0, total: 0, speed: 0, eta: null, error: null, result: null, ...fields }; };
     const onProgress = (p) => { if (localAbort === abort) localJob = { ...localJob, speed: 0, eta: null, ...p, running: true }; };
     // start — внутри async: и брошенное им сразу становится итогом хода, а не вечным «идёт».
-    (async () => finish(await start({ env, hardware, signal: abort.signal, onProgress })))()
+    (async () => {
+      // Отменили, пока узнавалось железо, — работа и не начинается.
+      if (abort.signal.aborted) throw Object.assign(new Error("cancelled"), { code: "cancelled", key: "models.install.error.cancelled" });
+      return finish(await start({ env, hardware, signal: abort.signal, onProgress }));
+    })()
       .then((result) => end({ step: "done", done: 1, total: 1, result }))
       .catch((error) => end({ step: error?.code === "cancelled" ? "cancelled" : "failed", error: localError(error), errorCode: error?.code ?? null }))
       .finally(() => { if (localAbort === abort) localAbort = null; });
