@@ -2,7 +2,7 @@
 // зовёт его по каналу инструментов; router.mjs — корень сборки).
 import { fileKindOf } from "../console-core/telegram-chat-actions.mjs";
 import { TELEGRAM_CAPTION_LIMIT, TELEGRAM_TEXT_LIMIT, chunkText } from "../console-core/telegram-text.mjs";
-import { partialReplyText, telegramNotSent, telegramRefused } from "../console-core/telegram-delivery.mjs";
+import { partialReplyText, telegramFileRejected, telegramNotSent } from "../console-core/telegram-delivery.mjs";
 import { isNoteSource, videoNoteFromSnapshot } from "../console-core/video-note.mjs";
 import { albumRuns } from "./album.mjs";
 import { sendVideoChecked, videoMeta } from "./video-meta.mjs";
@@ -50,9 +50,9 @@ export function createReply(router, { snapshotFor }) {
         sent.push(r.message_id);
       }
       // Альбом (14.11.2026): картинки подряд — одним сообщением, до 10 штук, порядок
-      // файлов сохраняется. Telegram явно отклонил альбом — эти картинки уходят по
-      // одной, видео — документом; обрыв сети — ошибка без повтора: сообщение могло дойти
-      // (telegramRefused, console-core/telegram-delivery.mjs).
+      // файлов сохраняется. Telegram не принял сам альбом — эти картинки уходят по одной,
+      // видео — документом; остальное — ошибка без повтора: сообщение могло дойти или другой
+      // вид не поможет (telegramFileRejected, console-core/telegram-delivery.mjs).
       const albums = albumRuns(snapshots.map((s) => fileKindOf(s.fileName) === "photo"));
       for (let i = 0; i < snapshots.length; i++) {
         const snap = snapshots[i];
@@ -67,7 +67,7 @@ export function createReply(router, { snapshotFor }) {
             i += albumSize - 1;
             continue;
           } catch (err) {
-            if (!telegramRefused(err)) throw err;
+            if (!telegramFileRejected(err)) throw err;
             process.stderr.write(`router: альбом отклонён, шлю по одной: ${err}\n`);
           }
         }
@@ -93,7 +93,7 @@ export function createReply(router, { snapshotFor }) {
             sent.push(v.message_id);
             videoSent = true;
           } catch (err) {
-            if (!telegramRefused(err)) throw err;
+            if (!telegramFileRejected(err)) throw err;
             process.stderr.write(`router: sendVideo отклонён, шлю документом: ${err}\n`);
           }
           if (!videoSent || args.video === "both") {
@@ -107,12 +107,18 @@ export function createReply(router, { snapshotFor }) {
         const r = await tg.upload(method, field, chat.chatId, snap, extra);
         sent.push(r.message_id);
       }
-    } catch (err) { failure = err; }
-    // Предел ответов тратит только то, что ушло или могло дойти: отказ до отправки — не ответ.
-    if (sent.length || (failure && !telegramNotSent(failure))) loop.noteReply(key);
+    } catch (err) {
+      failure = err;
+      sent.push(...(err?.sentIds ?? []));
+    }
+    // Предел ответов и напоминание «ничего не отправлено» — о том, что ушло или могло дойти: отказ до
+    // отправки — не ответ, а на неподтверждённом напоминание дало бы человеку тот же ответ дважды.
+    if (sent.length || (failure && !telegramNotSent(failure))) {
+      loop.noteReply(key);
+      c.turnDelivered = true;
+    }
     if (sent.length) {
       store.addOwned(key, { messages: sent });
-      c.turnDelivered = true;
       if (chat.kind === "grp") addressing.noteOwnReply(key);
       const body = text || `[файлы: ${snapshots.map((x) => x.fileName).join(", ")}]`;
       store.appendHistory(key, { id: String(sent[0]), ts: new Date().toISOString(), user: `@${botUsername} (ты)`, text: `${failure ? "[ушло не полностью] " : ""}${body}`.slice(0, 600) });

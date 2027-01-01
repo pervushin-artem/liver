@@ -16,6 +16,7 @@ import { join } from "node:path";
 
 import { SAFE_INPUT_ARGS } from "../console-core/media-input.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
+import { leftInChat } from "../console-core/telegram-delivery.mjs";
 
 const TIMEOUT_MS = 30_000;
 
@@ -91,6 +92,7 @@ export function videoLooksBroken(message) {
  * Ролик плеером в чате — так, чтобы человек не получил квадрат 0:00. Замер не дал размеров —
  * ещё одна попытка; Telegram всё равно принял ролик без размеров — сообщение удаляется и
  * ролик уходит заново, один раз. Причина — в журнал.
+ * Первый не удалился, а второй не ушёл — ошибка с номером оставшегося (leftInChat).
  * measure() → { meta, thumb }; send({ meta, thumb }) → сообщение Telegram; remove(id).
  * Та же логика вставлена в server.ts Telegram-плагина (console-core/plugin-reply-patch.mjs, video v6).
  */
@@ -113,8 +115,13 @@ export async function sendVideoChecked({ measure, send, remove, log = (line) => 
   const first = await attempt();
   if (!videoLooksBroken(first)) return first;
   log(`[video] Telegram принял ролик без размеров (${JSON.stringify(first.video)}), удаляю и отправляю заново`);
-  try { await remove(first.message_id); } catch (error) { log(`[video] не удалил ролик без размеров: ${String(error?.message ?? error).slice(0, 300)}`); }
-  const second = await attempt();
+  let left = false;
+  try { await remove(first.message_id); } catch (error) {
+    left = true;
+    log(`[video] не удалил ролик без размеров: ${String(error?.message ?? error).slice(0, 300)}`);
+  }
+  let second;
+  try { second = await attempt(); } catch (error) { throw left ? leftInChat(error, [first.message_id]) : error; }
   if (videoLooksBroken(second)) log("[video] и повторный ролик Telegram принял без размеров");
   return second;
 }

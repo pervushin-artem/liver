@@ -137,6 +137,17 @@ try {
     check("явный отказ альбома — картинки уходят по одной", singles.join() === "a.png,e.png" && result.sent === 2 && !result.errors.length);
   }
   {
+    let singles = 0;
+    const result = await deliverPendingFiles({
+      requestedPaths: [files.a.canonicalPath, files.e.canonicalPath],
+      validateFile: validate,
+      sendFile: async () => { singles++; return { result: { message_id: 7 } }; },
+      sendAlbum: async () => { throw httpError(429, "Telegram sendMediaGroup failed: Too Many Requests: retry after 5"); },
+      chatId: "chat-1", replyTo: 41, threadId: "thread-1",
+    });
+    check("429 на альбоме — по одной не уходит, и это не «неизвестно»", singles === 0 && result.uncertain === 0 && result.errors.length === 2 && /retry after 5/.test(result.errors[0]), JSON.stringify(result));
+  }
+  {
     const store = await TelegramFileReceiptStore.open(join(root, "s3"));
     let singles = 0;
     const result = await deliverPendingFiles({

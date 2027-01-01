@@ -84,9 +84,9 @@ export async function startFakeBotApi({ username = "agent_one_bot", me = {} } = 
     const failure = failures.get(method);
     if (failure && failure.after-- <= 0) {
       if (failure.how === "drop") return req.socket.destroy();
-      const status = failure.how === "refuse" ? 400 : 502;
+      const status = { refuse: 400, gateway: 502 }[failure.how] ?? failure.how;
       res.writeHead(status, { "content-type": "application/json" });
-      return res.end(JSON.stringify({ ok: false, error_code: status, description: failure.how === "refuse" ? "Bad Request: refused by test" : "Bad Gateway" }));
+      return res.end(JSON.stringify({ ok: false, error_code: status, description: { 400: "Bad Request: refused by test", 502: "Bad Gateway" }[status] ?? `HTTP ${status}` }));
     }
     switch (method) {
       case "getMe": return ok({ id: 42, is_bot: true, username, ...me });
@@ -119,7 +119,7 @@ export async function startFakeBotApi({ username = "agent_one_bot", me = {} } = 
     rejectAlbums(on = true) { rejectAlbums = on; },
     /**
      * Сбой метода: "drop" — запрос принят, соединение рвётся без ответа; "refuse" — явный отказ 400;
-     * "gateway" — 502. after — сколько вызовов ещё пройдёт; how = null — снова отвечает.
+     * "gateway" — 502; число — ответ с этим кодом. after — сколько вызовов ещё пройдёт; how = null — снова отвечает.
      */
     failMethod(method, how, after = 0) { if (how) failures.set(method, { how, after }); else failures.delete(method); },
     /** Задержать скачивание файла; возвращает функцию «отпустить». */

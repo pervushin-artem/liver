@@ -4,7 +4,7 @@
 // всегда отправляет финальный текст. Здесь то же для общего режима — хук Stop Claude Code.
 //
 // Хук получает на stdin JSON с transcript_path и stop_hook_active. Последнее сообщение из
-// Telegram в транскрипте, после него нет вызова reply — хук печатает {"decision":"block"} с
+// Telegram в транскрипте, после него нет вызова reply или send_poll — хук печатает {"decision":"block"} с
 // напоминанием, и агент продолжает ход. stop_hook_active — это уже продолжение после
 // напоминания: второй раз не напоминаем, иначе агент, которому отвечать нечего, не закончит.
 
@@ -15,10 +15,14 @@ import { tailLines } from "./transcript-activity.mjs";
 
 import { isMain } from "./platform/is-main.mjs";
 export const REPLY_TOOL = "mcp__plugin_telegram_telegram__reply";
+export const POLL_TOOL = "mcp__plugin_telegram_telegram__send_poll";
 const CHANNEL = 'channel source="plugin:telegram';
 export const REMINDER = "Ход закончился, а в Telegram ничего не отправлено: обычный текст хода собеседник не видит. Если на сообщение нужен ответ, отправь его инструментом reply. Если отвечать нечего, просто закончи.";
 
-/** true — после последнего сообщения из Telegram агент так и не вызвал reply. */
+/** Вызов, после которого напоминать нечего: и неудачный — исход агент прочитал в его ответе, а сообщение могло дойти. */
+const SENDING = [REPLY_TOOL, POLL_TOOL];
+
+/** true — после последнего сообщения из Telegram агент не вызвал ни reply, ни send_poll. */
 export function missedReply(lines) {
   for (let i = lines.length - 1; i >= 0; i--) {
     let record;
@@ -26,7 +30,7 @@ export function missedReply(lines) {
     if (record?.isSidechain) continue;
     if (record?.type === "assistant") {
       const content = record.message?.content;
-      if (Array.isArray(content) && content.some((b) => b?.type === "tool_use" && b.name === REPLY_TOOL)) return false;
+      if (Array.isArray(content) && content.some((b) => b?.type === "tool_use" && SENDING.includes(b.name))) return false;
       continue;
     }
     if (record?.type === "user" && JSON.stringify(record.message?.content ?? "").includes(CHANNEL.replaceAll('"', '\\"'))) return true;

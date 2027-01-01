@@ -22,6 +22,7 @@
   "telegram.command.owner_only_short": "Owner only, in a private chat with the bot.",
   "telegram.command.stale": "This button no longer works.",
   "telegram.command.failed": "The command did not run (details are in the agent's log).",
+  "telegram.left_in_chat": "The video arrived without its dimensions and stayed in the chat (id: {ids}); sending it again failed: {reason}",
   "telegram.reply_partial": "The reply was sent only in part. Messages already in the chat: {count} (ids: {ids}) - do not send them again, send only the rest.",
   "telegram.reply_unconfirmed": "Telegram did not confirm the message where the sending broke off: it may have arrived. Do not repeat it blindly - ask the person whether it came through.",
   "telegram.reply_reason": "Reason: {reason}",

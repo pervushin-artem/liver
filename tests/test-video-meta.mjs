@@ -87,6 +87,20 @@ test("sendVideoChecked: замер без размеров — ещё раз; к
   assert.equal(r.calls.filter((c) => c.startsWith("send")).length, 2);
 });
 
+test("sendVideoChecked: первый не удалился, второй не ушёл — ошибка с номером первого и без кода Telegram; удалился — ошибка как есть", async () => {
+  const refused = Object.assign(new Error("Bad Request"), { telegramHttpStatus: 400 });
+  const run = (remove) => {
+    let n = 0;
+    return sendVideoChecked({
+      measure: async () => ({ meta: { width: 1 }, thumb: null }), remove, log: () => {},
+      send: async () => { if (n++) throw refused; return { message_id: 3, video: { duration: 0 } }; },
+    }).catch((error) => error);
+  };
+  const left = await run(async () => { throw new Error("обрыв"); });
+  assert.deepEqual([left.sentIds, left.telegramHttpStatus, left.message, left.cause], [[3], undefined, "Bad Request", refused]);
+  assert.equal(await run(async () => {}), refused);
+});
+
 test("sendVideoChecked: сбой самого замера — ролик уходит без размеров, а не ошибкой", async () => {
   const sent = [];
   const msg = await sendVideoChecked({

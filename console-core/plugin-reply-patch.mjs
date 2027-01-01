@@ -88,41 +88,41 @@ export function patchPluginServer(home, { write = writeFileAtomic } = {}) {
   });
 }
 
+/**
+ * Цепочка вставок: [имя в строке состояния, правка]. Порядок важен: якоря перекрываются, каждая
+ * ищет текст предыдущей (text split — после caption: меняет строку вызова chunk(), её якорь).
+ */
+export const PLUGIN_PATCHES = Object.freeze([
+  ["reply context", applyReplyPatch], ["caption", applyCaptionPatch], ["video", applyVideoPatch], ["videonote", applyNotePatch],
+  ["album", applyAlbumPatch], ["animation", applyAnimationPatch], ["delivery", applyDeliveryPatch], ["flood", applyFloodPatch],
+  ["access", applyAccessPatch], ["inbound", applyInboundPatch], ["voice", applyVoicePatch], ["motion", applyMotionPatch],
+  ["permission", applyPermissionPatch], ["chat log", applyChatLogPatch], ["always load", applyAlwaysLoadPatch], ["edit", applyEditPatch],
+  ["poll", applyPollPatch], ["foreign log", applyForeignLogPatch], ["seen groups", applySeenGroupsPatch], ["busy", applyBusyPatch],
+  ["text split", applyTextSplitPatch], ["restart", applyRestartPatch],
+]);
+
+/** Все вставки цепочки по порядку: { text, states: [[имя, состояние]] }. */
+export function applyPluginPatches(source, patches = PLUGIN_PATCHES) {
+  let text = source;
+  const states = patches.map(([name, apply]) => {
+    const result = apply(text);
+    text = result.text;
+    return [name, result.state];
+  });
+  return { text, states };
+}
+
 function patchOne(file, write) {
-  {
-    const source = readFileSync(file, "utf8");
-    const newer = VERSIONED_MARKS().filter((mark) => hasNewerMark(source, mark));
-    if (newer.length) return { file, state: `newer: в файле вставки новее этой версии панели (${newer.join(", ")}) — не трогаю` };
-    const reply = applyReplyPatch(source);
-    const caption = applyCaptionPatch(reply.text);
-    const video = applyVideoPatch(caption.text);
-    const note = applyNotePatch(video.text);
-    const album = applyAlbumPatch(note.text);
-    const animation = applyAnimationPatch(album.text);
-    const delivery = applyDeliveryPatch(animation.text);
-    const flood = applyFloodPatch(delivery.text);
-    const access = applyAccessPatch(flood.text);
-    const inbound = applyInboundPatch(access.text);
-    const voice = applyVoicePatch(inbound.text);
-    const motion = applyMotionPatch(voice.text);
-    const permission = applyPermissionPatch(motion.text);
-    const chatlog = applyChatLogPatch(permission.text);
-    const loaded0 = applyAlwaysLoadPatch(chatlog.text);
-    const edit = applyEditPatch(loaded0.text);
-    const poll = applyPollPatch(edit.text);
-    const foreign = applyForeignLogPatch(poll.text);
-    const seen = applySeenGroupsPatch(foreign.text);
-    const busyPatch = applyBusyPatch(seen.text);
-    // После подписи: её якорь — строка вызова chunk(), которую эта правка меняет.
-    const split = applyTextSplitPatch(busyPatch.text);
-    const restart = applyRestartPatch(split.text);
-    const loaded = { ...loaded0, text: restart.text };
-    // Последняя страховка: правка, после которой плагин не соберётся, не записывается.
-    const twice = duplicateDeclarations(loaded.text).filter((name) => !duplicateDeclarations(source).includes(name));
-    if (twice.length) return { file, state: `conflict: правка объявила бы дважды ${twice.join(", ")} — файл не изменён` };
-    if (loaded.text !== source) write(file, loaded.text);
-    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, animation ${animation.state}, delivery ${delivery.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}, chat log ${chatlog.state}, always load ${loaded.state}, edit ${edit.state}, poll ${poll.state}, foreign log ${foreign.state}, seen groups ${seen.state}, busy ${busyPatch.state}, text split ${split.state}, restart ${restart.state}` };
-  }
+  const source = readFileSync(file, "utf8");
+  const newer = VERSIONED_MARKS().filter((mark) => hasNewerMark(source, mark));
+  if (newer.length) return { file, state: `newer: в файле вставки новее этой версии панели (${newer.join(", ")}) — не трогаю` };
+  const { text, states } = applyPluginPatches(source);
+  // Последняя страховка: правка, после которой плагин не соберётся, не записывается.
+  const twice = duplicateDeclarations(text).filter((name) => !duplicateDeclarations(source).includes(name));
+  if (twice.length) return { file, state: `conflict: правка объявила бы дважды ${twice.join(", ")} — файл не изменён` };
+  if (text !== source) write(file, text);
+  // Первым, без имени, — состояние reply context.
+  return { file, state: states.map(([name, state], i) => (i ? `${name} ${state}` : state)).join(", ") };
 }
 
 // node console-core/plugin-reply-patch.mjs — то же из командной строки (зовёт лаунчер).

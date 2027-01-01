@@ -2,20 +2,41 @@
 // (claude-router/router-reply.mjs), мост Codex (codex-bridge/telegram-outbound.mjs) и
 // Telegram-плагин общего режима (вставка delivery, console-core/plugin-patch-delivery.mjs).
 //
-// Отправить то же ещё раз или другим видом (видео — документом, альбом — по одной) можно, только
-// когда Telegram явно отказал: после обрыва сообщение могло дойти, и человек получил бы его дважды.
+// Отправить то же другим видом (видео — документом, альбом — по одной) можно, только когда Telegram
+// не принял сам файл: после обрыва сообщение могло дойти, и человек получил бы его дважды, а
+// «подождите», чужой токен или закрытый чат другой вид не исправит.
 //
 // Модуль вшивается в плагин текстом целиком: без import и без типов TypeScript.
+
+const statusOf = (error) => [error?.error_code, error?.errorCode, error?.telegramHttpStatus].find((code) => Number.isInteger(code));
 
 /**
  * Telegram ответил отказом (4xx): сообщения в чате точно нет. Код — из ошибки grammy
  * (error_code) или нашего клиента (errorCode, telegramHttpStatus). Сбой на стороне Telegram
  * (5xx), ответ без разбора и обрыв сети — не отказ: сообщение могло дойти.
  */
-export function telegramRefused(error) {
-  const status = [error?.error_code, error?.errorCode, error?.telegramHttpStatus].find((code) => Number.isInteger(code));
+function telegramRefused(error) {
+  const status = statusOf(error);
   return status >= 400 && status < 500;
 }
+
+/** Telegram не принял сам файл (400 — вид или размеры, 413 — велик): другой вид может пройти. */
+export function telegramFileRejected(error) {
+  const status = statusOf(error);
+  return status === 400 || status === 413;
+}
+
+/**
+ * Отправка сорвалась, а прежнее сообщение осталось в чате (ролик без размеров не удалился):
+ * ids — их номера (поле sentIds). Кода Telegram у такой ошибки нет, чем бы она ни была вызвана: это не
+ * отказ и не «точно не ушло», и ни другим видом, ни ещё раз ответ не уходит.
+ */
+export function leftInChat(error, ids) {
+  return Object.assign(new Error(error instanceof Error ? error.message : String(error), { cause: error }), { sentIds: ids });
+}
+
+/** Ошибка leftInChat словами: её читает и агент (инструмент), и человек — частью сообщения панели о файлах. */
+export const leftInChatText = (t, error) => t("telegram.left_in_chat", { ids: error.sentIds.join(", "), reason: error.message });
 
 /** Обрыв до ответа Telegram («fetch failed»). Запрос мог уже уйти: не задвоит только isConnectFailure. */
 export const isNetworkFailure = (error) => error instanceof TypeError && /fetch failed/i.test(error.message);

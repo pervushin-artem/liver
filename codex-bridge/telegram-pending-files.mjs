@@ -2,6 +2,7 @@
 // или альбомом, каждый под квитанцией — после перезапуска уже отправленное не уходит снова.
 import { basename } from "node:path";
 
+import { telegramFileRejected } from "../console-core/telegram-delivery.mjs";
 import { fingerprintTelegramEffect, fingerprintTelegramPayload, TELEGRAM_RECEIPT_STATES } from "./telegram-receipt-store.mjs";
 import {
   ALBUM_MAX_ITEMS, isAlbumPhoto, normalizePreparedFile, preparedFileIdentity, receiptMarkFailed, receiptReference,
@@ -95,11 +96,11 @@ export async function deliverPendingFiles({
     try {
       telegramResult = await sendAlbum(chatId, sending.map((item) => item.preparedFile), nextReplyTo());
     } catch (error) {
-      if (deliveryMayBeUncertain(error)) {
+      if (deliveryMayBeUncertain(error) || !telegramFileRejected(error)) {
         for (const item of sending) await recordFailure(item, error, { networkStarted: true });
         return;
       }
-      // Telegram явно отклонил альбом (размеры, формат) — ничего не ушло. Шлём по одной:
+      // Telegram не принял сам альбом (размеры, формат) — ничего не ушло. Шлём по одной:
       // там своя страховка (фото, не прошедшее как фото, уходит документом).
       onError(error);
       for (const item of sending) await sendSingle(item, { alreadySending: true });

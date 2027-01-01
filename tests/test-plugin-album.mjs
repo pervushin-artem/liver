@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  ALBUM_MARK, ANIMATION_MARK, DELIVERY_MARK, applyAlbumPatch, applyAnimationPatch, applyCaptionPatch, applyDeliveryPatch, applyNotePatch, applyReplyPatch, applyVideoPatch,
+  ALBUM_MARK, ANIMATION_MARK, DELIVERY_MARK, applyAlbumPatch, applyAnimationPatch, applyCaptionPatch, applyDeliveryPatch, applyNotePatch, applyPluginPatches, applyReplyPatch, applyVideoPatch, PLUGIN_PATCHES,
 } from "../console-core/plugin-reply-patch.mjs";
 import { ANIMATION_EXTS, PHOTO_EXTS } from "../console-core/telegram-chat-actions.mjs";
 import { PLUGIN_SERVER, BUN, pluginSkip } from "./helpers/plugin.mjs";
@@ -74,14 +74,21 @@ const bot = { api: {
   },
   sendVideo: async (_c: any, i: any) => {
     calls.push(['video', i.p])
+    if (MODE.startsWith('square')) {
+      if (calls.length === 1) return { message_id: id++, video: { duration: 0 } }
+      throw new GrammyError('Bad Request: refused')
+    }
+    if (MODE === 'flood') throw new GrammyError('Too Many Requests: retry after 5', 429)
     if (MODE === 'reject') throw new GrammyError('Bad Request: refused')
     if (MODE === 'gateway') throw new GrammyError('Bad Gateway', 502)
     if (MODE === 'network') throw broken('ECONNRESET')
     return { message_id: id++ }
   },
+  deleteMessage: async (_c: any, m: number) => { calls.push(['delete', m]); if (MODE === 'square-stays') throw broken('ECONNRESET') },
   sendAnimation: async (_c: any, i: any, o: any) => { calls.push(['animation', i.p, o?.caption ?? null]); return { message_id: id++ } },
   sendMediaGroup: async (_c: any, media: any[], o: any) => {
     if (MODE === 'reject') throw new GrammyError('Bad Request: PHOTO_INVALID_DIMENSIONS')
+    if (MODE === 'flood') throw new GrammyError('Too Many Requests: retry after 5', 429)
     if (MODE === 'gateway') throw new GrammyError('Bad Gateway', 502)
     if (MODE === 'network') throw broken('ECONNRESET')
     calls.push(['album', media.map(m => m.media.p), media.map(m => m.caption ?? null), o?.reply_parameters?.message_id ?? null])
@@ -145,10 +152,11 @@ test("видео и альбом: другим видом — только по�
   const src = patchedSource();
   const video = (mode) => runLoop(src, { text: "x", files: ["a.mp4"], video: "video" }, mode);
   assert.deepEqual(video("reject").calls, [["video", "a.mp4"], ["doc", "a.mp4", "x"]], "отказ — документом, подпись с ним");
-  for (const mode of ["network", "gateway"]) {
+  for (const mode of ["network", "gateway", "flood"]) {
     const r = video(mode);
     assert.deepEqual(r.calls, [["video", "a.mp4"]], `${mode}: второй раз не ушло`);
-    assert.match(r.error, /не подтвердил/, "агент знает, что сообщение могло дойти");
+    if (mode === "flood") assert.match(r.error, /retry after 5/);
+    else assert.match(r.error, /не подтвердил/, "агент знает, что сообщение могло дойти");
     assert.deepEqual(runLoop(src, { text: "x", files: ["a.png", "b.png"] }, mode).calls, [], `${mode}: и альбом по одной не ушёл`);
   }
 });
@@ -162,6 +170,32 @@ test("оборвавшийся ответ: агент узнаёт, что уж�
   const offline = runLoop(src, { text: "x", files: ["a.png", "b.pdf"] }, "document-offline");
   assert.match(offline.error, /сообщений: 1 \(id: 100\)/);
   assert.doesNotMatch(offline.error, /не подтвердил/, "соединения не было — файл точно не ушёл");
+});
+
+test("ролик без размеров: остался в чате — номер у агента, документа нет; удалился — уходит документом", { skip: skipRun }, () => {
+  const src = patchedSource();
+  const stays = runLoop(src, { text: "x", files: ["a.mp4"], video: "video" }, "square-stays");
+  assert.deepEqual(stays.calls, [["video", "a.mp4"], ["delete", 100], ["video", "a.mp4"]]);
+  assert.match(stays.error, /сообщений: 1 \(id: 100\).*не подтвердил/);
+  const removed = runLoop(src, { text: "x", files: ["a.mp4"], video: "video" }, "square-removed");
+  assert.deepEqual(removed.calls.at(-1), ["doc", "a.mp4", "x"]);
+});
+
+test("плагин со всеми вставками прошлой версии получает delivery; повтор ничего не меняет", { skip: pluginSkip() }, () => {
+  const original = readFileSync(installed, "utf8");
+  for (const source of [original, original.replaceAll("\r\n", "\n").replaceAll("\n", "\r\n")]) {
+    // Прошлая версия панели — та же цепочка без delivery.
+    const previous = applyPluginPatches(source, PLUGIN_PATCHES.filter(([name]) => name !== "delivery"));
+    assert.ok(previous.states.every(([, state]) => state !== "no-anchor"), JSON.stringify(previous.states));
+    const now = applyPluginPatches(previous.text);
+    const states = Object.fromEntries(now.states);
+    if (!source.includes(DELIVERY_MARK)) assert.equal(states.delivery, "patched");
+    assert.deepEqual(now.states.filter(([name, state]) => name !== "delivery" && state !== "already"), []);
+    assert.equal(now.text, applyPluginPatches(source).text, "тот же файл, что и при установке с нуля");
+    const again = applyPluginPatches(now.text);
+    assert.equal(again.text, now.text);
+    assert.ok(again.states.every(([, state]) => state === "already"), JSON.stringify(again.states));
+  }
 });
 
 test("исход отправки: вставка одна, прежний текст модуля обновляется, CRLF сохраняется, чужой файл не трогается", { skip: pluginSkip() }, () => {

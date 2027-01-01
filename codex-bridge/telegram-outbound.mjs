@@ -6,7 +6,7 @@ import { sendVideoChecked, videoMeta } from "../claude-router/video-meta.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
 import { SERVICE_PREFIX_KEY } from "../console-core/service-text.mjs";
 import { fileKindOf } from "../console-core/telegram-chat-actions.mjs";
-import { telegramRefused } from "../console-core/telegram-delivery.mjs";
+import { leftInChatText, telegramFileRejected } from "../console-core/telegram-delivery.mjs";
 import { chunkText } from "../console-core/telegram-text.mjs";
 import { snapshotAgentFile } from "./agent-send-file.mjs";
 import { say, tr } from "./bridge-texts.mjs";
@@ -113,8 +113,10 @@ export function createTelegramOutbound(bridge) {
         });
         return body;
       } catch (error) {
-        if (body || !telegramRefused(error)) throw error;
-        console.warn(`[sendVideo] ${formatError(error)}; Telegram явно отклонил видео, повторяю как документ`);
+        // Ролик без размеров остался в чате: его номер — в ошибке, квитанция — «неизвестно».
+        if (error?.sentIds) throw Object.assign(new Error(leftInChatText(tr, error), { cause: error }), { sentIds: error.sentIds });
+        if (!telegramFileRejected(error)) throw error;
+        console.warn(`[sendVideo] ${formatError(error)}; Telegram не принял видео, повторяю как документ`);
       }
     }
     // GIF — анимацией: sendPhoto оставил бы от него первый кадр (console-core/telegram-chat-actions.mjs).
@@ -123,8 +125,8 @@ export function createTelegramOutbound(bridge) {
       try {
         return await telegramUpload(method, chatId, kind, preparedFile, replyTo, caption);
       } catch (error) {
-        if (!telegramRefused(error)) throw error;
-        console.warn(`[${method}] ${formatError(error)}; Telegram явно отклонил ${kind === "photo" ? "фото" : "анимацию"}, повторяю как документ`);
+        if (!telegramFileRejected(error)) throw error;
+        console.warn(`[${method}] ${formatError(error)}; Telegram не принял ${kind === "photo" ? "фото" : "анимацию"}, повторяю как документ`);
       }
     }
     return telegramUpload("sendDocument", chatId, "document", preparedFile, replyTo, caption);

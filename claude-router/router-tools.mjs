@@ -109,7 +109,7 @@ export function createToolChannel(router) {
         if (!limitCheck.ok) return { error: limitCheck.reason };
         let r;
         try { r = await tg.call("sendPoll", { chat_id: chat.chatId, ...poll }); } catch (err) {
-          if (!telegramNotSent(err)) loop.noteReply(key);
+          if (!telegramNotSent(err)) { loop.noteReply(key); c.turnDelivered = true; } // мог дойти — не напоминать (router-reply.mjs)
           return { error: partialReplyText(panelT, [], err) };
         }
         loop.noteReply(key);

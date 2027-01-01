@@ -21,6 +21,7 @@ registerHooks({
   },
 });
 const { createTelegramOutbound } = await import("../codex-bridge/telegram-outbound.mjs");
+const { telegramDeliveryMayBeUncertain } = await import("../codex-bridge/telegram-file-reply.mjs");
 const { createBridgeTelegramApi } = await import("../codex-bridge/telegram-client.mjs");
 
 // Куда писать можно — список доступа (assertOutbound моста, общий для всего исходящего).
@@ -134,6 +135,26 @@ try {
     await rejects(`видео, ${name} — ошибка, а не документ следом`, () => upload.sendFile("chat-1", { fileName: "a.mp4", bytes: Buffer.from("v") }, 42), /fetch failed|Bad Gateway/);
     check(`видео, ${name} — одна отправка`, seen.length === 1 && /sendVideo$/.test(seen[0].url));
   }
+
+  for (const status of [429, 403]) {
+    for (const name of ["a.mp4", "b.png", "c.gif"]) {
+      seen.length = 0;
+      globalThis.fetch = async (url, options) => { seen.push({ url, options }); return { ok: false, status, json: async () => ({ ok: false, error_code: status, description: `HTTP ${status}` }) }; };
+      await rejects(`${name}, ${status} — ошибка`, () => upload.sendFile("chat-1", { fileName: name, bytes: Buffer.from("v") }, 42), new RegExp(`HTTP ${status}`));
+      check(`${name}, ${status} — документом не уходит`, seen.length === 1);
+    }
+  }
+  // Ролик принят без размеров и не удалился, а повторный отклонён: в чате что-то есть.
+  seen.length = 0;
+  globalThis.fetch = async (url, options) => {
+    seen.push({ url, options });
+    if (seen.length === 1) return { ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 77, video: { duration: 0 } } }) };
+    return { ok: false, status: 400, json: async () => ({ ok: false, error_code: 400, description: "Bad Request" }) };
+  };
+  const left = await upload.sendFile("chat-1", { fileName: "a.mp4", bytes: Buffer.from("v") }, 42).catch((error) => error);
+  check("оставшийся ролик: номер в ошибке", left instanceof Error && left.message.includes("77"), String(left?.message));
+  check("оставшийся ролик: квитанция — «неизвестно», повтора нет", telegramDeliveryMayBeUncertain(left) === true);
+  check("оставшийся ролик: документом не уходит", seen.map((x) => x.url.split("/").pop()).join() === "sendVideo,deleteMessage,sendVideo", seen.map((x) => x.url).join());
 
   console.log("Каким методом уходит файл (общий fileKindOf, console-core/telegram-chat-actions.mjs):");
   globalThis.fetch = async (url, options) => {

@@ -8,7 +8,7 @@ import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { REMINDER, REPLY_TOOL, missedReply, stopDecision } from "../console-core/reply-check.mjs";
+import { POLL_TOOL, REMINDER, REPLY_TOOL, missedReply, stopDecision } from "../console-core/reply-check.mjs";
 
 const channel = (text = "привет") => JSON.stringify({ type: "user", message: { role: "user", content: `<channel source="plugin:telegram:telegram" chat_id="1" message_id="5">\n${text}\n</channel>` } });
 const tool = (name) => JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name, input: {} }] } });
@@ -18,6 +18,9 @@ const timer = JSON.stringify({ type: "user", message: { role: "user", content: "
 test("напоминание нужно, только если после сообщения из Telegram не было reply", () => {
   assert.equal(missedReply([channel(), said("отвечу текстом")]), true, "ответил текстом хода — человек его не видит");
   assert.equal(missedReply([channel(), tool("Read"), tool(REPLY_TOOL), said("готово")]), false);
+  assert.equal(missedReply([channel(), tool(POLL_TOOL), said("готово")]), false, "опрос — тоже ответ");
+  const failed = JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", is_error: true, content: "Telegram не подтвердил" }] } });
+  assert.equal(missedReply([channel(), tool(REPLY_TOOL), failed, said("не вышло")]), false, "неподтверждённый ответ мог дойти — второй раз не просим");
   assert.equal(missedReply([channel(), tool(REPLY_TOOL), channel("ещё"), said("ок")]), true, "на новое сообщение ответа нет");
   assert.equal(missedReply([channel(), tool(REPLY_TOOL), timer, said("сделал")]), false, "таймер — не сообщение из Telegram");
   assert.equal(missedReply([timer, said("сделал")]), false);
