@@ -1,21 +1,19 @@
 // Сервер моделей: один процесс на машину (daemon.mjs) держит llama-server и шлюз моделей
 // перед ним. Здесь — то, что нужно всем сторонам без запуска самого демона: где лежат файлы,
 // настройка, отметка установленного движка и его проверка, аргументы llama-server, живость
-// демона по пульсу, «поднять, если включено», и защищённый канал управления.
+// демона по пульсу и защищённый канал управления. Поднять его и заменить — ensure.mjs.
 // Устройство и решения — docs/АРХИТЕКТУРА.md, «Сервер моделей».
 //
 // Выключено по умолчанию: без файла настройки (<каталог консоли>/model-server/config.json с
-// "enabled": true) ensureModelServer ничего не запускает и даже не зовёт node — для всех, кто
+// "enabled": true) ensureModelServer (ensure.mjs) ничего не запускает и даже не зовёт node — для всех, кто
 // локальными моделями не пользуется, поведение панели не меняется.
 
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import http from "node:http";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { isPaused, readPause } from "../agent-pause.mjs";
 import { ENGINES, ENGINE_TABLE, knownEngine } from "../engines.mjs";
 import { withFileLock } from "../file-lock.mjs";
 import { readJsonOrDefault, readJsonState, writeFileAtomic } from "../fsutil.mjs";
@@ -23,17 +21,19 @@ import { TextError } from "../i18n.mjs";
 import { isValidId } from "../ids.mjs";
 import { appendLog } from "../log-file.mjs";
 import { consoleHome, runtimeDir } from "../paths.mjs";
-import { cudaNeedsLibraryPath, nodeChildEnv } from "../platform/programs.mjs";
-import { beatFresh } from "../timers.mjs";
-import { pidAlive } from "../platform/processes.mjs";
+import { cudaNeedsLibraryPath } from "../platform/programs.mjs";
+import { beatFresh } from "../timers-base.mjs";
+import { pidAlive, processIdentity } from "../platform/processes.mjs";
 import { GATEWAY_DEFAULTS } from "../model-gateway/index.mjs";
-import { sha256File } from "../voice-runtime.mjs";
+import { sha256File } from "../download.mjs";
 import "../platform/exec-search.mjs"; // не искать программы в текущей папке
 
 export const DAEMON_SCRIPT = fileURLToPath(new URL("./daemon.mjs", import.meta.url));
 export const TEMPLATES_DIR = fileURLToPath(new URL("./templates/", import.meta.url));
 export const ENGINE_MARKER = "installed.json";
 export const BEAT_MS = 5_000;
+/** «Поднят на замену демону с этим номером» — в командной строке демона (ensure.mjs → daemon.mjs). */
+export const REPLACE_ARG = "--replace";
 export const GiB = 1024 ** 3;
 
 // --- где что лежит ------------------------------------------------------------------------
@@ -403,22 +403,6 @@ export function readModelServer(env = process.env) {
   return { ...info, alive: beatFresh(file, beatMs) && pidAlive(info.pid) };
 }
 
-/**
- * Поднять демона, если локальные модели включены и живого нет. Его зовут оба супервизора
- * (panel/launch-all.ps1 через cli.mjs ensure и служба Linux/macOS) — не мост: мост снимает
- * дерево своих процессов, а сервер моделей общий. Возвращает disabled | running | started.
- */
-export function ensureModelServer(env = process.env, { spawnImpl = spawn } = {}) {
-  if (!modelServerWanted(env)) return "disabled";
-  // Пауза агентов (agent-pause.mjs): видеокарта — владельцу; поднимется после снятия.
-  if (isPaused(readPause(env))) return "paused";
-  if (readModelServer(env).alive) return "running";
-  const child = spawnImpl(process.execPath, [DAEMON_SCRIPT], { detached: true, stdio: "ignore", windowsHide: true, env: nodeChildEnv(env) });
-  child.once?.("error", (error) => console.error(`сервер моделей не запущен: ${error.message}`));
-  child.unref?.();
-  return "started";
-}
-
 /** Захват места демона под замком (O_EXCL). false — уже работает другой. */
 export function claimModelServer(env = process.env, extra = {}) {
   return withLock(env, () => {
@@ -508,14 +492,29 @@ export async function issueAgentKey(agentId, env = process.env, engine = "local"
 /** Шлюзы демона — по движку агента: у кого в таблице движков `modelServer` (модель этой машины, DeepSeek). */
 export const GATEWAY_ENGINES = Object.freeze(ENGINES.filter((id) => ENGINE_TABLE[id].modelServer === true));
 
-/** Остановить демона: просьбой по каналу, не ответил — сигналом живому по пульсу. */
-export async function stopModelServer(env = process.env, { timeoutMs = 20_000, kill = (pid) => process.kill(pid) } = {}) {
+const requestsNow = ({ queue, deepseek } = {}) => Boolean(queue?.running || queue?.waiting || deepseek?.running || deepseek?.waiting);
+
+/**
+ * Остановить демона: просьбой по каналу; согласился или не ответил, а процесс остался — сигналом, если номер и правда
+ * его. pid — только этого: его место мог занять новый. quietMs — только незанятого: к модели никто не обращается и не
+ * обращался столько времени; не ответил — не трогать. → остановлен ли.
+ */
+export async function stopModelServer(env = process.env, { pid = null, quietMs = null, timeoutMs = 20_000, kill = (id) => process.kill(id) } = {}) {
   const state = readModelServer(env);
-  if (!state.alive) return false;
-  try { await controlRequest(env, "stop", {}, { timeoutMs: 5_000 }); } catch { /* ниже — сигналом */ }
+  if (!state.alive || (pid !== null && state.pid !== pid)) return false;
+  // Демон прежней версии условий просьбы не читает: занят ли он — по его пульсу.
+  if (quietMs !== null && requestsNow(state.status)) return false;
+  try {
+    const answer = await controlRequest(env, "stop", { pid: state.pid, ...(quietMs === null ? {} : { quietMs }) }, { timeoutMs: 5_000 });
+    if (answer.stopping !== true) return false;
+  } catch (error) {
+    if (quietMs !== null) { appendDaemonLog(env, { event: "replace_failed", kind: error?.kind ?? error?.code ?? "" }); return false; }
+  }
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline && pidAlive(state.pid)) await new Promise((r) => setTimeout(r, 100));
-  if (pidAlive(state.pid)) { try { kill(state.pid); } catch { /* уже вышел */ } }
+  if (pidAlive(state.pid) && /model-server[\\/]daemon\.mjs/.test(processIdentity(state.pid)?.commandLine ?? "")) {
+    try { kill(state.pid); } catch { /* уже вышел */ }
+  }
   return true;
 }
 

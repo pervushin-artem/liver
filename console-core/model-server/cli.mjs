@@ -1,10 +1,10 @@
 // Командная строка сервера моделей: node console-core/model-server/cli.mjs <команда>.
 //
 // Её зовут супервизоры (panel/launch-all.ps1 — ensure раз в 30 с, только если есть файл
-// настройки; служба Linux/macOS зовёт ensureModelServer напрямую) и человек в консоли. Агенту
+// настройки; служба Linux/macOS зовёт ensureModelServer, ensure.mjs, напрямую) и человек в консоли. Агенту
 // (в окружении AGENT_CONSOLE_AGENT_ID или AGENT_CONSOLE_ENGINE) — ничего: ключи и остановка общего сервера не его дело.
 //
-//   ensure                поднять демона, если локальные модели включены и он не запущен
+//   ensure                поднять демона, если локальные модели включены и он не запущен; с прежним кодом — заменить, когда ходов нет
 //   status                здоровье: состояние, модель, память, очередь, последняя ошибка
 //   reload                перечитать настройку (сменилась модель — движок перезапустится)
 //   stop                  остановить демона и движок
@@ -16,7 +16,8 @@
 import { writeFileAtomic } from "../fsutil.mjs";
 import { ENGINE_ENV } from "../caller.mjs";
 import { TextError, messageOf, translator } from "../i18n.mjs";
-import { agentModelOn, controlRequest, ensureModelServer, issueAgentKey, modelServerStatus, stopModelServer } from "./index.mjs";
+import { ensureModelServer } from "./ensure.mjs";
+import { agentModelOn, controlRequest, issueAgentKey, modelServerStatus, stopModelServer } from "./index.mjs";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 
@@ -57,7 +58,7 @@ export async function runCli(argv, baseEnv = process.env, { out = (s) => process
         return 0;
       case "ensure": {
         const result = ensureModelServer(env);
-        emit({ result }, { disabled: "Локальные модели выключены.", running: "Сервер моделей уже работает.", started: "Сервер моделей запущен.", paused: "Агенты на паузе: сервер моделей поднимется после снятия." }[result]);
+        emit({ result }, { disabled: "Локальные модели выключены.", running: "Сервер моделей уже работает.", started: "Сервер моделей запущен.", replacing: "Сервер моделей меняется на новую версию: прежний уйдёт, если модель никому не отвечает.", paused: "Агенты на паузе: сервер моделей поднимется после снятия." }[result]);
         return 0;
       }
       case "status": {

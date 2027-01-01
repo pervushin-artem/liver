@@ -2,7 +2,7 @@
 // подменяются. Вынесены из service.mjs, чтобы служба оставалась в пределах размера файла.
 
 import { AGENT_MARKER, agentMarker } from "../agent-reap.mjs";
-import { ensureModelServer } from "../model-server/index.mjs";
+import { ensureModelServer } from "../model-server/ensure.mjs";
 import { agentEnv } from "../platform/agent-env.mjs";
 import { launchAgents } from "../platform/agent-launch.mjs";
 import { killAgent } from "../platform/agent-stop.mjs";

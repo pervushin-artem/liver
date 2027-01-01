@@ -75,6 +75,11 @@ export function createGateways(daemon, { enginePort, deepseekKey }) {
     get cloud() { return cloud; },
     openLocal,
     openCloud,
+    /** Обращались ли к модели за последние ms — или обращаются сейчас. */
+    usedWithin: (ms) => [local, cloud].some((gateway) => {
+      const now = gateway?.status();
+      return now && (now.running + now.waiting > 0 || Date.now() - now.lastUsedAt < ms);
+    }),
     /** Демон уходит: закрыть оба; шлюз, который ещё ждёт ключ, уже не откроется. */
     async close() {
       closed = true;

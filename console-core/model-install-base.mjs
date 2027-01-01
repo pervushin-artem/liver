@@ -12,9 +12,10 @@ import { readJsonOrDefault, readJsonRequired, writeFileAtomic } from "./fsutil.m
 import { cudaVariant, findProgram, GiB, memoryBudget, pickBackend } from "./hardware.mjs";
 import { TextError } from "./i18n.mjs";
 import {
-  configFile, controlRequest, ENGINE_MARKER, enginesRoot, ensureModelServer, EXTERNAL_FIELDS, externalState, modelServerStatus,
+  configFile, controlRequest, ENGINE_MARKER, enginesRoot, EXTERNAL_FIELDS, externalState, modelServerStatus,
   modelsRoot, readConfigForWrite, readEngineMarker, readModelServer, stopModelServer,
 } from "./model-server/index.mjs";
+import { ensureModelServer } from "./model-server/ensure.mjs";
 import { windowsProgram } from "./platform/exec-search.mjs"; // и не искать программы в текущей папке
 import { diskKey } from "./platform/paths.mjs";
 import { systemKind } from "./platform/system.mjs";

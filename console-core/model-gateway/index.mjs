@@ -93,6 +93,7 @@ export function createModelGateway(options) {
   const queue = createQueue({ concurrency: opts.concurrency, maxWaiting: opts.maxWaiting, waitTimeoutMs: opts.queueTimeoutMs });
   const classes = createTurnClasses({ ttlMs: opts.turnClassTtlMs });
   const inflight = new Set(); // AbortController каждого запроса в пути
+  let lastUsedAt = 0; // последнее обращение с ключом агента: запрос или класс начатого хода
   Object.assign(gateway, { upstream, queue, classes, inflight });
   gateway.backend = chat ? createCloudAnswer(gateway) : createLocalAnswer(gateway);
   const handleResponses = createResponses(gateway);
@@ -127,6 +128,7 @@ export function createModelGateway(options) {
     if (!route) return reject(req, res, 404, "not_found", "not found");
     const who = keys.agentOf(req.headers.authorization);
     if (!who) return reject(req, res, 401, "unauthorized", "missing or unknown key");
+    lastUsedAt = Date.now();
     route(req, res, who).catch(() => sendError(res, 500, { type: "gateway_error", message: "gateway failed" }));
   });
   server.requestTimeout = 60_000;
@@ -175,6 +177,7 @@ export function createModelGateway(options) {
         waiting: queue.waiting,
         waitingDm: queue.waitingDm,
         agents: keys.count,
+        lastUsedAt,
         ...stats,
         lastError: lastError ? { ...lastError } : null,
       };

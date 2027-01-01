@@ -12,17 +12,15 @@
 // отпечатка хранится в каталоге панели: перезапуск службы не делает всех агентов
 // «устаревшими» заново, а первый запуск этой проверки — делает (их код и правда неизвестен).
 
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { existsSync, readdirSync } from "node:fs";
+import { join, relative } from "node:path";
 
 import { runtimeDir } from "./agent-status.mjs";
+import { CODE_ROOT, stampOf } from "./code-stamp.mjs";
 import { readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
 
 import { isMain } from "./platform/is-main.mjs";
 import { SUPERVISOR_POLICY } from "./supervisor-policy.mjs";
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 /** Что исполняет или читает агент: лаунчеры, плагин и его правки, роутер, мост, памятка, тексты. */
 export const AGENT_CODE_DIRS = ["agents", "claude-router", "codex-bridge", "console-core", "console-host", "panel", "locales"];
 const CODE_FILE = /\.(mjs|js|cjs|json|ps1|psm1|md|ts)$/;
@@ -40,14 +38,8 @@ function filesIn(dir) {
 }
 
 /** Отпечаток кода агентов. Путь — относительно корня: перенос папки панели кода не меняет. */
-export function agentCodeStamp(root = ROOT) {
-  const hash = createHash("sha256");
-  for (const dir of AGENT_CODE_DIRS) {
-    for (const path of filesIn(join(root, dir))) {
-      hash.update(`${path.slice(root.length).replace(/\\/g, "/")}\n`).update(readFileSync(path)).update("\n");
-    }
-  }
-  return hash.digest("hex");
+export function agentCodeStamp(root = CODE_ROOT) {
+  return stampOf(root, AGENT_CODE_DIRS.flatMap((dir) => filesIn(join(root, dir))).map((path) => relative(root, path).replaceAll("\\", "/")));
 }
 
 export function agentCodeFile(env = process.env) { return join(runtimeDir(env), "agent-code.json"); }
@@ -55,7 +47,7 @@ export function agentCodeFile(env = process.env) { return join(runtimeDir(env), 
 const savedMark = (env) => readJsonOrDefault(agentCodeFile(env), null); // нет — заведёт currentMark
 
 /** Отметка о коде на диске: { stamp, changedAt }. Отпечаток другой или его нет — записывается новая, «сейчас». */
-function currentMark({ env = process.env, now = new Date(), root = ROOT } = {}) {
+function currentMark({ env = process.env, now = new Date(), root = CODE_ROOT } = {}) {
   const stamp = agentCodeStamp(root);
   const saved = savedMark(env);
   if (saved?.stamp === stamp && Number.isFinite(Date.parse(saved.changedAt))) return saved;

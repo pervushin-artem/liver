@@ -24,7 +24,7 @@ function Test-AgentModelOn($Engine, [string]$AgentId) {
     return ($answer -eq 'true')
 }
 
-# disabled | running | started; сбой запуска node — исключение с текстом ядра.
+# disabled | paused | running | started | replacing; сбой запуска node — исключение с текстом ядра.
 function Invoke-ModelServerEnsure {
     $configPath = Get-ModelServerConfigPath
     if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) { return 'disabled' }
