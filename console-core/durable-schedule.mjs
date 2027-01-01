@@ -79,7 +79,8 @@ export function jobPrompt(job) {
 const storeText = (jobs, scanOffset) => `${JSON.stringify({ version: 1, scanOffset: Number(scanOffset) || 0, jobs: (jobs ?? []).map(normalizeJob) }, null, 2)}\n`;
 
 /**
- * Копия на диске одним чтением: { exists, unreadable, jobs, scanOffset }.
+ * Копия на диске одним чтением: { exists, unreadable, jobs, scanOffset }. exists: false — копии нет
+ * (ещё не заведена или испорчена): задания придут из транскрипта, прочитанного с начала.
  * unreadable — файл есть, но не читается (занят антивирусом, не файл): копию сейчас не знаем, и
  * писать поверх нельзя — стёрлись бы отметки о запуске. Испорченная (не JSON) — пусто; кто будет
  * писать (repair), сначала откладывает её рядом (readJsonState), onCorrupt(путь) — куда.
@@ -127,9 +128,10 @@ const saveStore = (stateDir, { exists, unreadable, before }, jobs, scanOffset) =
  * Только записи tool_use (а не упоминания слова), удаление
  * ищется по идентификатору в тексте ответа, граница возвращается БЕЗОПАСНАЯ — до вызова,
  * чей ответ ещё не пришёл. Разбираются только целые строки: недописанную последнюю
- * дочитает следующий обход.
+ * дочитает следующий обход. runs — Map, если нужно знать, что уже выполнялось: текст реплики
+ * человека после первого задания -> её время, мс (последнее). Задание выполняется вводом его текста.
  */
-export function readTranscriptCronJobs(path, fromOffset = 0) {
+export function readTranscriptCronJobs(path, fromOffset = 0, { runs = null } = {}) {
   const unknown = (offset) => ({ known: false, jobs: [], deletes: [], offset });
   if (!path || !existsSync(path)) return unknown(0);
 
@@ -222,6 +224,7 @@ export function readTranscriptCronJobs(path, fromOffset = 0) {
         const line = data.subarray(start, end);
         offset += end - start + 1; // в байтах: транскрипт русскоязычный
         start = end + 1;
+        if (runs && (jobs.size || pending.size)) noteRun(line, runs);
         if (!interesting(line)) continue;
         let record;
         try { record = JSON.parse(line.toString("utf8")); } catch { continue; }
@@ -243,6 +246,46 @@ export function readTranscriptCronJobs(path, fromOffset = 0) {
     safeOffset = offset;
   }
   return { known: true, jobs: [...jobs.values()], deletes, offset: safeOffset };
+}
+
+// Текст в консоль уходит одной строкой, поэтому пробелы и переводы строк не различаются.
+const oneLine = (text) => String(text ?? "").replace(/[\u0000-\u001f\u007f\s]+/g, " ").trim();
+const USER_LINE = Buffer.from('"type":"user"');
+const TOOL_RESULT = Buffer.from('"tool_result"');
+
+/** Реплика человека из строки транскрипта — в runs. Команда («/loop …») лежит в записи разметкой. */
+function noteRun(line, runs) {
+  if (!line.includes(USER_LINE) || line.includes(TOOL_RESULT)) return;
+  let record;
+  try { record = JSON.parse(line.toString("utf8")); } catch { return; }
+  const at = time(record?.timestamp);
+  if (record?.type !== "user" || record.isSidechain || at === null) return;
+  const content = record.message?.content;
+  const text = typeof content === "string" ? content : (Array.isArray(content) ? content : []).filter((part) => part?.type === "text").map((part) => part.text).join("\n");
+  const command = /<command-name>([^<]*)<\/command-name>/.exec(text)?.[1];
+  const said = oneLine(command ? `${command} ${/<command-args>([^]*?)<\/command-args>/.exec(text)?.[1] ?? ""}` : text);
+  if (said) runs.set(said, Math.max(at, runs.get(said) ?? 0));
+}
+
+/** Claude запускает разовое задание до полутора минут раньше срока. */
+const EARLY_RUN_MS = 2 * 60_000;
+
+/**
+ * Задания, найденные без копии на диске: отметок о запуске нет, но выполненное видно по самому
+ * транскрипту (runs). Разовое, чей текст введён к сроку или позже, уже выполнено и уходит;
+ * повторяющемуся возвращается последний запуск. Не нашлось — задание остаётся: повтор лучше пропуска.
+ */
+function withoutDone(jobs, runs, { origins, timeZone = localTimeZone() }) {
+  return jobs.filter((job) => {
+    const origin = origins.get(String(job.Id)) ?? job.Origin;
+    const ran = Math.max(0, ...[job.Prompt, jobPrompt({ ...job, Origin: origin })].map((text) => runs.get(oneLine(text)) ?? 0));
+    const created = time(job.CreatedAt);
+    if (created === null || ran <= created) return true;
+    if (job.Recurring) { job.LastRunAt = isoRoundTrip(ran); return true; }
+    let due = time(job.DueAt);
+    try { due ??= nextRun(job.Cron, timeZone, new Date(created)).getTime(); } catch { return true; } // о кривом cron скажет отбор
+    return ran < due - EARLY_RUN_MS;
+  });
 }
 
 /** Вхождение идентификатора в текст ответа, без учёта регистра. */
@@ -278,7 +321,7 @@ export function mergeDurableSchedule(stored, found, now, { expireDays = EXPIRE_D
   }
 
   const lastRuns = new Map();
-  for (const job of stored ?? []) {
+  for (const job of [...(stored ?? []), ...(found ?? [])]) {
     const key = jobKey(job);
     const run = String(job.LastRunAt ?? "");
     if (run > (lastRuns.get(key) ?? "")) lastRuns.set(key, run);
@@ -316,9 +359,15 @@ export function mergeDurableSchedule(stored, found, now, { expireDays = EXPIRE_D
   return unique;
 }
 
-/** Отметка о срабатывании — по сути задания; граница разбора остаётся прежней. */
-export function markJobRun(stateDir, key, now, { id = "" } = {}) {
-  const store = loadStore(stateDir, { repair: true });
+/**
+ * Отметка о срабатывании — по сути задания; граница разбора остаётся прежней. → лежит ли она на диске.
+ * Копии нет или она испорчена (отложена, onCorrupt(путь)) — отмечать негде: false, и отметку помнит
+ * вызывающий. Пустая копия вместо неё вернула бы задание из транскрипта неотмеченным, и оно
+ * выполнилось бы второй раз. Повтор — после обхода, который заведёт копию заново.
+ */
+export function markJobRun(stateDir, key, now, { id = "", onCorrupt = () => {} } = {}) {
+  const store = loadStore(stateDir, { repair: true, onCorrupt });
+  if (!store.exists) return false;
   const before = storeText(store.jobs, store.scanOffset);
   const at = isoRoundTrip(now instanceof Date ? now.getTime() : Number(now));
   // id — только это задание: у всех отложенных пробуждений ключ один, и поздняя отметка
@@ -382,12 +431,15 @@ export function selectFirableJobs(jobs, dueMap, processStart, now) {
  * задания или null, если транскрипт неизвестен (незнание — не «заданий нет»). save: false —
  * только посмотреть: файл не трогается.
  */
-export function refreshAgentSchedule(stateDir, transcriptPath, now, { onSaved = () => {}, onCorrupt = () => {}, save = true } = {}) {
+export function refreshAgentSchedule(stateDir, transcriptPath, now, { onSaved = () => {}, onCorrupt = () => {}, save = true, timeZone } = {}) {
   const store = loadStore(stateDir, { repair: save, onCorrupt });
   const before = storeText(store.jobs, store.scanOffset);
-  const found = readTranscriptCronJobs(transcriptPath, store.scanOffset);
+  const runs = store.exists || store.unreadable ? null : new Map();
+  const found = readTranscriptCronJobs(transcriptPath, store.scanOffset, { runs });
   if (!found.known) return null;
-  const jobs = mergeDurableSchedule(store.jobs, found.jobs, now, { deletes: found.deletes, origins: scheduleOriginMap(stateDir) });
+  const origins = scheduleOriginMap(stateDir);
+  const fresh = runs?.size ? withoutDone(found.jobs, runs, { origins, timeZone }) : found.jobs;
+  const jobs = mergeDurableSchedule(store.jobs, fresh, now, { deletes: found.deletes, origins });
   // Не сохранилось — задания этого обхода в памяти, следующий перечитает то же приращение;
   // о сбое говорит вызывающий (onSaved(false)): копия на диске стареет.
   // Копию не прочитать — задания этого обхода в памяти, а файл не трогаем: запись поверх
@@ -445,7 +497,7 @@ export function sweepSchedules(agents, { now = Date.now(), timeZone, save = true
     answers.push(answer);
     let jobs;
     try {
-      jobs = refreshAgentSchedule(dir, String(agent.transcript ?? ""), at, { save, onSaved: (saved) => { answer.saved = saved; }, onCorrupt: (aside) => { answer.corrupt = aside; } });
+      jobs = refreshAgentSchedule(dir, String(agent.transcript ?? ""), at, { save, timeZone, onSaved: (saved) => { answer.saved = saved; }, onCorrupt: (aside) => { answer.corrupt = aside; } });
     } catch (error) {
       answer.error = String(error?.message ?? error);
       continue;
@@ -491,18 +543,19 @@ export function createDurableSchedule({ now = Date.now, log = () => {}, notify =
   // Сбой записи — в журнал один раз на тему (как Write-SupervisorProblem), тексты — те же ключи.
   const problems = createProblemLog(log);
   const logText = translator("ru");
+  const corruptLog = (bot) => (aside) => log(logText("ps.log.schedule_store_corrupt", { bot, path: aside }));
   let nextSweep = 0;
 
   /** Несохранённые отметки агента после обхода, когда копия расписания записана: повтор записи,
    *  а в заданиях этого обхода отметка ставится в памяти в любом случае — срок считается от
    *  неё, и задание не уходит второй раз, пока диск не пишет. Задания больше нет — помнить нечего. */
-  function applyRunMarks(stateDir, jobs) {
+  function applyRunMarks({ stateDir, name }, jobs) {
     for (const [key, mark] of unmarked) {
       if (mark.stateDir !== stateDir) continue;
       const own = jobs.filter((job) => jobKey(job) === mark.key && (!mark.id || job.Id === mark.id));
       const at = isoRoundTrip(mark.at);
       for (const job of own) if (!job.LastRunAt || job.LastRunAt < at) job.LastRunAt = at;
-      if (own.length && !markJobRun(stateDir, mark.key, mark.at, { id: mark.id })) continue;
+      if (own.length && !markJobRun(stateDir, mark.key, mark.at, { id: mark.id, onCorrupt: corruptLog(name) })) continue;
       unmarked.delete(key);
       problems.clear(`schedule-run:${key}`);
     }
@@ -526,9 +579,9 @@ export function createDurableSchedule({ now = Date.now, log = () => {}, notify =
         if (saved) problems.clear(topic);
         else problems.report(topic, "ps.log.schedule_store_failed", logText("ps.log.schedule_store_failed", { bot: agent.name, path: storePath(agent.stateDir) }));
       };
-      const onCorrupt = (aside) => log(logText("ps.log.schedule_store_corrupt", { bot: agent.name, path: aside }));
-      try { jobs = refreshAgentSchedule(agent.stateDir, transcriptOf(agent), at, { onSaved, onCorrupt }); } catch (error) { log(`${agent.key}: расписание не прочитано: ${error.message}`); continue; }
-      if (jobs && unmarked.size) applyRunMarks(agent.stateDir, jobs);
+      const onCorrupt = corruptLog(agent.name);
+      try { jobs = refreshAgentSchedule(agent.stateDir, transcriptOf(agent), at, { onSaved, onCorrupt, timeZone }); } catch (error) { log(`${agent.key}: расписание не прочитано: ${error.message}`); continue; }
+      if (jobs && unmarked.size) applyRunMarks(agent, jobs);
       if (!jobs?.length) continue;
       let start = null;
       if (row.pid) {
@@ -609,7 +662,7 @@ export function createDurableSchedule({ now = Date.now, log = () => {}, notify =
         if (item.typeFailures === 1) log(`${row.agent.key}: задание по расписанию не набрано в консоль: ${error.message}; повтор с растущей паузой`);
         continue; // повторим после паузы, пока не истекут 15 минут
       }
-      if (!markJobRun(item.stateDir, jobKey(item.job), at)) {
+      if (!markJobRun(item.stateDir, jobKey(item.job), at, { onCorrupt: corruptLog(bot) })) {
         unmarked.set(key, { stateDir: item.stateDir, key: jobKey(item.job), id: item.job.DueAt ? item.job.Id : "", at });
         problems.report(`schedule-run:${key}`, "ps.log.schedule_run_failed", logText("ps.log.schedule_run_failed", { bot, path: storePath(item.stateDir) }));
       }
@@ -628,7 +681,8 @@ export function createDurableSchedule({ now = Date.now, log = () => {}, notify =
 // Вход и ответ — файлами UTF-8: в Windows PowerShell 5.1 текст конвейера проходит через
 // кодировку консоли, и кириллица в задании превратилась бы в мусор.
 //   sweep — вход { now?, timeZone?, agents }, ответ { ok, agents } (sweepSchedules);
-//   mark  — вход { dir, key, at, id? }, ответ { ok, saved } (markJobRun).
+//   mark  — вход { dir, key, at, id? }, ответ { ok, saved, corrupt? } (markJobRun; corrupt — куда отложена
+//           испорченная копия).
 // Сбой — { ok: false, error } и код выхода 1: вызывающий выбирает безопасную сторону.
 
 function momentOf(text) {
@@ -644,7 +698,9 @@ export function runScheduleCommand(command, input) {
     return { ok: true, agents: sweepSchedules(agents, { now: momentOf(input?.now), timeZone: input?.timeZone || undefined }) };
   }
   if (command === "mark") {
-    return { ok: true, saved: markJobRun(String(input?.dir ?? ""), String(input?.key ?? ""), momentOf(input?.at), { id: String(input?.id ?? "") }) };
+    const answer = { ok: true };
+    answer.saved = markJobRun(String(input?.dir ?? ""), String(input?.key ?? ""), momentOf(input?.at), { id: String(input?.id ?? ""), onCorrupt: (aside) => { answer.corrupt = aside; } });
+    return answer;
   }
   throw new Error("usage: node console-core/durable-schedule.mjs sweep|mark --input <file> [--json-out <file>]");
 }

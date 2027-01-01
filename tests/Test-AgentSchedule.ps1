@@ -178,6 +178,16 @@ try {
     $durableScheduleCli = Join-Path $root 'нет-такого.mjs'
     Assert-True 'ядро не ответило — не записано' (Set-ScheduleJobRun $dir $hourly.Job.Key (Get-Date)) $false
     $durableScheduleCli = $realCli
+    # Копия испорчена к моменту отметки: отложена вслух, отметка ждёт, пока обход заведёт копию заново.
+    $script:logged = @()
+    [IO.File]::WriteAllText($storePath, '{')
+    $script:scheduleUnmarked = @{ 'x' = @{ Dir = $dir; JobKey = $hourly.Job.Key; At = [DateTime]::Parse('2026-09-03T12:07:30Z'); Id = '' } }
+    Repair-ScheduleRunMarks
+    Assert-Equal 'копия испорчена — отметка помнится' $script:scheduleUnmarked.Count 1
+    Assert-True 'в журнале — куда отложена' ($script:logged.Count -eq 1 -and $script:logged[0] -like '*.corrupt-*')
+    [IO.File]::WriteAllText($storePath, (ConvertTo-Json @{ version = 1; scanOffset = 0; jobs = @() }))
+    Repair-ScheduleRunMarks
+    Assert-Equal 'копия заведена — отметка снята' $script:scheduleUnmarked.Count 0
 }
 finally { if (-not (Remove-TestTempDir $root)) { $script:failed++ } }
 

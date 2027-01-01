@@ -286,6 +286,53 @@ test("копия есть, но не читается (не файл, занят
   assert.ok(statSync(storePath(dir)).isDirectory() && existsSync(join(storePath(dir), "внутри")), "занятое не тронуто");
 }));
 
+// Копия пропала вместе с отметками: что уже выполнено, видно по самому транскрипту.
+const said = (text, at) => JSON.stringify({ type: "user", timestamp: at, message: { role: "user", content: text } });
+const useSoon = useCreate.replace("17 4 29 2 *", "0 6 3 9 *");
+const resSoon = resCreate.replace("17 4 29 2 *", "0 6 3 9 *");
+
+test("копия испорчена между обходами: выполненное разовое не повторяется, невыполненное — к сроку, у повторяющегося — последний запуск", () => withDir((dir) => {
+  const sweep = (name, lines) => {
+    const state = join(dir, name);
+    mkdirSync(state);
+    writeFileSync(storePath(state), "{ не json");
+    return sweepSchedules([{ dir: state, transcript: transcript(dir, lines, `${name}.jsonl`), processStart: null }], { now: NOW, timeZone: "UTC" })[0].firable.map((j) => j.id);
+  };
+  assert.deepEqual(sweep("waiting", [useSoon, resSoon]), ["toolu_AAA"], "текста в транскрипте нет — ещё не выполнено");
+  assert.deepEqual(sweep("done", [useSoon, resSoon, said("Пробник", "2026-09-03T06:00:20.000Z")]), []);
+  assert.deepEqual(sweep("early", [useSoon, resSoon, said("Пробник", "2026-09-03T05:00:00.000Z")]), ["toolu_AAA"], "тот же текст задолго до срока — не выполнение");
+  assert.deepEqual(sweep("before", [said("Пробник", "2026-09-03T00:19:00.000Z"), useSoon, resSoon]), ["toolu_AAA"], "и до заведения");
+  const command = "<command-name>/loop</command-name>\n<command-message>loop</command-message>\n<command-args>30m проверь почту</command-args>";
+  assert.deepEqual([sweep("wake", [wakeup]), sweep("woken", [wakeup, said(command, "2026-09-03T04:30:30.000Z")])], [["toolu_W1"], []]);
+  assert.deepEqual(sweep("hourly", [useHourly, resHourly, said("Часовая проверка", "2026-09-03T11:30:00.000Z")]), [], "в 11:07 уже выполнено");
+  assert.equal(readStore(join(dir, "hourly"))[0].LastRunAt, "2026-09-03T11:30:00.0000000Z");
+}));
+
+test("копия испорчена к моменту отметки: «не записано» и путь отложенной; отметка ждёт в памяти, задание второй раз не уходит", async () => withDir(async (dir) => {
+  const state = join(dir, "s");
+  mkdirSync(state);
+  const key = jobKey(job());
+  assert.deepEqual(runScheduleCommand("mark", { dir: state, key, at: "2026-09-03T03:07:22.000Z" }), { ok: true, saved: false }, "копии нет — отмечать негде");
+  assert.equal(existsSync(storePath(state)), false);
+  writeFileSync(storePath(state), "{");
+  const answer = runScheduleCommand("mark", { dir: state, key, at: "2026-09-03T03:07:22.000Z" });
+  assert.deepEqual([answer.saved, readFileSync(answer.corrupt, "utf8"), existsSync(storePath(state))], [false, "{", false]);
+
+  const t = runner(join(dir, "r"), [useSoon, resSoon]);
+  const step = async () => { t.schedule.sweep([t.row], { force: true }); await t.deliver(); };
+  await step();
+  Object.assign(t.row, { pid: 7, state: "idle" });
+  t.consoleStart = NOW;
+  t.time += 10 * 60_000;
+  writeFileSync(storePath(t.agent.stateDir), "{");
+  await t.deliver();
+  await step();
+  assert.deepEqual(readStore(t.agent.stateDir).map((j) => [j.Id, Boolean(j.LastRunAt)]), [["toolu_AAA", true]], "отметка записана, как только копия заведена заново");
+  await step();
+  assert.equal(t.typed.length, 1, JSON.stringify([t.typed, t.logs]));
+  assert.ok(t.logs.some((line) => line.includes(".corrupt-")), "в журнале — куда отложена");
+}));
+
 test("команда mark: отметка по сути задания, граница уцелела; неразбираемый момент — отказ", () => withDir((dir) => {
   writeStore(dir, [job({ Id: "toolu_НОВЫЙ", Prompt: "Проверь очередь" })], 4242);
   assert.deepEqual(runScheduleCommand("mark", { dir, key: jobKey(job({ Id: "toolu_СТАРЫЙ", Prompt: "Проверь очередь" })), at: "2026-09-03T03:07:22.000Z" }), { ok: true, saved: true });

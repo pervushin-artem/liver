@@ -39,6 +39,7 @@ function Invoke-DurableScheduleCli([string]$Command, $InputObject) {
 # бы и на следующее звено цепочки, поставленное уже после отправки (так же у службы Linux и macOS).
 function Set-ScheduleJobRun([string]$Dir, [string]$JobKey, $Now, [string]$Id = '') {
     $answer = Invoke-DurableScheduleCli 'mark' ([ordered]@{ dir = $Dir; key = $JobKey; at = (ConvertTo-IsoTime $Now); id = $Id })
+    if ($answer.PSObject.Properties['corrupt']) { Write-SupervisorLog (Get-PanelText 'ps.log.schedule_store_corrupt' @{ bot = (Split-Path $Dir -Leaf); path = $answer.corrupt } -Lang 'ru') }
     return [bool]($answer.ok -and $answer.saved)
 }
 
@@ -308,6 +309,7 @@ function Complete-ScheduleDelivery([string]$Key, $Item, $Row, $Now) {
 function Repair-ScheduleRunMarks {
     foreach ($key in @($script:scheduleUnmarked.Keys)) {
         $mark = $script:scheduleUnmarked[$key]
+        if (-not [IO.Directory]::Exists($mark.Dir)) { $script:scheduleUnmarked.Remove($key); continue }   # агента удалили
         if (Set-ScheduleJobRun $mark.Dir $mark.JobKey $mark.At ([string]$mark.Id)) {
             Confirm-ConsoleInputDone $mark.Dir "schedule|$key"
             $script:scheduleUnmarked.Remove($key)
