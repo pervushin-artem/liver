@@ -1,7 +1,7 @@
 // Остановка моста: stop.request панели (drain или interrupt), сигналы, порядок выхода; переходы жизненного цикла — по одному.
 import { existsSync, watch } from "node:fs";
 import { unlink } from "node:fs/promises";
-import { STOP_REQUEST_FILE, takeStopRequest } from "../console-core/stop-request.mjs";
+import { STOP_REQUEST_FILE, stopRequestReader } from "../console-core/stop-request.mjs";
 import { late } from "../console-core/wiring.mjs";
 import { formatError } from "./bridge-util.mjs";
 
@@ -16,6 +16,7 @@ export function createShutdown(bridge) {
   const { anyActiveTurn, rpc, waitForFinalizations, waitForIdle, waitForScheduleTicks } = late(bridge, "мост Codex");
 
   let controlWatcher = null;
+  let takeStopRequest = null;
 
   let lifecycleTransitionChain = Promise.resolve();
 
@@ -25,12 +26,13 @@ export function createShutdown(bridge) {
       if (fileName && fileName.toString().toLowerCase() === STOP_REQUEST_FILE) checkStopRequest();
     });
     controlWatcher.on("error", (error) => console.warn(`[control] ${formatError(error)}`));
+    takeStopRequest = stopRequestReader(stopRequestFile);
     checkStopRequest();
   }
 
   /** Просьба, положенная до слежения или пока оно начиналось (macOS), события не даёт — её ищут так. */
   function checkStopRequest() {
-    const mode = takeStopRequest(stopRequestFile);
+    const mode = takeStopRequest();
     if (mode) void requestShutdown("панель управления", mode);
     else if (existsSync(stopRequestFile)) setTimeout(checkStopRequest, RETRY_MS).unref();
   }

@@ -47,7 +47,7 @@ import { securePrivateRoots } from "../console-core/private-dirs.mjs";
 import { assertWired, late } from "../console-core/wiring.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 import { isMain } from "../console-core/platform/is-main.mjs";
-import { STOP_REQUEST_FILE } from "../console-core/stop-request.mjs";
+import { STOP_REQUEST_FILE, stopRequestReader } from "../console-core/stop-request.mjs";
 
 import { createRouterAccess } from "./router-access.mjs";
 import { createRouterStatus } from "./router-status.mjs";
@@ -90,6 +90,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
   const log = createLevelLog(logFile, `[router ${agentId}]`);
 
   const lease = await acquireBridgeInstanceLease(store.routerDir);
+  const takeStopRequest = stopRequestReader(join(store.routerDir, STOP_REQUEST_FILE));
   const token = readToken(stateDir);
   // Объект роутера — общее модулей: значения берут сразу, функции друг друга — при вызове
   // (console-core/wiring.mjs, late). Изменяемые флаги — в runtime. treeReady — обёртка для сессий
@@ -133,10 +134,9 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
   log(`опрос как @${botUsername}, владелец ${ownerId ? "задан" : "не задан (все чаты ограничены)"}`);
 
   // Мягкая остановка перед сном (router/stop.request): просьбу берёт обход чатов (router-queue.mjs).
-  const drainFile = join(store.routerDir, STOP_REQUEST_FILE);
   let reportDrained;
   const drained = new Promise((done) => { reportDrained = done; });
-  Object.assign(router, { drainFile, reportDrained });
+  Object.assign(router, { takeStopRequest, reportDrained });
 
   const chatOf = (key) => {
     if (!chats.has(key)) {

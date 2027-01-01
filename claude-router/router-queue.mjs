@@ -4,7 +4,6 @@ import { MAX_MOTION_BYTES, SPOKEN_KINDS, prepareMotion } from "../console-core/m
 import { readLanguage } from "../console-core/i18n.mjs";
 import { setBounded } from "../console-core/bounded.mjs";
 import { createChatControls } from "../console-core/chat-controls.mjs";
-import { takeStopRequest } from "../console-core/stop-request.mjs";
 import { late } from "../console-core/wiring.mjs";
 import { defaultPython, transcribeVoice, voiceNote } from "../codex-bridge/voice-transcriber.mjs";
 
@@ -28,7 +27,7 @@ function voiceOptions(spec, env) {
 
 /** Зависимости — из объекта роутера: значения сразу, функции других модулей — при вызове (late). */
 export function createQueue(router) {
-  const { spec, env, store, log, runtime, chats, chatRouting, chatLog, loop, timers, busy, drainFile, retryMs: RETRY_MS, chatOf } = router;
+  const { spec, env, store, log, runtime, chats, chatRouting, chatLog, loop, timers, busy, takeStopRequest, retryMs: RETRY_MS, chatOf } = router;
   const { downloadInto, restoreAside, sendTurn, spawnChat, writeStatus } = late(router, "роутер чатов");
   // Как часто перечитывать с диска то, что могли поправить мимо роутера (chat-store.mjs, recheck).
   const recheckMs = Number(spec.recheckMs ?? 30_000);
@@ -40,7 +39,7 @@ export function createQueue(router) {
   // диске — служба увидит и сразу поднимет агента.
   function drain() {
     if (!runtime.draining) {
-      if (!takeStopRequest(drainFile)) return false;
+      if (!takeStopRequest()) return false;
       runtime.draining = true;
       log("мягкая остановка: новых сообщений не беру, начатые ходы довожу до конца");
       router.abort.abort();

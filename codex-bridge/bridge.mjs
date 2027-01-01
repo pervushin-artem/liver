@@ -285,11 +285,13 @@ async function main() {
     void panelCommands.menu(["status", "new", "help"]).catch((error) => console.warn(`[панель] меню бота не записано: ${formatError(error)}`));
     void panelCommands.resume().catch((error) => console.warn(`[панель] итог команд: ${formatError(error)}`));
   }
-  await reportInterruptedDispatches();
-  await reportInterruptedScheduleDispatches();
-  await reportInterruptedFinalizations();
-  await inputQueue.reportInterrupted((item, text) => sendText(item.chatId, serviceText(text, tr)))
-    .catch((error) => console.error(`[очередь] ${formatError(error)}`));
+  // Остановка ждёт сообщение, которое уже уходит, и запись о нём: иначе следующий запуск повторил бы
+  // его. Остальные — за следующим запуском.
+  for (const report of [
+    reportInterruptedDispatches, reportInterruptedScheduleDispatches, reportInterruptedFinalizations,
+    () => inputQueue.reportInterrupted((item, text) => sendText(item.chatId, serviceText(text, tr)))
+      .catch((error) => console.error(`[очередь] ${formatError(error)}`)),
+  ]) await runLifecycleTransition(() => (runtime.stopping ? undefined : report()));
   checkStopRequest();
   if (runtime.stopping) return runtime.shutdownPromise;
   // Одним тактом с проверкой: остановка убирает номер за собой.

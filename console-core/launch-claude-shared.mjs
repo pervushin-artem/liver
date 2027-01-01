@@ -37,7 +37,7 @@ import { chooseClaudeModel, claudeProjectsRoot, resolveClaudeSession, switchSess
 import { claudeLoginAt, createWakePlan } from "./transcript-activity.mjs";
 import { ensureProjectTrusted, isAgentWorkDirTrusted } from "./workspace-trust.mjs";
 import { authCachePath, clearChannelAuthVeto } from "./channel-veto.mjs";
-import { STOP_DEFERRED_FILE, STOP_REQUEST_FILE, takeStopRequest } from "./stop-request.mjs";
+import { STOP_DEFERRED_FILE, STOP_REQUEST_FILE, stopRequestReader } from "./stop-request.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SHIM = join(REPO, "console-core", "claude-shim.mjs");
@@ -174,7 +174,7 @@ export async function launchClaudeShared(agentId, {
     const shared = join(stateDir, "shared");
     mkdirSync(shared, { recursive: true, mode: 0o700 });
     const exitFile = join(shared, "exit.json");
-    const drainFile = join(shared, STOP_REQUEST_FILE);
+    const takeStopRequest = stopRequestReader(join(shared, STOP_REQUEST_FILE));
     // Ответ службе «сон отложен»: без него служба числила бы работающего агента спящим.
     const deferredFile = join(shared, STOP_DEFERRED_FILE);
     const wakeFile = join(shared, "wake.request");
@@ -218,7 +218,7 @@ export async function launchClaudeShared(agentId, {
           const heard = channel(stateDir, staleBot);
           const seen = facts.look({ agentId, sessionId: session.sessionId, startedAt, channel: heard, settling: now() - startedAt < channelGraceMs });
           const { state } = seen;
-          if (takeStopRequest(drainFile)) {
+          if (takeStopRequest()) {
             if (state === "idle") {
               log("сон: простаивает — закрываю консоль");
               stopping = true;
