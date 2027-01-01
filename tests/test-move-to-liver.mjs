@@ -2,7 +2,7 @@
 // на временном профиле: живые данные не трогаются, служба не участвует.
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { removeTestDir } from "./helpers/cleanup.mjs";
@@ -204,8 +204,11 @@ test("возврат не удался — панель и служба не п�
     const agent = moves.find((m) => m.part === "claude");
     renameSync(agent.old, agent.from);
     writeFileSync(pendingOf(p), JSON.stringify({ ...pending, pid: 0 }));
-    // С копиями поработали: дописан разговор, изменён реестр.
+    // С копиями поработали: дописан разговор, изменён реестр. Размер и время session.id — прежние:
+    // отличить его можно только по содержимому.
     writeFileSync(copy("agents", "claude", "a", "session.id"), "s-2");
+    const { atime, mtime } = statSync(join(agent.from, "session.id"));
+    utimesSync(copy("agents", "claude", "a", "session.id"), atime, mtime);
     writeFileSync(copy("agents", "claude", "a", "new.txt"), "новое");
     writeFileSync(copy("panel", "config.json"), '{"n":2}');
     // Вернуть агентов Codex некуда: на месте их папки — файл.

@@ -153,8 +153,9 @@ export const MOVE_BUSY = "move-busy";
 
 /**
  * Убрать копию to папки from, не потеряв того, чего в from нет: одинаковые файлы удаляются,
- * отличия (в копии успели поработать) откладываются в aside. → отложено ли что-то. Копия хранит
- * время файлов, поэтому читать содержимое приходится только там, где размер или время другие.
+ * отличия (в копии успели поработать) откладываются в aside. → отложено ли что-то. Одинаковые —
+ * по содержимому, а не по времени: правка того же размера сразу после копирования времени файла
+ * может и не сдвинуть, а удалённое не вернуть.
  */
 export function discardCopy(from, to, aside) {
   const same = (a, b) => {
@@ -163,7 +164,7 @@ export function discardCopy(from, to, aside) {
     if (!one) return false;
     if (two.isSymbolicLink()) return one.isSymbolicLink() && readlinkSync(a) === readlinkSync(b);
     if (!one.isFile() || !two.isFile() || one.size !== two.size) return false;
-    return Math.abs(one.mtimeMs - two.mtimeMs) < 2 || sha256(a) === sha256(b);
+    return sha256(a) === sha256(b);
   };
   /** Пуста ли папка после чистки. */
   const clean = (rel) => {
