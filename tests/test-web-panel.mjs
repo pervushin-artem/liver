@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
-import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
@@ -182,7 +182,7 @@ test("другая версия на диске: по содержимому, н
     write(x, "1");
     writeFileSync(join(dir, "b.json"), "{}");
     let time = 0;
-    const outdated = watchCode({ dirs: [dir], now: () => time });
+    const outdated = watchCode({ dirs: [dir], now: () => time, startedAt: Infinity });
     /** Следующая минута: вопрос начинает сверку и отвечает прежним, ответ — после её конца. */
     const nextMinute = async () => { time += 60_000; const before = outdated(); await outdated.settled(); reads.sort(); return [before, outdated(), reads.splice(0)]; };
     await outdated.settled();
@@ -216,9 +216,64 @@ test("другая версия на диске: по содержимому, н
     syncBuiltinESMExports();
     removeTestDir(dir);
   }
-  const live = watchCode();
+  const live = watchCode({ onProblem: (error) => assert.fail(error) });
   await live.settled();
   assert.equal(live(), false, "настоящие папки читаются");
+});
+
+test("другая версия на диске: правка с тем же размером и временем видна", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ac-stamp-same-"));
+  try {
+    const file = join(dir, "x.mjs");
+    const at = new Date(Date.now() - 1_000_000);
+    const write = (text) => { writeFileSync(file, text); utimesSync(file, at, at); };
+    write("1");
+    const before = statSync(file);
+    let time = 0;
+    const outdated = watchCode({ dirs: [dir], now: () => time, startedAt: Infinity });
+    await outdated.settled();
+    // Часы файловой системы идут шагами: пишем, пока время перемены (ctime) не сдвинется.
+    do { await new Promise((ok) => setTimeout(ok, 5)); write("2"); } while (statSync(file).ctimeMs === before.ctimeMs);
+    const after = statSync(file);
+    assert.deepEqual([after.size, after.mtimeMs], [before.size, before.mtimeMs]);
+    time += 60_000;
+    outdated();
+    await outdated.settled();
+    assert.equal(outdated(), true);
+  } finally { removeTestDir(dir); }
+});
+
+test("код сменился до первой удавшейся сверки — «другая версия», а не исходная; сбой первой сверки виден и повторяется скоро", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ac-stamp-late-"));
+  const dir = join(root, "code");
+  const HOUR = 3600_000;
+  let time = 0;
+  try {
+    // Папки ещё нет (обновление как раз меняет файлы) — первая сверка не удалась.
+    const problems = [];
+    const startedAt = Date.now() - HOUR;   // сервер запущен час назад, файлы — новее
+    const outdated = watchCode({ dirs: [dir], now: () => time, startedAt, onProblem: (error) => problems.push(error.code) });
+    await outdated.settled();
+    assert.deepEqual([outdated(), problems], [false, ["ENOENT"]]);
+    mkdirSync(dir);
+    writeFileSync(join(dir, "x.mjs"), "новая версия");
+    time += 5_000;
+    outdated();
+    await outdated.settled();
+    assert.equal(outdated(), true, "повтор — через секунды, и обновлённый код не принят за исходный");
+    time += 60_000;
+    outdated();
+    await outdated.settled();
+    assert.equal(outdated(), true, "и дальше — до перезапуска");
+    // Правка во время первой сверки: время файла — позже запуска, хотя содержимое читается впервые.
+    const during = watchCode({ dirs: [dir], now: () => time, startedAt });
+    await during.settled();
+    assert.equal(during(), true);
+    // Сервер запущен после правки — версия та же.
+    const fresh = watchCode({ dirs: [dir], now: () => time, startedAt: Date.now() + HOUR });
+    await fresh.settled();
+    assert.equal(fresh(), false);
+  } finally { removeTestDir(root); }
 });
 
 test("чужой Host отвергается (DNS rebinding)", async () => {

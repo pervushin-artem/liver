@@ -19,6 +19,7 @@ export const ASSET_RE = /^[a-z0-9-]+\.(html|js|css|svg|woff2)$/;
 // Что исполняет или отдаёт сервер панели.
 const CODE_DIRS = ["web-panel", "console-core", "locales"].map((name) => join(ROOT, name));
 const CHECK_MS = 60_000;
+const RETRY_MS = 5_000;
 
 /**
  * Номер версии, с которой запущен этот сервер (заголовок окна и страницы): его код в памяти с
@@ -48,16 +49,26 @@ async function filesIn(dir) {
   return files;
 }
 
-/** Файлы кода: Map(путь → { mark, digest }); digest файла с прежней отметкой mark берётся из known. */
+/**
+ * Файлы кода: Map(путь → { mark, digest, changedAt }); файл с прежней отметкой mark берётся из known.
+ * changedAt — когда файл менялся последний раз: время правки или перемены сведений о нём (ctime
+ * сдвигается и тогда, когда время правки подставили прежнее).
+ */
 async function readCode(dirs, known) {
+  const look = async (path) => {
+    const { size, mtimeMs, ctimeMs } = await stat(path);
+    return { mark: `${size} ${mtimeMs} ${ctimeMs}`, changedAt: Math.max(mtimeMs, ctimeMs) };
+  };
   const code = new Map();
   for (const dir of dirs) {
     for (const path of await filesIn(dir)) {
-      // Отметка — до чтения: правка, попавшая между ними, сменит её, и файл прочтётся снова.
-      const { size, mtimeMs, ctimeMs } = await stat(path);
-      const mark = `${size} ${mtimeMs} ${ctimeMs}`;
+      // Отметка — до чтения, время — после: правка, попавшая между ними, видна по времени сразу,
+      // а по сменившейся отметке файл прочтётся снова.
+      const { mark } = await look(path);
       const before = known.get(path);
-      code.set(path, before?.mark === mark ? before : { mark, digest: createHash("sha256").update(await readFile(path)).digest("hex") });
+      if (before?.mark === mark) { code.set(path, before); continue; }
+      const digest = createHash("sha256").update(await readFile(path)).digest("hex");
+      code.set(path, { mark, digest, changedAt: (await look(path)).changedAt });
     }
   }
   return code;
@@ -69,9 +80,15 @@ const sameCode = (a, b) => a.size === b.size && [...a].every(([path, { digest }]
  * Возвращает функцию «на диске уже другая версия?». Отвечает сразу — итогом последней сверки; новую
  * начинает не чаще раза в минуту, её итог увидит следующий вопрос. Не прочиталось (файлы как раз
  * обновляются) — прежний ответ: панель работает и без него. settled() — конец идущей сверки.
+ *
+ * Сравнивается с первой удавшейся сверкой. Она идёт уже после запуска, и код на диске к ней мог
+ * смениться, поэтому файл, менявшийся позже startedAt (запуск процесса), значит «другая версия»:
+ * в памяти сервера мог остаться прежний. Первая не удалась — повтор через RETRY_MS, а причина —
+ * в onProblem: до неё панель о новой версии не скажет.
  */
-export function watchCode({ dirs = CODE_DIRS, now = Date.now } = {}) {
-  let started = null;      // код, с которым запущен сервер
+export function watchCode({ dirs = CODE_DIRS, now = Date.now, startedAt = performance.timeOrigin, onProblem = () => {} } = {}) {
+  let started = null;      // код первой удавшейся сверки
+  let changedSince = false; // он сменился уже после запуска сервера
   let seen = new Map();    // код на диске по последней сверке
   let outdated = false;
   let checkedAt = now();
@@ -79,14 +96,20 @@ export function watchCode({ dirs = CODE_DIRS, now = Date.now } = {}) {
   const check = async () => {
     try {
       seen = await readCode(dirs, seen);
-      started ??= seen;
-      outdated = !sameCode(started, seen);
-    } catch { /* файлы меняются прямо сейчас — в следующий раз */ }
+      if (!started) {
+        started = seen;
+        changedSince = [...seen.values()].some(({ changedAt }) => changedAt > startedAt);
+      }
+      outdated = changedSince || !sameCode(started, seen);
+    } catch (error) {
+      // Файлы меняются прямо сейчас — в следующий раз.
+      if (!started) onProblem(error);
+    }
     checking = null;
   };
   checking = check();
   const ask = () => {
-    if (!checking && now() - checkedAt >= CHECK_MS) {
+    if (!checking && now() - checkedAt >= (started ? CHECK_MS : RETRY_MS)) {
       checkedAt = now();
       checking = check();
     }

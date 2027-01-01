@@ -100,7 +100,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   platform = process.platform,
   startProjectsMove = defaultProjectsMove(env),
   exitProcess = () => setTimeout(() => process.exit(0), 300), samePeer = peerIsSameUser,
-  publicDir = PUBLIC_DIR, codeChanged = watchCode(), terminals = defaultTerminals(env), killProcess = (pid) => process.kill(pid),
+  publicDir = PUBLIC_DIR, codeChanged = null, terminals = defaultTerminals(env), killProcess = (pid) => process.kill(pid),
   openToken = openCodexTokenAsync, logError = null, elevation = undefined, memory = {} } = {}) {
   if (!secret) throw new Error("panel secret is required");
   // Страница и все словари — той же версии, что и этот сервер (build-stamp.mjs).
@@ -115,7 +115,8 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   const { requireElevation, elevateIfEnrolled, requireInstructing } = guard;
   const timers = createTimers(ctx, { requireInstructing });
   const views = createStateViews(ctx, {
-    guardInfo: guard.guardInfo, timersOrError: timers.timersOrError, localModels, deepseekRoutes, codeChanged, stopMarkDir, startSupervisor, resultWaitMs,
+    codeChanged: codeChanged ?? watchCode({ onProblem: (error) => ctx.failed("code check", String(error?.message ?? error)) }),
+    guardInfo: guard.guardInfo, timersOrError: timers.timersOrError, localModels, deepseekRoutes, stopMarkDir, startSupervisor, resultWaitMs,
   });
   const update = createUpdate(ctx, { updater, restartAfterUpdate, voiceJobs: { hold: () => speech.forUpdate.hold(), resume: () => speech.forUpdate.resume() } });
   const speech = createVoice(ctx, { voice, updating: update.isUpdating });
