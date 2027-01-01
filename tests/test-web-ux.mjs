@@ -31,6 +31,8 @@ import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { AGENTS, ELECTRON, HARNESS, RESERVE_SECRETARY, ROOT, SHOTS, fakeAccounts, inApp, prepare, problems, skip, token, writeService } from "./helpers/web-ux.mjs";
 
+/** Пауза на снимок окна — только когда снимки просят (LIVER_E2E_UX_SHOTS). */
+const shotMs = (ms) => (SHOTS ? ms : 0);
 
 /** Сценарий страницы: ожидаемые подписи — из словаря того же языка (язык машины не влияет). */
 function scenario(lang, width) {
@@ -45,7 +47,7 @@ function scenario(lang, width) {
   const sheet = width <= 720, noUsage = width <= 900;
   return `(async () => {
     const T = ${JSON.stringify(T)};
-    const shot = (name) => { console.log("__e2e_shot:ux-${lang}-${width}-" + name); return new Promise((r) => setTimeout(r, 2000)); };
+    const shot = (name) => { console.log("__e2e_shot:ux-${lang}-${width}-" + name); return new Promise((r) => setTimeout(r, ${shotMs(2000)})); };
     const pause = (ms) => new Promise((r) => setTimeout(r, ms));
     const fail = (what) => window.__e2e.push(what);
     const until = async (check, ms = 10000) => { const end = Date.now() + ms; while (Date.now() < end) { if (check()) return true; await pause(120); } return false; };
@@ -289,7 +291,7 @@ function dockScenario(lang, width) {
         if (!b?.disabled || b.title !== T.capped) fail("«" + size + "» рядом с карточкой: " + (b ? b.disabled + " " + b.title : "нет"));
       }
       console.log("__e2e_shot:dock-${lang}-${width}-card");
-      await pause(1200);
+      await pause(${shotMs(1200)});
       // Карточку закрыли — выбор человека («Весь экран») вернулся.
       window.LiverCard.close();
       if (!await until(() => dock().getBoundingClientRect().height > low() + 50)) fail("без карточки высота не вернулась: " + Math.round(dock().getBoundingClientRect().height));

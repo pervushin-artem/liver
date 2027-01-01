@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { pidGone, removeTestDir } from "./helpers/cleanup.mjs";
+import { exited, pidGone, removeTestDir } from "./helpers/cleanup.mjs";
 import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,7 +23,7 @@ const RESTART = fileURLToPath(new URL("../web-panel/restart.mjs", import.meta.ur
 function withHome(fn) {
   const root = mkdtempSync(join(tmpdir(), "ac-restart-"));
   const env = { ...process.env, AGENT_CONSOLE_HOME: join(root, "panel"), AGENT_CONSOLE_CLAUDE_CHANNELS: join(root, "claude"), AGENT_CONSOLE_CODEX_CHANNELS: join(root, "codex"), AGENT_CONSOLE_SECRETARY_HOME: join(root, "secretary"), USERPROFILE: root, HOME: root };
-  for (const name of ["RESTART_FIXTURE_SILENT", "RESTART_FIXTURE_DELAY_MS", "RESTART_FIXTURE_WRONG_TOKEN"]) delete env[name];
+  for (const name of ["RESTART_FIXTURE_SILENT", "RESTART_FIXTURE_LATE", "RESTART_FIXTURE_WRONG_TOKEN"]) delete env[name];
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
   return Promise.resolve(fn({ root, env })).finally(() => removeTestDir(root));
 }
@@ -223,32 +223,34 @@ function sleeper() {
 }
 
 test("запоздавший помощник не оживает: перед отказом завершается и по своему pid, и по pid из метки", async () => {
-  await withHome(async ({ env }) => {
-    // Метка с опозданием: засчитанный неудачным помощник завершён раньше, чем её поставил.
-    // Ждём не время, а выхода каждого завершённого помощника: ушёл — метку уже не поставит.
-    // Опоздание с запасом: на медленной машине CI между запуском и завершением проходят секунды.
-    const late = { ...env, RESTART_FIXTURE_DELAY_MS: "10000" };
+  await withHome(async ({ env, root }) => {
+    // Помощник опаздывает, пока идёт тест: сколько бы ни шёл запуск, засчитанный неудачным завершён
+    // раньше, чем поставил метку. Ждём не время, а выхода каждого: ушёл — метку уже не поставит.
+    const late = { ...env, RESTART_FIXTURE_LATE: root };
     const killed = [];
     const kill = (pid) => { killed.push(pid); process.kill(pid); };
     await assert.rejects(launchRestartHelper({ env: late, serverPid: 1, script: FIXTURE, readyTimeoutMs: 400, kill }), /restart_not_started|не начался|did not start/);
     assert.equal(killed.length, restartMethods().length, `каждый способ запуска — свой помощник, и каждый завершён: ${killed}`);
-    for (const pid of killed) assert.ok(await pidGone(pid, { timeoutMs: 8000 }), `завершённый помощник ${pid} вышел`);
+    for (const pid of killed) assert.ok(await pidGone(pid), `завершённый помощник ${pid} вышел`);
     assert.equal(existsSync(restartReadyFile(env)), false, "завершённый помощник метку уже не поставил");
     // pid неизвестен (спрятан), но помощник поставил метку с чужим токеном и своим pid — завершается по ней.
+    // «Запущен» говорим, когда метка уже стоит: успел ли помощник, не зависит от скорости машины.
     const wrong = { ...env, RESTART_FIXTURE_WRONG_TOKEN: "1" };
     const hidden = [];
     const spawnImpl = (program, args, options) => {
       const real = spawn(program, args, { windowsHide: true, ...options });
       if (!options.detached) return real;
-      hidden.push(new Promise((r) => real.once("exit", r)));
+      hidden.push(real);
       const proxy = new EventEmitter();
       proxy.unref = () => real.unref();
-      real.once("spawn", () => proxy.emit("spawn"));
+      const marked = () => { try { return JSON.parse(readFileSync(restartReadyFile(env), "utf8")).pid === real.pid; } catch { return false; } };
+      const poll = setInterval(() => { if (marked() || real.exitCode !== null) { clearInterval(poll); proxy.emit("spawn"); } }, 50);
       real.once("error", (e) => proxy.emit("error", e));
       return proxy;
     };
-    await assert.rejects(launchRestartHelper({ env: wrong, serverPid: 1, script: FIXTURE, spawnImpl, readyTimeoutMs: 1500 }));
-    await Promise.race([hidden[0], new Promise((_, reject) => setTimeout(() => reject(new Error("помощник с чужой меткой жив")), 5000))]);
+    await assert.rejects(launchRestartHelper({ env: wrong, serverPid: 1, script: FIXTURE, spawnImpl, readyTimeoutMs: 400 }));
+    await exited(hidden[0], { what: "помощник с чужой меткой" });
+    assert.notEqual(hidden[0].signalCode ?? hidden[0].exitCode, 0, "завершён, а не вышел сам");
   });
 });
 

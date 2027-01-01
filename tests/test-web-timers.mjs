@@ -49,7 +49,7 @@ async function prepare(env) {
   writeFileSync(join(stateDirOf(planner, env), "bot.pid"), String(process.pid));
   const operator = { kind: "operator" };
   const now = new Date();
-  const add = (input) => addTimer(input, { env, caller: operator, now, origin: null });
+  const add = (input, at = now) => addTimer(input, { env, caller: operator, now: at, origin: null });
   add({ agent: "planner", title: "Утренний план", prompt: "Пришли план дня", schedule: { kind: "cron", expression: "30 8 * * 1-5", timeZone: "" } });
   add({ agent: "planner", title: "Пульс в рабочее время", prompt: "Проверь задачи", schedule: { kind: "cron", expression: "*/15 9-18 * * 1-5" } });
   add({ agent: "mailer", title: "Почта", prompt: "Проверь почту и доложи", schedule: { kind: "interval", everyMinutes: 90 }, whenOffline: "start" });
@@ -57,7 +57,9 @@ async function prepare(env) {
   const paused = add({ agent: "mailer", title: "Отчёт за неделю", prompt: "Собери отчёт", schedule: { kind: "cron", expression: "0 18 * * 5" } });
   const { updateTimer } = await import("../console-core/timers.mjs");
   updateTimer(paused.id, { enabled: false }, { env, caller: operator, now });
-  add({ agent: "planner", title: "Закончившийся", prompt: "Старое задание", schedule: { kind: "interval", everyMinutes: 60 }, until: new Date(now.getTime() + 1000).toISOString() });
+  // Заведён минуту назад со сроком в секунду: к открытию страницы срок давно прошёл.
+  const earlier = new Date(now.getTime() - 60_000);
+  add({ agent: "planner", title: "Закончившийся", prompt: "Старое задание", schedule: { kind: "interval", everyMinutes: 60 }, until: new Date(earlier.getTime() + 1000).toISOString() }, earlier);
 }
 
 function writeService(env) {
@@ -74,14 +76,16 @@ function writeService(env) {
 
 const fakeAccounts = () => ({ status: async () => ({ claude: { installed: true, connected: true, plan: "max" }, codex: { installed: true, connected: true, plan: "plus" } }) });
 
-async function inApp(routes, { lang, afterRoute, width, height, waitMs = 2500 }) {
+// Страница готова, когда нарисована нужная (app.js, routePath): сколько она рисуется, зависит от
+// машины, а не от числа в тесте. Данные дожидается сам сценарий (until).
+const DRAWN = 'typeof routePath !== "undefined" && routePath === route.split("?")[0]';
+
+async function inApp(routes, { lang, afterRoute, width, height }) {
   const home = mkdtempSync(join(tmpdir(), "ac-tm-"));
   const env = cleanEnv(home);
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
   writeFileSync(join(env.AGENT_CONSOLE_HOME, "settings.json"), JSON.stringify({ language: lang, consoles: "liver" }));
   await prepare(env);
-  // Срок «Закончившегося» — через секунду после создания: к открытию страницы он прошёл.
-  await new Promise((r) => setTimeout(r, 1200));
   writeService(env);
   const service = setInterval(() => writeService(env), 5000);
   const secret = "tm-e2e-secret-0123456789abcdef";
@@ -92,7 +96,7 @@ async function inApp(routes, { lang, afterRoute, width, height, waitMs = 2500 })
     const jobFile = join(home, "job.json"), reportFile = join(home, "report.json");
     const capture = SHOTS ? join(SHOTS, `tm-${lang}-${width}-{i}.png`) : undefined;
     if (capture) mkdirSync(SHOTS, { recursive: true });
-    writeFileSync(jobFile, JSON.stringify({ url, routes, waitMs, afterRoute, capture, width, height }));
+    writeFileSync(jobFile, JSON.stringify({ url, routes, ready: DRAWN, waitMs: 200, afterRoute, capture, width, height }));
     await promisify(execFile)(ELECTRON, [HARNESS, jobFile, reportFile], { windowsHide: true, timeout: 150_000 });
     const { pages } = JSON.parse(readFileSync(reportFile, "utf8"));
     // Окно не дошло до страниц (desktop-e2e.cjs, «(load)») — его ошибка в тексте отказа.
@@ -105,6 +109,9 @@ async function inApp(routes, { lang, afterRoute, width, height, waitMs = 2500 })
     removeTestDir(home);
   }
 }
+
+// Пауза на снимок окна — только когда снимки просят.
+const SHOT_MS = SHOTS ? 900 : 0;
 
 // Сценарий на каждой странице. Ошибки — в window.__e2e (их собирает desktop-e2e.cjs).
 const AFTER = `(async () => {
@@ -137,7 +144,7 @@ const AFTER = `(async () => {
     raw(dialog.querySelector(".tmr-preview").textContent, what + " (предпросмотр)");
     noOverflow(what + " (окно)");
     console.log("__e2e_shot:dialog");
-    await pause(900);
+    await pause(${SHOT_MS});
     dialog.close();
     await pause(150);
   };
@@ -161,7 +168,7 @@ const AFTER = `(async () => {
     const more = rows[0].querySelector(".tmr-more");
     if (more.hidden || !/t-[0-9a-f]{8}/.test(more.innerText)) fail("в «Подробнее» нет номера таймера");
     console.log("__e2e_shot:list");
-    await pause(900);
+    await pause(${SHOT_MS});
     await dialogOpens(() => document.querySelector('main [data-act="new-timer"]').click(), "страница «Таймеры»");
     // «Изменить» из меню «⋯».
     const kebab = [...rows].find((r) => r.dataset.state === "on")?.querySelector('[data-act="more"]');
@@ -177,7 +184,7 @@ const AFTER = `(async () => {
     noOverflow("расписание");
     raw(document.querySelector(".timeline").innerText, "расписание");
     console.log("__e2e_shot:schedule");
-    await pause(900);
+    await pause(${SHOT_MS});
     await dialogOpens(() => ev.click(), "расписание");
   } else if (where.startsWith("#/agent/")) {
     const card = await until(() => document.querySelector("#agent-timers .tmr-item") && document.getElementById("agent-timers"));
