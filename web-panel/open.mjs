@@ -24,7 +24,8 @@ import { fileURLToPath } from "node:url";
 import { ensureSupervisor } from "../console-core/index.mjs";
 import { panelTranslator } from "../console-core/i18n.mjs";
 import { closeDesktopApp, electronBinary } from "../install/install-desktop.mjs";
-import { desktopAppEnv, nodeChildEnv, openUrlCommand } from "../console-core/platform/programs.mjs";
+import { openUrl as openAddress } from "../console-core/platform/open-url.mjs";
+import { desktopAppEnv, nodeChildEnv } from "../console-core/platform/programs.mjs";
 import { launchAuthorization, newNonce, sign, signatureMatches } from "./auth.mjs";
 import { readPanelSettings } from "./settings.mjs";
 import { unfinishedMove, unfinishedMoveError } from "../console-core/move-pending.mjs";
@@ -55,11 +56,8 @@ export function startServerProcess(env, { spawnImpl = spawn } = {}) {
 }
 
 /** Нет программы для открытия адреса (сервер без рабочего стола) — адрес показывается в консоли. */
-export function openInBrowser(url, { platform = process.platform, spawnImpl = spawn, onFail = (u) => console.log(panelTranslator()("open.in_browser", { url: u })) } = {}) {
-  const [program, ...args] = openUrlCommand(url, platform);
-  const child = spawnImpl(program, args, { detached: true, stdio: "ignore", windowsHide: true, env: desktopAppEnv(process.env) });
-  child.once("error", () => onFail(url));
-  child.unref();
+export async function openInBrowser(url, { onFail = (u) => console.log(panelTranslator()("open.in_browser", { url: u })), ...options } = {}) {
+  if (!await openAddress(url, options)) onFail(url);
 }
 
 /** Отвечает ли на порту панели наша панель (подписью), не поднимая её. */

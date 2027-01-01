@@ -44,14 +44,6 @@ export function browserCandidates(platform = process.platform) {
   return BROWSERS[platform] ?? [];
 }
 
-/** Команда, которая открывает адрес в браузере: [программа, ...аргументы]. */
-export function openUrlCommand(url, platform = process.platform) {
-  // start: первый аргумент в кавычках — заголовок окна, не адрес.
-  if (platform === "win32") return [windowsProgram("cmd.exe", { platform }), "/c", "start", "", url];
-  if (platform === "darwin") return ["/usr/bin/open", url];
-  return ["xdg-open", url];
-}
-
 /**
  * Окружение процесса Node, который запускается этой же программой (process.execPath).
  * Без системного Node панель работает на Electron в режиме Node (desktop/panel-link.mjs):

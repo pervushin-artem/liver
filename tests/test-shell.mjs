@@ -10,7 +10,6 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { translator } from "../console-core/i18n.mjs";
-import { openOutsideCommand } from "../console-core/platform/elevation.mjs";
 import { SERVER_REVIVE_COOLDOWN_MS } from "../desktop/server-watch.mjs";
 import { RELOGIN_MIN_MS, WINDOW, failed, guard, login, navigate, shellUi, start, title } from "../shell/host.mjs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
@@ -67,13 +66,6 @@ test("переходы: просьбы страницы, ссылка наруж
   assert.deepEqual(opened, []);
   assert.deepEqual(await ask("https://example.com/?a=1&b=2"), { do: "none" });
   assert.deepEqual(opened, ["https://example.com/?a=1&b=2"]);
-});
-
-test("ссылка наружу открывается без cmd: & в адресе — не новая команда", () => {
-  const url = "https://example.com/?a=1&calc";
-  assert.deepEqual(openOutsideCommand(url, "win32", { SystemRoot: "C:\\Windows" }), ["C:\\Windows\\explorer.exe", url]);
-  assert.deepEqual(openOutsideCommand(url, "darwin"), ["/usr/bin/open", url]);
-  assert.deepEqual(openOutsideCommand(url, "linux"), ["xdg-open", url]);
 });
 
 test("меню: значок, правая кнопка в четырёх видах, строка меню — только у macOS", () => {

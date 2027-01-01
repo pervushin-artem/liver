@@ -28,8 +28,8 @@ import { panelTranslator } from "../console-core/i18n.mjs";
 import { activeStopMark, startTimeInBackground } from "../console-core/panel-stop-mark.mjs";
 import { bundledNode } from "../console-core/platform/bundled.mjs";
 import { shellProfileDir } from "../console-core/platform/desktop.mjs";
-import { openOutsideCommand } from "../console-core/platform/elevation.mjs";
 import { isMain } from "../console-core/platform/is-main.mjs";
+import { openUrl } from "../console-core/platform/open-url.mjs";
 import { formatVersion } from "../console-core/version.mjs";
 import { panelLoginUrl } from "../desktop/panel-link.mjs";
 import { SERVER_PROBE_HIDDEN_MS, SERVER_PROBE_MS, SERVER_REVIVE_COOLDOWN_MS, createServerWatch, probeDelay } from "../desktop/server-watch.mjs";
@@ -128,23 +128,15 @@ export async function login(_input, { link = panelLoginUrl, env = process.env } 
   return { ...reply, ui: shellUi() };
 }
 
-// Ссылка наружу — в браузере владельца и без прав администратора, даже если они есть у окна.
-function openOutside(target) {
-  const [command, ...args] = openOutsideCommand(target);
-  return new Promise((done) => {
-    const child = spawn(command, args, { windowsHide: true, detached: true, stdio: "ignore" });
-    child.once("error", (error) => { console.error(`open: ${error.message}`); done(); });
-    child.once("spawn", () => { child.unref(); done(); });
-  });
-}
-
 /** Переход, которого оболочка не пустила: просьба страницы, ссылка наружу или чужой адрес. */
-export async function navigate({ url, origin = null, sinceLoginMs = null }, { open = openOutside } = {}) {
+export async function navigate({ url, origin = null, sinceLoginMs = null }, { open = openUrl } = {}) {
   switch (navigationAction(url, origin)) {
     case "quit": return { do: "quit" };
     case "relogin": return sinceLoginMs !== null && sinceLoginMs < RELOGIN_MIN_MS ? page(panelTranslator()("desktop.error.login_rejected")) : { do: "login" };
     case "restarted": case "retry": return { do: "login" };
-    case "external": await open(externalUrl(url)); return { do: "none" };
+    case "external":
+      if (await open(externalUrl(url)) === false) console.error("open: no program for web addresses");
+      return { do: "none" };
     default: return { do: "none" };
   }
 }

@@ -2,17 +2,20 @@
 // использует: роутер, PDF, открытие панели, супервизор, голосовые в мосте Codex.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import {
   browserCandidates, claudeInstaller, claudeProgram, cudaNeedsLibraryPath, detachTool, executableName, libraryPathEnv, needsShellForCmd, npmCommand,
-  ollamaServiceRoots, openUrlCommand, powershellScripts, systemTar, tarReadsZip,
+  ollamaServiceRoots, powershellScripts, systemTar, tarReadsZip,
 } from "../console-core/platform/programs.mjs";
+import { openUrlCommand } from "../console-core/platform/open-url.mjs";
 import {
   ffmpegGplBuild, ffmpegShipsDlls, ffmpegSubdir, oneInstallerForAllArches, portableGitNeedsPrefix, runtimeInBin,
 } from "../console-core/platform/bundled.mjs";
@@ -40,16 +43,47 @@ test("браузеры для PDF — полными путями своей с�
   assert.deepEqual(browserCandidates("freebsd"), []);
 });
 
-test("адрес открывает программа своей системы; нет её — сообщается адрес, а не падение", () => {
+test("адрес открывает программа своей системы; нет её — сообщается адрес, а не падение", async () => {
   const url = "http://127.0.0.1:1/login?code=x";
-  assert.deepEqual(openUrlCommand(url, "win32"), [windowsProgram("cmd.exe", { platform: "win32" }), "/c", "start", "", url]);
-  assert.deepEqual(openUrlCommand(url, "darwin"), ["/usr/bin/open", url]);
-  assert.deepEqual(openUrlCommand(url, "linux"), ["xdg-open", url]);
-  const child = Object.assign(new EventEmitter(), { unref() {} });
-  const failed = [];
-  openInBrowser(url, { platform: "linux", spawnImpl: (program) => { assert.equal(program, "xdg-open"); return child; }, onFail: (u) => failed.push(u) });
-  child.emit("error", Object.assign(new Error("нет программы"), { code: "ENOENT" }));
+  const windows = { program: "C:\\Windows\\explorer.exe", args: [`"${url}"`], options: { windowsVerbatimArguments: true } };
+  assert.deepEqual(openUrlCommand(url, "win32", { SystemRoot: "C:\\Windows" }), windows);
+  assert.deepEqual(openUrlCommand(url, "darwin"), { program: "/usr/bin/open", args: [url], options: {} });
+  assert.deepEqual(openUrlCommand(url, "linux"), { program: "xdg-open", args: [url], options: {} });
+  const calls = [], failed = [];
+  const open = (platform, event) => openInBrowser(url, {
+    platform, env: { SystemRoot: "C:\\Windows", ELECTRON_RUN_AS_NODE: "1" }, onFail: (u) => failed.push(u),
+    spawnImpl: (program, args, options) => {
+      calls.push({ program, args, options });
+      const child = Object.assign(new EventEmitter(), { unref() {} });
+      queueMicrotask(() => child.emit(event, Object.assign(new Error("нет программы"), { code: "ENOENT" })));
+      return child;
+    },
+  });
+  await open("win32", "spawn");
+  assert.deepEqual(failed, []);
+  const [{ program, args, options }] = calls;
+  assert.deepEqual([program, args, options.windowsVerbatimArguments, options.env], [windows.program, windows.args, true, { SystemRoot: "C:\\Windows" }]);
+  await open("linux", "error");
   assert.deepEqual(failed, [url]);
+});
+
+test("открыть адрес — одна функция: без cmd, & в адресе не команда; путь и чужая схема — отказ", () => {
+  const url = "https://example.com/a,b?a=1&calc";
+  for (const platform of ["win32", "darwin", "linux"]) {
+    const { program, args } = openUrlCommand(url, platform);
+    assert.deepEqual(args, [platform === "win32" ? `"${url}"` : url], "адрес — одним аргументом");
+    assert.doesNotMatch(program, /cmd/i);
+    for (const bad of ["C:\\Windows\\System32\\calc.exe", "calc.exe", "file:///C:/Windows/System32/calc.exe", "ms-settings:", "javascript:alert(1)", "/select,C:\\", "-a Calculator", ""]) {
+      assert.throws(() => openUrlCommand(bad, platform), undefined, bad);
+    }
+  }
+  for (const sly of ['https://example.com/" /select,C:\\ "', 'mailto:a" /select,C:\\ "', 'tg:resolve" calc.exe "']) {
+    assert.match(openUrlCommand(sly, "win32").args[0], /^"[^"]+"$/, `кавычка в адресе закрыла бы его раньше: ${sly}`);
+  }
+  const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+  const tracked = execFileSync("git", ["-C", root, "ls-files", "-z", "*.mjs"], { encoding: "utf8", windowsHide: true }).split("\0").filter((file) => file && !file.startsWith("tests/"));
+  const own = tracked.filter((file) => /["'](xdg-open|\/usr\/bin\/open)["']/.test(readFileSync(join(root, file), "utf8")));
+  assert.deepEqual(own, ["console-core/platform/open-url.mjs"], "второго способа открыть адрес нет");
 });
 
 test("панель поднимает службу своей системы и не зовёт powershell.exe из PATH", async () => {
