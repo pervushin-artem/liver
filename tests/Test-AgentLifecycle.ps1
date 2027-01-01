@@ -14,6 +14,7 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
+. (Join-Path $PSScriptRoot 'helpers\LiveText.ps1')
 Set-PanelLanguageOverride 'ru'
 
 $failed = 0
@@ -433,13 +434,13 @@ try {
     [IO.File]::WriteAllText($realFile, 'задание', (New-Object Text.UTF8Encoding $false))
     $null | & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $wakeScript -ProcessId 999999 -MessagePath $realFile -LogPath $wakeLog -ReceiptPath $realReceipt 2>&1 | Out-Null
     Assert-True 'будильник после попытки удаляет файл, а квитанции без Enter нет' ($LASTEXITCODE -ne 0 -and -not (Test-Path -LiteralPath $realFile) -and -not (Test-Path -LiteralPath $realReceipt))
-    Assert-True 'неудачный ввод записан в журнал будильника' ((Test-Path -LiteralPath $wakeLog) -and ([IO.File]::ReadAllText($wakeLog) -match 'FAIL'))
+    Assert-True 'неудачный ввод записан в журнал будильника' ((Read-LiveText $wakeLog 5) -match 'FAIL')
     # Квитанция уже есть (этот ввод напечатал другой будильник) — второй раз не печатается.
     [IO.File]::WriteAllText($realFile, 'задание', (New-Object Text.UTF8Encoding $false))
     [IO.File]::WriteAllText($realReceipt, 'ok')
     $alreadyLog = Join-Path $root 'wake-already.log'
     $null | & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $wakeScript -ProcessId 999999 -MessagePath $realFile -LogPath $alreadyLog -ReceiptPath $realReceipt 2>&1 | Out-Null
-    $alreadyText = $(if (Test-Path -LiteralPath $alreadyLog) { [IO.File]::ReadAllText($alreadyLog) } else { '' })
+    $alreadyText = Read-LiveText $alreadyLog 5
     Assert-True 'квитанция есть — будильник не печатает, файл убран, исход «успех»' ($LASTEXITCODE -eq 0 -and $alreadyText -match 'already typed' -and $alreadyText -notmatch 'AttachConsole' -and -not (Test-Path -LiteralPath $realFile)) $alreadyText
     Remove-Item -LiteralPath $realReceipt -Force
     # Срок захвата событий прошёл (-NotAfter) — будильник не печатает: событие уже может взять слушатель.
@@ -447,7 +448,7 @@ try {
     $lateLog = Join-Path $root 'wake-late.log'
     $past = (Get-Date).ToUniversalTime().AddMinutes(-1).ToString('o')
     $null | & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $wakeScript -ProcessId 999999 -MessagePath $realFile -LogPath $lateLog -ReceiptPath $realReceipt -NotAfter $past 2>&1 | Out-Null
-    $lateText = $(if (Test-Path -LiteralPath $lateLog) { [IO.File]::ReadAllText($lateLog) } else { '' })
+    $lateText = Read-LiveText $lateLog 5
     Assert-True 'срок захвата прошёл — будильник не печатает, квитанции нет, исход «неудача»' ($LASTEXITCODE -ne 0 -and $lateText -match 'too late' -and $lateText -notmatch 'AttachConsole' -and -not (Test-Path -LiteralPath $realReceipt) -and -not (Test-Path -LiteralPath $realFile)) $lateText
 
     Write-Host 'Один ввод в консоль за раз (замок будильника на консоль агента):' -ForegroundColor Cyan
@@ -462,7 +463,7 @@ try {
         [IO.File]::WriteAllText($busyFile, 'второй ввод', (New-Object Text.UTF8Encoding $false))
         $busyLog = Join-Path $root 'wake-busy.log'
         $null | & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $wakeScript -ProcessId $lockPid -MessagePath $busyFile -LogPath $busyLog -ReceiptPath "$busyFile.sent" -LockWaitSeconds 1 2>&1 | Out-Null
-        $busyText = $(if (Test-Path -LiteralPath $busyLog) { [IO.File]::ReadAllText($busyLog) } else { '' })
+        $busyText = Read-LiveText $busyLog 5
         Assert-True 'консоль занята другим вводом — второй не печатает, причина в журнале, исход «неудача»' ($LASTEXITCODE -ne 0 -and $busyText -match 'console busy' -and $busyText -notmatch 'AttachConsole') $busyText
         Assert-True 'файл ввода не тронут и квитанции нет — супервизор повторит, строка не потеряна' ((Test-Path -LiteralPath $busyFile) -and -not (Test-Path -LiteralPath "$busyFile.sent"))
 
@@ -474,11 +475,11 @@ try {
         $waiter = Microsoft.PowerShell.Management\Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -ProcessId {1} -MessagePath "{2}" -LogPath "{3}" -LockWaitSeconds 30' -f $wakeScript, $lockPid, $waitFile, $waitLog)
         # Будильник пишет «wait:» в журнал, прежде чем ждать замок.
         $deadline = (Get-Date).AddSeconds(30)
-        while (-not ((Test-Path -LiteralPath $waitLog) -and ([IO.File]::ReadAllText($waitLog) -match 'wait:')) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }
+        while ((Read-LiveText $waitLog) -notmatch 'wait:' -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }
         Start-Sleep -Milliseconds 1500
         $held.ReleaseMutex(); $heldNow = $false
         [void]$waiter.WaitForExit(30000)
-        $waitText = $(if (Test-Path -LiteralPath $waitLog) { [IO.File]::ReadAllText($waitLog) } else { '' })
+        $waitText = Read-LiveText $waitLog 5
         $waitedMs = $(if ($waitText -match 'waited for the console (\d+) ms') { [int]$Matches[1] } else { -1 })
         Assert-True 'замок освободился — второй ввод дождался и пошёл в консоль' ($waiter.HasExited -and $waitText -match 'AttachConsole' -and $waitText -notmatch 'console busy' -and $waitedMs -ge 1000) $waitText
     }
@@ -594,7 +595,7 @@ try {
         [void]$cmd.WaitForExit(15000)
         $deadline = (Get-Date).AddSeconds(30)
         while (-not (Test-Path -LiteralPath $report) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
-        if (Test-Path -LiteralPath $report) { return ([IO.File]::ReadAllText($report) | ConvertFrom-Json) }
+        if (Test-Path -LiteralPath $report) { return ((Read-LiveText $report 5) | ConvertFrom-Json) }
         return '<нет ответа>'
     }
     function Get-ProbeArguments([string]$AgentDir) {

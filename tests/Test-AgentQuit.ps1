@@ -14,6 +14,7 @@
 . (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
+. (Join-Path $PSScriptRoot 'helpers\LiveText.ps1')
 $panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
 Set-PanelLanguageOverride 'ru'
 
@@ -181,7 +182,7 @@ try {
         $deadline = (Get-Date).AddSeconds(30)
         while (-not (Test-Path -LiteralPath $childFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
         $jobChild = $null
-        if (Test-Path -LiteralPath $childFile) { $jobChild = Get-Process -Id ([int](Get-Content -LiteralPath $childFile -Raw).Trim()) -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $childFile) { $jobChild = Get-Process -Id ([int](Read-LiveText $childFile 5).Trim()) -ErrorAction SilentlyContinue }
         if ($jobChild) { $procs += $jobChild }
         Import-AgentJobTypes
         $members = [LiverAgentJob]::MembersOf($launcher.Id)
@@ -218,7 +219,7 @@ $main.WaitForExit(); [IO.File]::WriteAllText(LEFT, 'x')
         $procs += $launcher
         $deadline = (Get-Date).AddSeconds(60)
         while (-not (Test-Path -LiteralPath $idsFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
-        $main, $child, $panel = @([IO.File]::ReadAllText($idsFile) -split ' ' | ForEach-Object { Get-Process -Id ([int]$_) -ErrorAction SilentlyContinue })
+        $main, $child, $panel = @((Read-LiveText $idsFile 5) -split ' ' | ForEach-Object { Get-Process -Id ([int]$_) -ErrorAction SilentlyContinue })
         $procs += @($main, $child, $panel | Where-Object { $_ })
         Assert-True 'задание процесса агента — задание его лаунчера' ((Get-AgentJobOwner $main.Id (Get-ProcessSnapshotWithoutWmi).ById).Launcher -eq $launcher.Id)
         $null = Stop-AgentTrees @([pscustomobject]@{ Root = $main.Id; Marker = '' })
@@ -281,7 +282,7 @@ $main.WaitForExit(); [IO.File]::WriteAllText(LEFT, 'x')
         $deadline = (Get-Date).AddSeconds(20)
         while (-not (Test-Path -LiteralPath $childFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
         $child = $null
-        if (Test-Path -LiteralPath $childFile) { $child = Get-Process -Id ([int](Get-Content -LiteralPath $childFile -Raw).Trim()) -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $childFile) { $child = Get-Process -Id ([int](Read-LiveText $childFile 5).Trim()) -ErrorAction SilentlyContinue }
         return [pscustomobject]@{ Parent = $parent; Child = $child }
     }
     try {

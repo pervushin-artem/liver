@@ -16,6 +16,7 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
+. (Join-Path $PSScriptRoot 'helpers\LiveText.ps1')
 $repoRoot = Split-Path $PSScriptRoot -Parent
 Set-PanelLanguageOverride 'ru'
 
@@ -188,7 +189,7 @@ public static class Stub {
     Assert-True 'сняты и работа, и сирота, державшая stderr лаунчера' (Wait-Until { @($script:members | Where-Object { $_ -ne $launcher.Id -and (Test-Alive $_) }).Count -eq 0 } 5)
     Assert-True 'лаунчер вышел сам, замок свободен' ($launcher.WaitForExit(15000) -and -not (Test-AgentInstanceLockHeld $stateDir))
     $reapedFile = Join-Path $env:AGENT_CONSOLE_HOME 'runtime\reaped\bot.json'
-    $reaped = $(if (Test-Path -LiteralPath $reapedFile) { [IO.File]::ReadAllText($reapedFile, [Text.Encoding]::UTF8) } else { '' })
+    $reaped = $(if (Test-Path -LiteralPath $reapedFile) { Read-LiveText $reapedFile 5 } else { '' })
     Assert-True 'оборванная сирота — в записи для сообщения после паузы' ($reaped -match '-n 299') $reaped
     Assert-True 'снято по заданию, без жалоб в журнал' ($script:log.Count -eq 0) ($script:log -join ' | ')
 
@@ -199,7 +200,7 @@ public static class Stub {
         $body = ". '{0}'; `$lock = Enter-AgentInstanceLock '{1}' '' 5; [IO.File]::WriteAllText('{2}', [string]`$lock.Acquired); Start-Sleep -Seconds 300" -f (Join-Path $repoRoot 'panel\agent-instance.ps1'), $stateDir, $ready
         $holder = Start-Process -FilePath powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ('"{0}"' -f $body)) -WindowStyle Hidden -PassThru
         $mine.Add($holder.Id)
-        if (-not (Wait-Until { (Test-Path -LiteralPath $ready) -and [IO.File]::ReadAllText($ready) -eq 'True' } 30)) { throw 'держатель замка не поднялся' }
+        if (-not (Wait-Until { (Read-LiveText $ready) -eq 'True' } 30)) { throw 'держатель замка не поднялся' }
         return $holder
     }
     $holder = Start-Holder
@@ -260,7 +261,7 @@ Start-Sleep -Seconds 300
         if ($AgentExe) { $launcherArgs += @('-AgentExe', ('"{0}"' -f $AgentExe)) }
         $process = Start-Process -FilePath powershell.exe -ArgumentList $launcherArgs -WindowStyle Hidden -PassThru
         $mine.Add($process.Id)
-        if (-not (Wait-Until { (Test-Path -LiteralPath $ready) -and [IO.File]::ReadAllText($ready) } 30)) { throw 'лаунчер не поднялся' }
+        if (-not (Wait-Until { Read-LiveText $ready } 30)) { throw 'лаунчер не поднялся' }
         $agent = 0
         if ($AgentExe) {
             [void](Wait-Until { $byId = (Get-ProcessSnapshotWithoutWmi).ById; $script:found = [int]@(Get-JobMembers $process.Id | Where-Object { $byId[$_] -and $byId[$_].Name -eq (Split-Path $AgentExe -Leaf) })[0]; $script:found -gt 0 } 30)
@@ -270,7 +271,7 @@ Start-Sleep -Seconds 300
         $byId = (Get-ProcessSnapshotWithoutWmi).ById
         $orphan = [int]@(Get-JobMembers $process.Id | Where-Object { $byId[$_] -and $byId[$_].Name -eq 'PING.EXE' })[0]
         if ($orphan) { $mine.Add($orphan) }
-        return [pscustomobject]@{ Process = $process; Orphan = $orphan; Agent = $agent; Acquired = ([IO.File]::ReadAllText($ready) -eq 'True') }
+        return [pscustomobject]@{ Process = $process; Orphan = $orphan; Agent = $agent; Acquired = ((Read-LiveText $ready 5) -eq 'True') }
     }
     # Вкладку вместо Terminal «открывает» тот же лаунчер: поднялся — значит, получил замок.
     $script:opened = $null
@@ -389,14 +390,14 @@ Start-Sleep -Seconds 300
         $script:snapshots = 0
         function Get-ProcessSnapshotWithoutWmi {
             $taken = & $realSnapshot
-            if ($script:snapshots++ -eq 0) { [IO.File]::WriteAllText($file, 'x'); [void](Wait-Until { (Test-Path -LiteralPath "$file.pid") -and [IO.File]::ReadAllText("$file.pid") } 20) }
+            if ($script:snapshots++ -eq 0) { [IO.File]::WriteAllText($file, 'x'); [void](Wait-Until { Read-LiveText "$file.pid" } 20) }
             return $taken
         }
         if ($way -ne 'node') { $script:agentReapScript = Join-Path $root 'no-such.mjs' }
         $failures = Stop-AgentTrees (Get-Targets $agents) $pulse
         $script:agentReapScript = $reapScript
         Set-Item Function:\Get-ProcessSnapshotWithoutWmi $realSnapshot
-        $late = [int][IO.File]::ReadAllText("$file.pid")
+        $late = [int](Read-LiveText "$file.pid" 5)
         $mine.Add($late)
         Assert-True 'снят и он, и агент с работой' ($failures.Count -eq 0 -and $late -gt 0 -and (Wait-Until { -not (Test-Alive $late) } 5) -and (Test-AgentsGone $agents))
     }

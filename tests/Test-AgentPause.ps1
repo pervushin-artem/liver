@@ -7,6 +7,7 @@
 . (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
+. (Join-Path $PSScriptRoot 'helpers\LiveText.ps1')
 $panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
 $root = New-TestTempDir 'ac-pause'
 $savedHome = $env:AGENT_CONSOLE_HOME
@@ -93,7 +94,7 @@ function Wait-Until([scriptblock]$Condition) {
     return $false
 }
 function Get-BotCalls {
-    try { return @([IO.File]::ReadAllText((Join-Path $root 'calls.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json | ForEach-Object { $_ }) } catch { return @() }
+    try { return @((Read-LiveText (Join-Path $root 'calls.json')) | ConvertFrom-Json | ForEach-Object { $_ }) } catch { return @() }
 }
 # Отправка — отдельный процесс: сказано Count и замок отпущен.
 function Wait-BotCalls([int]$Count) {
@@ -101,7 +102,7 @@ function Wait-BotCalls([int]$Count) {
     $left = @('lock', 'due') | ForEach-Object { Join-Path $env:AGENT_CONSOLE_HOME ('runtime\pause-notices.' + $_) }
     return (Wait-Until { (Get-BotCalls).Count -ge $Count -and @($left | Where-Object { Test-Path -LiteralPath $_ }).Count -eq 0 })
 }
-function Read-PauseState { return ([IO.File]::ReadAllText((Join-Path $env:AGENT_CONSOLE_HOME 'runtime\pause.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json) }
+function Read-PauseState { return ((Read-LiveText (Join-Path $env:AGENT_CONSOLE_HOME 'runtime\pause.json') 5) | ConvertFrom-Json) }
 function Invoke-TickNow { $script:pauseNextTick = [DateTime]::MinValue; return (Invoke-AgentPauseTick $script:allRows) }
 
 try {
@@ -119,7 +120,7 @@ try {
     $script = Join-Path $PSScriptRoot 'helpers\fake-bot-api-process.mjs'
     $botApi = Start-Process (Get-Command node).Source -WindowStyle Hidden -PassThru -ArgumentList ('"{0}" "{1}"' -f $script, $root)
     if (-not (Wait-Until { Test-Path -LiteralPath (Join-Path $root 'url.txt') })) { throw 'поддельный Bot API не поднялся' }
-    $env:AGENT_CONSOLE_TELEGRAM_API = [IO.File]::ReadAllText((Join-Path $root 'url.txt'))
+    $env:AGENT_CONSOLE_TELEGRAM_API = Read-LiveText (Join-Path $root 'url.txt') 5
 
     Write-Host 'Пауза: остановка, тишина, снятие порциями:' -ForegroundColor Cyan
     $rows = @(
