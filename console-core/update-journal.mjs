@@ -131,8 +131,10 @@ export function readProblems(home) {
   return Array.isArray(list) ? list.filter((problem) => typeof problem?.key === "string") : [];
 }
 function writeProblems(home, list) {
-  if (list.length) writeFileAtomic(problemFile(home), `${JSON.stringify(list, null, 2)}\n`);
-  else rmSync(problemFile(home), { force: true });
+  try {
+    if (list.length) writeFileAtomic(problemFile(home), `${JSON.stringify(list, null, 2)}\n`);
+    else rmSync(problemFile(home), { force: true });
+  } catch { /* записка не важнее самого возврата: он уже сделан или идёт */ }
 }
 const keptNotes = (home) => readProblems(home).filter(({ key }) => key === KEPT);
 export const noteProblem = (home, key, params = {}) => writeProblems(home, [...keptNotes(home), { key, params, at: new Date().toISOString() }]);

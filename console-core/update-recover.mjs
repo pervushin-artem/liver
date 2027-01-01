@@ -140,8 +140,8 @@ async function resumeLocked(root, { git, waitMs, waitPid, quiet }) {
     if (error.noAccess) return fail(1, record.texts.access, error.stack);
     if (error.part === "libs") {
       noteProblem(record.home, "update.libs_left", { current: record.current });
-      return fail(LIBS_LEFT, record.texts.failed.replace("{error}", gitReason(error)), error.stack);
+      return fail(LIBS_LEFT, record.texts.failed.replace("{error}", () => gitReason(error)), error.stack);
     }
-    return fail(1, record.texts.failed.replace("{error}", gitReason(error)), error.stack);
+    return fail(1, record.texts.failed.replace("{error}", () => gitReason(error)), error.stack);
   } finally { hide(); }
 }
