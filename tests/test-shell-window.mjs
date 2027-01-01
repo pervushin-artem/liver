@@ -3,7 +3,7 @@
 // Окно показывается, поэтому тест идёт только на одноразовой машине CI, где оболочка собрана
 // (задание shell в .github/workflows/checks.yml); в остальных местах пропускается.
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -349,15 +349,24 @@ async function pageServer() {
   };
 }
 
-// Чужие (на Mac страницы WebKit держат и программы системы) — не в счёт: сигнал им запрещён.
-const mine = (pid) => { try { return process.kill(pid, 0); } catch { return false; } };
+/**
+ * Без чужих: на Mac страницы WebKit держат и программы системы, и заводят их когда угодно, а
+ * родитель у всех один — launchd. Чья страница, система помнит сама: за процессы окна отвечает та
+ * же программа, что и за этот тест.
+ */
+function ofThisTest(pids) {
+  if (process.platform !== "darwin" || !pids.length) return pids;
+  const script = "import ctypes, sys; of = ctypes.CDLL(None).responsibility_get_pid_responsible_for_pid; print(*(of(int(pid)) for pid in sys.argv[1:]))";
+  const [own, ...others] = execFileSync("python3", ["-c", script, process.pid, ...pids].map(String), { encoding: "utf8", windowsHide: true }).trim().split(" ");
+  return pids.filter((_, index) => others[index] === own);
+}
 /** Процессы страницы этого окна: у каждой системы движок зовёт их по-своему. */
 async function rendererPids() {
   const snapshots = createProcessSnapshots();
   try {
     const snapshot = await snapshots.take();
     const commands = snapshot.measure(snapshot.rows.map((row) => row.pid));
-    return [...commands].filter(([, { command }]) => /WebKitWebProcess|com\.apple\.WebKit\.WebContent|msedgewebview2\.exe.*--type=renderer/.test(command ?? "")).map(([pid]) => pid).filter(mine);
+    return ofThisTest([...commands].filter(([, { command }]) => /WebKitWebProcess|com\.apple\.WebKit\.WebContent|msedgewebview2\.exe.*--type=renderer/.test(command ?? "")).map(([pid]) => pid));
   } finally { snapshots.close(); }
 }
 
@@ -558,7 +567,6 @@ test("окно в трее отпускает страницу, если нич�
   };
   try {
     await window.seen(opened(page.origin));
-    // Страницы WebKit держат и программы системы: появятся позже — не наши.
     const ours = (await rendererPids()).filter((pid) => !before.includes(pid));
     assert.ok(ours.length > 0, "процесс страницы найден");
     const alive = async () => (await rendererPids()).filter((pid) => ours.includes(pid));
