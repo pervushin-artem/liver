@@ -15,9 +15,10 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 import { MIN_KEY_LENGTH, createModelGateway, newGatewayKey } from "../console-core/model-gateway/index.mjs";
+import { createCloudAnswer, openBill } from "../console-core/model-gateway/answer-cloud.mjs";
 import { prepareRequest, transformEvent } from "../console-core/model-gateway/transform.mjs";
 import {
-  chatToResponse, cloudError, cloudErrorKind, createChatStreamTranslator, responsesToChat, usageOf,
+  chatToResponse, cloudError, cloudErrorKind, createChatStreamTranslator, estimateUsage, responsesToChat, usageOf,
 } from "../console-core/model-gateway/chat-completions.mjs";
 import {
   CONSENT_VERSION, costOf, deepseekAgentModel, deepseekKeyPath, deepseekSettings, enableDeepseek, forgetDeepseekAgent, hasDeepseekKey, isPeak,
@@ -880,10 +881,49 @@ test("настоящий Codex: ответ обрезан пределом вы�
   assert.equal(fake.requests.length, 1);
 });
 
-test("учёт и ключ: сбой шлюза после ответа провайдера учитывается оценкой; spend.json пишется раньше копии; неудачное чтение ключа повторяется", () => {
-  const gw = readFileSync(new URL("../console-core/model-gateway/index.mjs", import.meta.url), "utf8");
-  assert.match(gw, /onBillable\(\(\) => billed\(null\)\)/);
-  assert.match(gw, /if \(!accounted && fallbackBill\) \{ try \{ account\("error", fallbackBill\(\)\)/);
+test("счёт хода: расход — один раз; нет usage — оценка; ход, который денег не стоил, не записывается", () => {
+  const bills = [];
+  const bill = () => openBill((usage) => bills.push(usage));
+  const charged = bill();
+  charged.sent(300);
+  charged.charge({ input_tokens: 7 });
+  charged.settle();
+  assert.deepEqual(bills.splice(0), [{ input_tokens: 7 }], "после записи settle молчит");
+  const broken = bill();
+  broken.sent(300);
+  broken.outputChars = 30;
+  broken.settle();
+  assert.deepEqual(bills.splice(0), [estimateUsage({ requestBytes: 300, outputChars: 30 })], "сбой шлюза — оценка");
+  const free = bill();
+  free.sent(300);
+  free.free();
+  free.settle();
+  bill().settle();
+  assert.deepEqual(bills, [], "отказ поставщика и запрос, который не ушёл, — без расхода");
+});
+
+test("учёт: сбой самого шлюза после ответа провайдера учитывается оценкой и отвечает 500", async () => {
+  const usages = [];
+  const errors = [];
+  const stats = { inputTokens: 0, cachedTokens: 0, outputTokens: 0, estimatedUsage: 0, plainFinals: 0, jsonFinals: 0 };
+  const response = { statusCode: 200, get headers() { throw new Error("сбой шлюза"); } };
+  const cloud = createCloudAnswer({
+    opts: { model: "deepseek-flash", cloud: { onUsage: (agentId, usage) => usages.push([agentId, usage]) } },
+    stats, noteError: (kind) => errors.push(kind), log: () => {},
+    upstream: { callChat: async () => ({ response }), noteReady: () => {} },
+  });
+  const res = { headersSent: false, writeHead(status) { this.status = status; this.headersSent = true; }, end() {} };
+  const call = { res, agentId: "a", body: { input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "привет" }] }] }, ctx: {}, abort: new AbortController(), deadline: { touch() {}, cut: null } };
+  assert.equal(await cloud.answer(call), "error");
+  assert.equal(res.status, 500);
+  assert.deepEqual(errors, ["gateway_error"]);
+  assert.equal(usages.length, 1, "деньги уже потрачены — расход записан один раз");
+  assert.equal(usages[0][0], "a");
+  assert.equal(usages[0][1].estimated, true);
+  assert.equal(stats.estimatedUsage, 1);
+});
+
+test("учёт и ключ: spend.json пишется раньше копии; неудачное чтение ключа повторяется", () => {
   const daemon = readFileSync(new URL("../console-core/model-server/daemon.mjs", import.meta.url), "utf8");
   assert.ok(daemon.indexOf("writeFileAtomic(spendFile(env), text); writeFileAtomic(`${spendFile(env)}.bak`, text);") > 0, "сначала основной файл, потом копия");
   assert.match(daemon, /keyStamp = key \|\| stamp === "none" \? stamp : null;/);

@@ -17,6 +17,10 @@ import { createInterface } from "node:readline";
 import { createModelGateway, newGatewayKey, RESPONSES_PATH, TURN_CLASS_PATH } from "../console-core/model-gateway/index.mjs";
 import { IMAGE_NOTE, PLAIN_FINAL_NOTE, createSseRewriter, prepareRequest, transformEvent, unwrapFinal, wrapFinal } from "../console-core/model-gateway/transform.mjs";
 import { createQueue } from "../console-core/model-gateway/queue.mjs";
+import { foreignReason } from "../console-core/model-gateway/http-io.mjs";
+import { createDeadline } from "../console-core/model-gateway/responses.mjs";
+import { createTurnClasses } from "../console-core/model-gateway/turn-class.mjs";
+import { saysLoading } from "../console-core/model-gateway/upstream.mjs";
 import { MODEL_PATH, startFakeLlama } from "./fixtures/fake-llama.mjs";
 import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
 import { startPanelTools } from "../codex-bridge/panel-tools.mjs";
@@ -628,6 +632,50 @@ test("прогрев: модель перезапустили между зап�
 });
 
 // --- журнал без содержимого ----------------------------------------------------------------
+
+// --- решения модулей без сети ---------------------------------------------------------------
+
+test("свой запрос или чужой: Host ровно этого порта, без заголовков браузера", () => {
+  for (const host of ["127.0.0.1:8123", "localhost:8123", "LOCALHOST:8123"]) assert.equal(foreignReason({ host }, 8123), null, host);
+  for (const host of [undefined, "", "127.0.0.1", "127.0.0.1:8124", "evil.example:8123"]) assert.equal(foreignReason({ host }, 8123), "host", String(host));
+  for (const name of ["origin", "referer", "sec-fetch-mode", "sec-fetch-site"]) assert.equal(foreignReason({ host: "127.0.0.1:8123", [name]: "" }, 8123), "origin", name);
+});
+
+test("класс хода: отметка потока важнее отметки агента, истекает, чужих агентов забывают", () => {
+  const classes = createTurnClasses({ ttlMs: 100 });
+  classes.note("a", "dm", null, 0);
+  classes.note("a", "other", "t1", 0);
+  assert.equal(classes.of("a", "t1", 50), "other", "у потока — своя");
+  assert.equal(classes.of("a", "t2", 50), "dm", "нет отметки потока — отметка агента");
+  assert.equal(classes.of("b", null, 50), "other");
+  assert.equal(classes.of("a", null, 100), "other", "истекла");
+  classes.note("b", "dm", "t1", 50);
+  classes.keepOnly((id) => id === "b");
+  assert.equal(classes.of("a", null, 60), "other", "агента больше нет");
+  assert.equal(classes.of("b", "t1", 60), "dm");
+});
+
+test("прогрев: «Loading model» узнаётся по виду ошибки или словам, остальное — обычная ошибка", () => {
+  assert.equal(saysLoading('{"error":{"type":"unavailable_error","message":"x"}}'), true);
+  assert.equal(saysLoading('{"error":{"message":"Loading model"}}'), true);
+  for (const text of ['{"error":{"message":"busy"}}', "{}", "null", "<html>"]) assert.equal(saysLoading(text), false, text);
+});
+
+test("срок запроса: чем оборван — Codex ушёл или время вышло; после clear срок не срабатывает", async () => {
+  const left = new AbortController();
+  const calm = createDeadline({ abort: left, idleMs: 60_000, totalMs: 60_000, onTimeout: () => assert.fail("срок снят") });
+  assert.equal(calm.cut, null);
+  left.abort();
+  assert.equal(calm.cut, "cancelled");
+  calm.clear();
+  const abort = new AbortController();
+  let timeouts = 0;
+  const late = createDeadline({ abort, idleMs: 1, totalMs: 60_000, onTimeout: () => { timeouts++; } });
+  await new Promise((resolve) => abort.signal.addEventListener("abort", resolve, { once: true }));
+  assert.equal(late.cut, "timeout", "обрыв по сроку — не уход Codex");
+  assert.equal(timeouts, 1);
+  late.clear();
+});
 
 test("журнал и здоровье: ни текста, ни инструментов, ни ключей", async (t) => {
   const CANARY = "КАНАРЕЙКА-7f3a";

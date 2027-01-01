@@ -656,7 +656,6 @@ const SILENT_CATCHES = new Map(Object.entries({
   "console-core/computer-lease.mjs": 1,
   "console-core/download.mjs": 2,
   "console-core/hardware.mjs": 1,
-  "console-core/model-gateway/index.mjs": 4,
   "console-core/model-server/daemon.mjs": 4,
   "console-core/service/service.mjs": 1,
   "console-core/service/sleep.mjs": 1,
