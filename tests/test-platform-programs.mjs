@@ -21,7 +21,7 @@ import {
 } from "../console-core/platform/bundled.mjs";
 import { claudeInstaller as setupInstaller } from "../console-core/claude-setup.mjs";
 import { ensureSupervisor } from "../console-core/supervisor.mjs";
-import { openInBrowser } from "../web-panel/open.mjs";
+import { openInBrowser } from "../web-panel/open-panel.mjs";
 import { routerSource } from "./helpers/router-source.mjs";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
@@ -112,7 +112,7 @@ test("панель поднимает службу своей системы и 
 test("пути программ не зашиты мимо общего модуля; голосовые вне Windows — python3", () => {
   assert.doesNotMatch(routerSource, /claude\.exe/);
   assert.doesNotMatch(read("claude-router/pdf-render.mjs"), /Program Files|\.exe/);
-  assert.doesNotMatch(read("web-panel/open.mjs"), /cmd\.exe/);
+  assert.doesNotMatch(read("web-panel/open-panel.mjs"), /cmd\.exe/);
   assert.match(read("codex-bridge/voice-transcriber.mjs"), /platform === "win32" \? "python" : "python3"/);
   assert.match(read(".gitattributes"), /^\*\.sh text eol=lf$/m);
 });

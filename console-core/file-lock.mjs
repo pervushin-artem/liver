@@ -60,8 +60,12 @@ function lockState(lock, patience = GLANCE) {
   }
 }
 
-/** Брошен ли: владелец мёртв или неизвестен (пустой замок) — по смерти и возрасту, жив — только по возрасту. */
-function abandoned({ pid, at, age }, { staleMs, alive }) {
+/**
+ * Брошен ли: владелец мёртв или неизвестен (пустой замок) — по смерти и возрасту, жив — только по
+ * возрасту, а с ownerOnly — никогда: работа идёт часами или компьютер уснул посреди неё.
+ */
+function abandoned({ pid, at, age }, { staleMs, alive, ownerOnly = false }) {
+  if (ownerOnly && pid) return (age > DEAD_AFTER_MS || age < -CLOCK_BACK_MS) && !alive(pid, at);
   if (age > staleMs) return true;
   if (pid && alive(pid, at)) return false;
   return age < -CLOCK_BACK_MS || (Boolean(pid) && age > DEAD_AFTER_MS);
@@ -144,11 +148,12 @@ function dropLock(lock, token, rules) {
 /**
  * Замок для работы дольше миллисекунд (асинхронной): занят — null сразу, без ожидания; взят —
  * функция, которая его снимает; её held() — замок всё ещё наш (спросить перед записью, как у
- * withFileLock). staleMs — заведомо больше самой долгой работы под замком.
+ * withFileLock). staleMs — заведомо больше самой долгой работы под замком; ownerOnly — живого
+ * владельца не снимать и по возрасту (alive тогда обязан узнавать чужой номер).
  */
-export function tryFileLock(lock, { staleMs, alive = pidAlive }) {
+export function tryFileLock(lock, { staleMs, alive = pidAlive, ownerOnly = false }) {
   mkdirSync(dirname(lock), { recursive: true });
-  const rules = { staleMs, alive };
+  const rules = { staleMs, alive, ownerOnly };
   for (let attempt = 0; attempt < 3; attempt++) {
     const { token, again } = takeLock(lock, rules);
     if (token) {

@@ -30,7 +30,7 @@ import { ensureSupervisor } from "../console-core/supervisor.mjs";
 import { MoveError, QUIT_WAIT_MS, refuseLiveUnderTest, restoreRunning, stopEverything } from "../install/move-to-liver.mjs";
 import { waitForIdle, withStopped } from "../install/move-to-projects.mjs";
 import { launchAuthorization } from "../web-panel/auth.mjs";
-import { openPanel } from "../web-panel/open.mjs";
+import { openPanel } from "../web-panel/open-panel.mjs";
 import { startServer } from "../web-panel/server.mjs";
 import { cleanEnv, cleanPanelOptions, cleanProfileEnv } from "./helpers/clean-machine.mjs";
 

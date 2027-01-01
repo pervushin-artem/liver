@@ -88,6 +88,7 @@ function renderUpdate() {
     const why = update.installPending.error;
     el.append(h("span", { class: "update-pending", role: "status" }, why ? t("update.install_failed", { error: why }) : t("update.install_pending")));
   }
+  if (update?.problems?.length) el.append(h("button", { type: "button", class: "update-cta", onclick: openProblemsDialog }, t("update.problem")));
   if (update?.autoNotice) el.append(h("button", { type: "button", class: "update-cta done", onclick: openNoticeDialog }, t("update.auto_done", { version: ver(update.autoNotice.to) })));
   if (update?.available) {
     const label = update.kind === "patch" ? t("update.available_patch", { version: latestName() }) : t("update.available_release", { version: latestName() });
@@ -96,19 +97,28 @@ function renderUpdate() {
   el.hidden = !el.childElementCount;
 }
 
-/** Что исправило автообновление; «Понятно» убирает записку. */
+/** Что исправило автообновление. */
 function openNoticeDialog() {
   const n = update.autoNotice;
-  const dialog = h("dialog", { class: "log-dialog update-dialog" });
-  const ok = h("button", { type: "button", class: "primary", onclick: async () => {
-    try { await api("POST", "/api/update/notice/dismiss", {}); } catch { /* закроем и так */ }
-    update.autoNotice = null; renderUpdate(); dialog.close();
-  } }, t("update.ok"));
-  dialog.append(
+  noticeDialog([
     h("h2", {}, t("update.auto_title", { version: ver(n.to) })),
     h("p", { class: "muted" }, t("update.auto_from", { from: ver(n.from), to: ver(n.to) })),
     h("h3", {}, t("update.whats_fixed")),
-    h("pre", { class: "update-notes" }, n.notes || t("update.no_notes")),
+    h("pre", { class: "update-notes" }, n.notes || t("update.no_notes"))]);
+}
+/** Прошлое обновление оборвалось: что вернулось и где правки человека. */
+function openProblemsDialog() {
+  noticeDialog([h("h2", {}, t("update.problem")), ...update.problems.map((text) => h("p", {}, text))]);
+}
+
+/** Записка об обновлении; «Понятно» убирает все. */
+function noticeDialog(body) {
+  const dialog = h("dialog", { class: "log-dialog update-dialog" });
+  const ok = h("button", { type: "button", class: "primary", onclick: async () => {
+    try { await api("POST", "/api/update/notice/dismiss", {}); } catch { /* закроем и так */ }
+    update.autoNotice = null; update.problems = []; renderUpdate(); dialog.close();
+  } }, t("update.ok"));
+  dialog.append(...body,
     h("div", { class: "update-actions" }, ok));
   dialog.addEventListener("close", () => dialog.remove());
   document.body.append(dialog);

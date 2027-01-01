@@ -114,7 +114,7 @@ export async function runApp({ env = process.env, log = console.log, repo = REPO
   if (app.left.length) throw new Error(`программа Liver не закрылась (pid ${app.left.join(", ")}): закройте её (значок в трее → «Закрыть программу») и запустите переезд снова`);
   const { restoreDecisions, startEverything, stopEverything } = await import("./move-to-liver.mjs");
   if (!openApp) {
-    const { openDesktopApp } = await import("../web-panel/open.mjs");
+    const { openDesktopApp } = await import("../web-panel/open-panel.mjs");
     openApp = (dir) => openDesktopApp({ dir });
   }
   const { consoleHome, secretaryRoot } = await import("../console-core/paths.mjs");

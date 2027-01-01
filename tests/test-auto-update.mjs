@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { noteProblem } from "../console-core/update-journal.mjs";
 import { createAutoUpdater } from "../web-panel/auto-update.mjs";
 import { OFFLINE_TTL_MS, createUpdate } from "../web-panel/server-update.mjs";
 
@@ -234,6 +235,16 @@ function serverUpdate(home, check, { apply = async () => ({}) } = {}) {
   const call = (method, path, body) => update.routes.find(([m, re]) => m === method && re.test(path))[2](body);
   return { world, update, view: () => call("GET", "/api/update"), press: () => call("POST", "/api/update/check"), install: (target) => call("POST", "/api/update", { target }) };
 }
+test("обновление оборвалось: панель говорит об этом словами, пока не нажали «Понятно»", () => withHome(async (home) => {
+  const { update, view } = serverUpdate(home, async () => info());
+  assert.deepEqual((await view()).problems, []);
+  noteProblem(home, "update.recovered", { current: "1.5" });
+  const [text] = (await view()).problems;
+  assert.ok(text.includes("1.5") && !text.includes("update.recovered"), text);
+  update.routes.find(([method, path]) => method === "POST" && path.test("/api/update/notice/dismiss"))[2]();
+  assert.deepEqual((await view()).problems, []);
+}));
+
 const offline = () => Promise.reject(Object.assign(new Error("нет сети"), { offline: true }));
 
 test("«нет связи» помнится 10 минут, а не сутки; отказ git и удачный ответ — сутки", () => withHome(async (home) => {

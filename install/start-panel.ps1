@@ -29,11 +29,6 @@ if (-not $node) {
     exit 1
 }
 
-# Прошлое обновление оборвалось — сначала вернуть прежнюю версию: open.mjs мог остаться от двух сразу
-# (console-core\update-journal.mjs). Не вышло — причину скажет сам open.mjs.
-$updateDir = Join-Path $repoRoot '.liver-update'
-if (Test-Path -LiteralPath (Join-Path $updateDir 'update.json')) { & $node.Source (Join-Path $updateDir 'resume.mjs') 2>&1 | Out-Null }
-
 $arguments = @($openScript)
 if ($NoBrowser) { $arguments += '--no-browser' }
 # Консоль этого процесса скрыта, node её наследует — нового окна не появится. Вывод node —

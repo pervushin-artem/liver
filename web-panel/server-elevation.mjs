@@ -6,7 +6,7 @@
 
 import { elevationFacts, elevationState, setElevation } from "../console-core/elevation.mjs";
 import { messageOf, panelTranslator } from "../console-core/i18n.mjs";
-import { DESKTOP_DIR, desktopProgram } from "./open.mjs";
+import { DESKTOP_DIR, desktopProgram } from "./open-panel.mjs";
 import { HttpError } from "./server-errors.mjs";
 
 /** elevation — подмена createPanel ({ facts, set }); restartOnce — перезапуск (server-update.mjs). */

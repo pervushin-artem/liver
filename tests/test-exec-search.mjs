@@ -30,7 +30,8 @@ test("каждый модуль, который запускает програ�
   for (const path of launching) {
     const text = readFileSync(join(ROOT, path), "utf8");
     // Мост Codex запускает программы только с childEnv: защиту включает child-env.mjs.
-    if (path.startsWith("codex-bridge/")) assert.match(text, /from "\.\/child-env\.mjs"/, path);
+    if (path === "console-core/update-gate.mjs") assert.match(text, /^process\.env\.NoDefaultCurrentDirectoryInExePath = "1";/m, "без своих импортов: включает сам");
+    else if (path.startsWith("codex-bridge/")) assert.match(text, /from "\.\/child-env\.mjs"/, path);
     else assert.match(text, /^import .*"[./]+(console-core\/)?(platform\/)?exec-search\.mjs";/m, path);
     // Системные программы Windows — только полным путём.
     assert.doesNotMatch(text, /(spawn|spawnSync|execFile|execFileSync|spawnImpl)\(\s*"(powershell|cmd|taskkill|icacls)(\.exe)?"/, path);

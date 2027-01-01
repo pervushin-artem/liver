@@ -2,6 +2,8 @@
 // кнопкой и автообновлением под одним замком, перезапуск сервера отдельным процессом.
 
 import { compareVersions, currentVersion } from "../console-core/update.mjs";
+import { dismissProblems, readProblems } from "../console-core/update-journal.mjs";
+import { consoleHome } from "../console-core/paths.mjs";
 import { messageOf, panelTranslator } from "../console-core/i18n.mjs";
 import { createAutoUpdater } from "./auto-update.mjs";
 import { launchRestartHelper } from "./restart-launch.mjs";
@@ -112,14 +114,16 @@ export function createUpdate({ env, clock, tr }, { updater, restartAfterUpdate, 
     // Установка не закончена: причина, если не встало не из-за сети (иначе полоса про интернет).
     const pending = autoUpdater.installPending();
     const installPending = pending ? { error: pending.error ? messageOf(pending.key ? pending : { message: pending.error }, panelTranslator(env)) : "" } : null;
-    return { ...value, installPending, auto: autoUpdater.enabled(), autoNotice: autoUpdater.notice(value?.current ?? currentVersion()), autoFailed: stuck };
+    // Обновление оборвалось или не вернулось до конца (update-journal.mjs) — пока не нажали «Понятно».
+    const problems = readProblems(consoleHome(env)).map((problem) => messageOf(problem, panelTranslator(env)));
+    return { ...value, installPending, problems, auto: autoUpdater.enabled(), autoNotice: autoUpdater.notice(value?.current ?? currentVersion()), autoFailed: stuck };
   }
 
   const routes = [
     ["GET", /^\/api\/update$/, () => updateView(false)],
     ["POST", /^\/api\/update\/check$/, () => updateView(true)],
     ["POST", /^\/api\/update$/, (body) => installUpdate(body?.target)],
-    ["POST", /^\/api\/update\/notice\/dismiss$/, () => { autoUpdater.dismiss(); return { ok: true }; }],
+    ["POST", /^\/api\/update\/notice\/dismiss$/, () => { autoUpdater.dismiss(); dismissProblems(consoleHome(env)); return { ok: true }; }],
     ["PUT", /^\/api\/update\/auto$/, (body) => ({ auto: autoUpdater.setEnabled(body?.auto === true) })],
   ];
 

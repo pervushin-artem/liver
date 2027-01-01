@@ -14,7 +14,7 @@ import { spawn } from "node:child_process";
 
 import { STOP_MARK_LIMITS, STOP_MARK_TABLE, START_TIME_SLACK_MS, activeStopMark, clearStopMark, parseElapsed, processStartTime, startTimeInBackground, stopMarkDir, stopMarkFile, writeStopMark } from "../console-core/panel-stop-mark.mjs";
 import { sign } from "../web-panel/auth.mjs";
-import { openPanel } from "../web-panel/open.mjs";
+import { openPanel } from "../web-panel/open-panel.mjs";
 import { holdPanelStopped } from "../install/move-to-liver.mjs";
 import { withStopped } from "../install/move-to-projects.mjs";
 

@@ -3,7 +3,7 @@
 // потом снимает запись «идёт обновление» — иначе после перезагрузки записи уже нет, а файлы пустые.
 
 import { randomBytes } from "node:crypto";
-import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
@@ -37,6 +37,13 @@ export function flushDir(dir) {
   if (!hasPosixModes()) return;
   const fd = openSync(dir, "r");
   try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
+/** Сбросить на диск пути папки root: содержимое файлов и имена в их папках (добавлен, удалён). */
+export async function flushPaths(root, paths) {
+  const all = [...paths].map((path) => join(root, path));
+  await flushFiles(all);
+  for (const dir of new Set(all.map((path) => dirname(path)))) if (existsSync(dir)) flushDir(dir);
 }
 
 /** Записать файл целиком или никак — и чтобы это пережило пропажу питания. */

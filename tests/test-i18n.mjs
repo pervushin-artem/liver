@@ -25,7 +25,7 @@ export const UI_FILES = [
   // Сервер панели — корень и его модули server-*.mjs.
   ...SERVER_FILES.map((name) => `web-panel/${name}`),
   "web-panel/restart.mjs",
-  "web-panel/open.mjs",
+  "web-panel/open-panel.mjs",
   "desktop/main.mjs",
   "desktop/tray-menu.mjs",
   "desktop/panel-link.mjs",

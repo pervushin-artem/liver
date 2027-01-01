@@ -273,7 +273,8 @@ const desktopStubs = (locks, closed) => ({
     mkdirSync(join(cwd, "node_modules"));
     writeFileSync(join(cwd, "node_modules", "version"), lock);
   },
-  closeDesktop: async () => { closed.push(1); },
+  closeDesktop: async () => { closed.push(1); return false; },
+  checkDesktop: async () => {},
 });
 
 test("программа Liver: Electron ставится заново, если поменялся её package-lock или его ещё нет", async () => {
@@ -445,7 +446,7 @@ test("части версии: таблица голоса берётся из �
   assert.deepEqual(await defaultPrepareParts("v1.0.0", { git, ensure }), { skipped: "no-table" });
 });
 
-test("обновление: библиотеки консолей (Windows) новой версии ставятся сразу, до самопроверки", async () => {
+test("обновление: библиотеки консолей (Windows) новой версии ставятся заранее, из её кода и рядом с прежними", async () => {
   const f = fixture();
   try {
     f.release("1.1.0", "1.1");
@@ -456,16 +457,35 @@ test("обновление: библиотеки консолей (Windows) но
   } finally { f.cleanup(); }
   const root = mkdtempSync(join(tmpdir(), "ac-update-host-"));
   try {
-    mkdirSync(join(root, "console-host"));
-    assert.deepEqual(await defaultInstallHost(root, { platform: "linux" }), { skipped: true }, "не Windows — нечего");
-    assert.deepEqual(await defaultInstallHost(root, { platform: "win32" }), { skipped: true }, "нет package-lock — нечего");
-    writeFileSync(join(root, "console-host", "package-lock.json"), "{}");
+    const put = (path, text) => { mkdirSync(join(root, path, ".."), { recursive: true }); writeFileSync(join(root, path), text); };
+    git(root, "init", "-q", "-b", "main");
+    put("console-core/a.mjs", "");
+    const commit = () => { git(root, "add", "console-core", "console-host"); git(root, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-q", "-m", "x"); };
+    put("console-host/README", "");
+    commit();
+    const host = (platform = "win32") => defaultInstallHost("HEAD", { root, git: gitRunner(root), dir: join(root, ".liver-update", "host"), platform });
+    assert.deepEqual(await host(), { skipped: true }, "нет package-lock — нечего");
+    put("console-host/package-lock.json", "{}");
     // runtime.mjs новой версии — своим процессом: модули ядра этого процесса (прежней версии)
     // ему не достаются (выпуск 1.3071 откатывался на Windows из-за такой смеси).
-    writeFileSync(join(root, "console-host", "runtime.mjs"), "export async function installRuntime({ hostDir }) { return { hostDir, pid: process.pid }; }\n");
-    const result = await defaultInstallHost(root, { platform: "win32" });
-    assert.equal(result.hostDir, join(root, "console-host"), "модуль — из новой версии, каталог передан");
+    put("console-host/runtime.mjs", `import { existsSync, mkdirSync, writeFileSync } from "node:fs"; import { join } from "node:path";
+      export const runtimeDir = (hostDir) => join(hostDir, "runtime", "abc");
+      export const runtimeReady = (dir) => existsSync(join(dir, ".ready"));
+      export async function installRuntime({ hostDir }) { const dir = runtimeDir(hostDir); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, ".ready"), String(process.pid)); }\n`);
+    commit();
+    // Стоит прежняя версия: её файлы и уже поставленные библиотеки не меняются.
+    put("console-host/runtime.mjs", "прежняя\n");
+    put("console-host/runtime/old/.ready", "1");
+    put("console-host/runtime/abc/part", "недоделано");
+    assert.deepEqual(await host("linux"), { skipped: true }, "не Windows — нечего");
+    const result = await host();
+    const ready = join(root, "console-host", "runtime", "abc", ".ready");
+    assert.equal(readFileSync(ready, "utf8"), String(result.pid));
     assert.notEqual(result.pid, process.pid, "отдельным процессом Node");
+    assert.deepEqual([existsSync(join(ready, "..", "part")), existsSync(join(root, "console-host", "runtime", "old", ".ready"))], [false, true]);
+    assert.equal(readFileSync(join(root, "console-host", "runtime.mjs"), "utf8"), "прежняя\n");
+    await host();
+    assert.equal(readFileSync(ready, "utf8"), String(result.pid), "уже стоят — второй раз не ставятся");
   } finally { removeTestDir(root); }
 });
 

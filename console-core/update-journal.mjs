@@ -9,9 +9,10 @@
 //                     программы, они могут быть от двух версий сразу;
 //   resume.mjs, resume.sh — запуск восстановления (update-recover.mjs); resume.sh — для Linux и macOS;
 //   lock            — замок: держит обновление, пока идёт, и восстановление.
+// Что сказать человеку в самой панели — update-problem.json каталога панели (noteProblem).
 //
 // Кто запускает восстановление — в update-recover.mjs. Имена update.json, resume.mjs, resume.sh и поле
-// node — договор с desktop/start.mjs, Liver.app и /usr/bin/liver: они бывают от другой версии.
+// node — договор с update-gate.mjs, Liver.app и /usr/bin/liver: они бывают от другой версии.
 
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
@@ -22,14 +23,14 @@ import { fileURLToPath } from "node:url";
 
 import { flushDir, flushTree, writeFileDurable } from "./disk-flush.mjs";
 import { tryFileLock } from "./file-lock.mjs";
-import { readJsonState, retryTransient } from "./fsutil.mjs";
+import { readJsonOrDefault, readJsonState, retryTransient, writeFileAtomic } from "./fsutil.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 import { clearLoginOnce, setLoginOnce } from "./platform/login-once.mjs";
 import { pidAlive, processIdentity } from "./platform/processes.mjs";
 
 const CORE_DIR = dirname(fileURLToPath(import.meta.url));
-/** Дольше всего, что делает обновление под замком (скачивание библиотек — до получаса на часть). */
-const LOCK_STALE_MS = 6 * 3600_000;
+/** Замок, в который владелец не успел записать себя (упал между созданием и записью). */
+const LOCK_STALE_MS = 60_000;
 /** Процесс моложе замка больше чем на столько — не владелец: номер умершего достался другому. */
 const REUSED_PID_MS = 60_000;
 
@@ -46,7 +47,9 @@ const owners = new Map();
 
 /**
  * Замок обновления: null — занят; иначе функция, которая его снимает. После перезагрузки номер
- * оборванного обновления мог достаться другой программе — сверяется и время запуска.
+ * оборванного обновления мог достаться другой программе — сверяется и время запуска. Живого владельца
+ * не снимает и возраст: ноутбук мог уснуть посреди обновления. В папку нельзя писать (программу
+ * обновлял другой пользователь) — исключение с noAccess, а не «занят».
  */
 export function takeUpdateLock(root) {
   const alive = (pid, at) => {
@@ -58,7 +61,20 @@ export function takeUpdateLock(root) {
     }
     return owners.get(key);
   };
-  return tryFileLock(updatePaths(root).lock, { staleMs: LOCK_STALE_MS, alive });
+  const { dir, lock } = updatePaths(root);
+  try {
+    const release = tryFileLock(lock, { staleMs: LOCK_STALE_MS, alive, ownerOnly: true });
+    // Windows отвечает «нет доступа» и на занятый замок, и на папку без прав: различает проба.
+    if (!release) writeProbe(dir);
+    return release;
+  } catch (error) { throw ["EACCES", "EPERM", "EROFS"].includes(error?.code) ? Object.assign(error, { noAccess: true }) : error; }
+}
+
+const PROBE = "lock.probe-";
+function writeProbe(dir) {
+  const file = join(dir, `${PROBE}${process.pid}`);
+  retryTransient(() => writeFileSync(file, ""), { attempts: 10, stepMs: 30 });
+  rmSync(file, { force: true });
 }
 
 const shQuote = (text) => `'${String(text).replaceAll("'", "'\\''")}'`;
@@ -105,6 +121,26 @@ function startWatch(resume, log) {
   return () => child.stdin.end();
 }
 
+const problemFile = (home) => join(home, "update-problem.json");
+/** Куда перенесены правки человека: помнится, пока он сам не нажал «Понятно». */
+const KEPT = "update.recovered_kept";
+
+/** Что сказать человеку в панели (server-update.mjs): [{ key, params, at }], key — ключ словаря. */
+export function readProblems(home) {
+  const list = readJsonOrDefault(problemFile(home));
+  return Array.isArray(list) ? list.filter((problem) => typeof problem?.key === "string") : [];
+}
+function writeProblems(home, list) {
+  if (list.length) writeFileAtomic(problemFile(home), `${JSON.stringify(list, null, 2)}\n`);
+  else rmSync(problemFile(home), { force: true });
+}
+const keptNotes = (home) => readProblems(home).filter(({ key }) => key === KEPT);
+export const noteProblem = (home, key, params = {}) => writeProblems(home, [...keptNotes(home), { key, params, at: new Date().toISOString() }]);
+export const noteKept = (home, params) => noteProblem(home, KEPT, params);
+/** Всё наладилось: говорить осталось только о перенесённых правках. */
+export const settleProblem = (home) => writeProblems(home, keptNotes(home));
+export const dismissProblems = (home) => writeProblems(home, []);
+
 /** Закончить: новая версия целиком на месте — или прежняя целиком возвращена. */
 export function closeUpdateRecord(root) {
   const { record, dir } = updatePaths(root);
@@ -123,7 +159,7 @@ export function sweepUpdateDir(root) {
   try { clearLoginOnce({ root }); } catch { /* разовый запуск без записи ничего не делает */ }
   // Оборвётся и уборка — resume.mjs её повторит: он уходит после библиотек (самого большого), а его код — за ним.
   const last = [paths.resume, paths.shell, paths.code].map((path) => basename(path));
-  const names = readdirSync(paths.dir).filter((name) => name !== ".gitignore" && !name.startsWith("lock"));
+  const names = readdirSync(paths.dir).filter((name) => name !== ".gitignore" && (!name.startsWith("lock") || name.startsWith(PROBE)));
   for (const name of names.sort((a, b) => last.indexOf(a) - last.indexOf(b))) {
     try { rmSync(join(paths.dir, name), { recursive: true, force: true }); } catch { /* занято — уберёт следующее обновление */ }
   }
@@ -141,5 +177,5 @@ export function leaveUpdateDir(root, release) {
   } catch { /* папку уже занял следующий запуск */ }
 }
 
-/** Текст отказа для человека — рядом с записью, до его показа. */
+/** Текст отказа для человека — рядом с записью: его покажет desktop/start.mjs, если сама программа не загрузится. */
 export const noteFailure = (root, text) => writeFileSync(join(updatePaths(root).dir, "failed.txt"), `${text}\n`);

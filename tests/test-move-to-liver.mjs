@@ -17,7 +17,7 @@ import { recoverMove, settleMove } from "../install/move-to-projects.mjs";
 import { unfinishedMove } from "../console-core/move-pending.mjs";
 import { runService } from "../console-core/service/service.mjs";
 import { ensureSupervisor } from "../console-core/supervisor.mjs";
-import { openPanel } from "../web-panel/open.mjs";
+import { openPanel } from "../web-panel/open-panel.mjs";
 import { cleanProfileEnv } from "./helpers/clean-machine.mjs";
 
 function profile() {

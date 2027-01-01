@@ -25,7 +25,7 @@ import { startServer } from "../web-panel/server.mjs";
 import { moveToProjects, planProjects, recoverMove, rollbackProjects, settleMove } from "../install/move-to-projects.mjs";
 import { unfinishedMove } from "../console-core/move-pending.mjs";
 import { ensureSupervisor } from "../console-core/supervisor.mjs";
-import { openPanel } from "../web-panel/open.mjs";
+import { openPanel } from "../web-panel/open-panel.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { cleanPanelOptions, cleanProfileEnv } from "./helpers/clean-machine.mjs";

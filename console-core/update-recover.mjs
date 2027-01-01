@@ -7,17 +7,17 @@
 //   - программа Liver — первым делом, до своих модулей (desktop/start.mjs, --open): на Windows она
 //     держит файлы, которые надо вернуть, поэтому выходит и открывается отсюда снова;
 //   - Liver.app и /usr/bin/liver — до самой программы;
-//   - web-panel/open.mjs и install/start-panel.ps1 (автозапуск, файлы запуска Windows).
-// Обновление ещё идёт — ждём его конца.
+//   - web-panel/open.mjs — автозапуск и запуск без окна.
+// Обновление ещё идёт — ждём его конца, --wait — не дольше стольких мс.
 //
-//   resume.mjs [--watch] [--wait-pid <pid>] [--open [аргументы программы]]
+//   resume.mjs [--watch] [--wait <мс>] [--wait-pid <pid>] [--open [аргументы программы]]
 //
-// Не вышло — код 1, причина последней строкой stderr и в failed.txt; запись остаётся, и следующий запуск
-// начинает заново.
+// Коды: 0 — целая версия на месте; 1 — вернуть не вышло; 3 (LIBS_LEFT) — код прежний целиком, но библиотеки
+// держит другая программа: панель открывается и говорит об этом; 4 — обновление ещё идёт. Причина —
+// последней строкой stderr и в failed.txt; запись остаётся, и следующий запуск начинает заново.
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -25,13 +25,14 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { gitReason, gitRunner } from "./git-exec.mjs";
 import { electronBinary } from "./platform/desktop.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
+import { noticeAfter } from "./platform/notice.mjs";
 import { pidAlive } from "./platform/processes.mjs";
-import { desktopAppEnv, nodeChildEnv } from "./platform/programs.mjs";
-import { closeUpdateRecord, leaveUpdateDir, noteFailure, readUpdateRecord, takeUpdateLock, updatePaths } from "./update-journal.mjs";
+import { desktopAppEnv } from "./platform/programs.mjs";
+import { LIBS_LEFT, RESUMED_ARG } from "./update-gate.mjs";
+import { closeUpdateRecord, leaveUpdateDir, noteFailure, noteProblem, readUpdateRecord, settleProblem, takeUpdateLock, updatePaths } from "./update-journal.mjs";
 import { restorePrevious } from "./update-restore.mjs";
 
-/** Программу или панель уже запускали после восстановления: второй раз не пробуют — иначе круг. */
-export const RESUMED_ARG = "--liver-update-resumed";
+const BUSY = 4;
 /** Обновление скачивает библиотеки до записи; под ней — минуты. */
 const UPDATE_WAIT_MS = 20 * 60_000;
 const PROGRAM_EXIT_MS = 30_000;
@@ -80,63 +81,74 @@ const updateOver = () => new Promise((done) => {
   process.stdin.on("error", done).on("end", done).on("close", done).resume();
 });
 
-function openProgram(root, args) {
+/** Открыть программу Liver этой папки; → 0 или 1 — не запустилась. */
+export function openProgram(root, args = []) {
   const appDir = join(root, "desktop");
-  const child = spawn(electronBinary(appDir), [appDir, ...args, RESUMED_ARG], { cwd: appDir, detached: true, stdio: "ignore", windowsHide: false, env: desktopAppEnv() });
+  const child = spawn(electronBinary(appDir), [appDir, ...args], { cwd: appDir, detached: true, stdio: "ignore", windowsHide: false, env: desktopAppEnv() });
   return new Promise((done) => {
     child.once("error", () => done(1));
     child.once("spawn", () => { child.unref(); done(0); });
   });
 }
 
+/** Сказать человеку в самой панели, что вернулась прежняя версия; о перенесённых правках уже сказано. */
+function noteRestored(record, { moved, kept }) {
+  if (moved || kept.length) settleProblem(record.home);
+  else noteProblem(record.home, "update.recovered", { current: record.current });
+}
+
 /** Весь запуск resume.mjs; → код выхода. */
 export async function resumeUpdate({ root = ROOT_OF_COPY, argv = process.argv.slice(2), git } = {}) {
   const open = argv.indexOf("--open");
   const own = open < 0 ? argv : argv.slice(0, open);
+  const number = (name, otherwise) => (own.includes(name) ? Number(own[own.indexOf(name) + 1]) : otherwise);
   if (own.includes("--watch")) {
     await updateOver();
     const { record, lock } = updatePaths(root);
     if (!existsSync(record) && !existsSync(lock)) return 0; // обновление закончило само
   }
-  const waitPid = own.includes("--wait-pid") ? Number(own[own.indexOf("--wait-pid") + 1]) : 0;
-  if (waitPid) await waitFor(() => !pidAlive(waitPid), PROGRAM_EXIT_MS, 100);
+  // Окно, которое нас запустило, ждёт этого слова и только тогда закрывается (desktop/start.mjs).
+  if (process.connected) { process.send("ready"); process.disconnect(); }
 
-  let code = 0;
-  let record = null;
-  try {
-    record = readUpdateRecord(root);
-    // Записи нет — обновление закончило (или оборвалось, когда менять было ещё нечего): ждать некого,
-    // а свободный замок значит, что после него осталось прибрать.
-    const release = await waitFor(() => takeUpdateLock(root) ?? (existsSync(updatePaths(root).record) ? null : "done"), UPDATE_WAIT_MS);
-    if (!release) throw new Error("another update is still running");
-    if (release !== "done") try {
-      const done = await recoverUpdate(root, git ? { git } : {});
-      if (done) recoveryLog(record)(`restored ${done.from} (update to ${done.to} was interrupted)${done.moved ? "; the code was switched by hand, left as is" : ""}${done.kept.length ? `; changed files saved to ${done.keepDir}: ${done.kept.join(", ")}` : ""}`);
-    } finally { leaveUpdateDir(root, release); }
-  } catch (error) {
-    code = 1;
-    const text = String(record?.failed ?? "{error}").replace("{error}", gitReason(error));
-    if (record) recoveryLog(record)(`error: ${error.stack}`);
-    try { noteFailure(root, text); } catch { /* папка не пишется — причина в stderr */ }
-    console.error(text);
-  }
-  if (open >= 0) return (await openProgram(root, argv.slice(open + 1))) || code;
-  return code;
+  const { record, code } = await resumeLocked(root, { git, waitMs: number("--wait", UPDATE_WAIT_MS), waitPid: number("--wait-pid", 0), quiet: own.includes("--watch") || own.includes("--wait") });
+  if (open < 0) return code;
+  if (record) recoveryLog(record)("opening Liver");
+  return (await openProgram(root, [...argv.slice(open + 1), RESUMED_ARG])) || code;
 }
 
-/**
- * Для запуска панели (web-panel/open.mjs): обновление оборвалось — восстановить отдельным процессом и
- * запустить ту же команду заново: этот процесс уже загрузил модули, возможно, от двух версий.
- * → null — обрыва не было, продолжать; иначе код выхода, продолжать нельзя.
- */
-export function resumeBeforeStart({ root = join(here, ".."), argv = process.argv } = {}) {
-  const { record, resume } = updatePaths(root);
-  if (argv.includes(RESUMED_ARG) || !existsSync(record)) return null;
-  const run = (args, stdio) => spawnSync(process.execPath, args, { cwd: homedir(), encoding: "utf8", env: nodeChildEnv(), stdio, windowsHide: true });
-  const done = run([resume], ["ignore", "ignore", "pipe"]);
-  if (done.status !== 0) {
-    console.error(String(done.stderr ?? "").trim().split(/\r?\n/).at(-1) || String(done.error?.message ?? done.signal));
-    return 1;
-  }
-  return run([...argv.slice(1), RESUMED_ARG], "inherit").status ?? 1;
+async function resumeLocked(root, { git, waitMs, waitPid, quiet }) {
+  let record = null;
+  let hide = () => {};
+  const fail = (code, text, detail) => {
+    if (record) recoveryLog(record)(`error: ${detail}`);
+    if (code !== BUSY) try { noteFailure(root, text); } catch { /* папка не пишется — причина в stderr */ }
+    console.error(text);
+    return { record, code };
+  };
+  try {
+    record = readUpdateRecord(root);
+    // Программу открыли, а окна ещё нет — сказать, что Liver не завис (platform/notice.mjs).
+    if (!quiet && record) hide = noticeAfter(record.texts.working);
+    if (waitPid) await waitFor(() => !pidAlive(waitPid), PROGRAM_EXIT_MS, 100);
+    // Записи нет — обновление закончило (или оборвалось, когда менять было ещё нечего): ждать некого,
+    // а свободный замок значит, что после него осталось прибрать.
+    const release = await waitFor(() => takeUpdateLock(root) ?? (existsSync(updatePaths(root).record) ? null : "done"), waitMs);
+    if (!release) return fail(BUSY, record.texts.busy, "another update is still running");
+    if (release !== "done") try {
+      const done = await recoverUpdate(root, git ? { git } : {});
+      if (done) {
+        recoveryLog(record)(`restored ${done.from} (update to ${done.to} was interrupted)${done.moved ? "; the code was switched by hand, left as is" : ""}${done.kept.length ? `; changed files saved to ${done.keepDir}: ${done.kept.join(", ")}` : ""}`);
+        noteRestored(record, done);
+      }
+    } finally { leaveUpdateDir(root, release); }
+    return { record, code: 0 };
+  } catch (error) {
+    if (!record) return fail(1, gitReason(error), error.stack);
+    if (error.noAccess) return fail(1, record.texts.access, error.stack);
+    if (error.part === "libs") {
+      noteProblem(record.home, "update.libs_left", { current: record.current });
+      return fail(LIBS_LEFT, record.texts.failed.replace("{error}", gitReason(error)), error.stack);
+    }
+    return fail(1, record.texts.failed.replace("{error}", gitReason(error)), error.stack);
+  } finally { hide(); }
 }

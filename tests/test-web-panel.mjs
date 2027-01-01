@@ -17,7 +17,7 @@ import { MAX_LOGIN_CODES, handlerFailure, startServer, timerGivesWork, widensAge
 import { cleanPanelOptions, profileEnv } from "./helpers/clean-machine.mjs";
 import { launchAuthorization, sign } from "../web-panel/auth.mjs";
 import { watchCode } from "../web-panel/build-stamp.mjs";
-import { openPanel } from "../web-panel/open.mjs";
+import { openPanel } from "../web-panel/open-panel.mjs";
 import { accessStatus, beginEnrollment, changeAccessApproved, confirmEnrollment, readReach, setReach, writeApproval } from "../console-core/guard.mjs";
 import { createAgent } from "../console-core/provision.mjs";
 import { CLAUDE_LEGACY_MODELS, CLAUDE_MODELS, DEFAULT_CLAUDE_MODEL } from "../console-core/config.mjs";

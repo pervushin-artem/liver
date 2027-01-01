@@ -41,7 +41,7 @@ const detail = (error) => String(error?.stack || error?.message || error);
 
 async function defaultDeps() {
   const core = await import("../console-core/index.mjs");
-  const open = await import("./open.mjs");
+  const open = await import("./open-panel.mjs");
   const { restartReadyFile } = await import("./restart-launch.mjs");
   const elevation = await import("../console-core/elevation.mjs");
   return {

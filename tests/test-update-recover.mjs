@@ -4,7 +4,7 @@
 // библиотеки; и следующее обновление ставится. Сети нет: репозиторий, откуда клонировали, удалён.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { after } from "node:test";
@@ -12,10 +12,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { electronBinary, launcherPlan } from "../install/install-desktop.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
+import { noticeAfter, noticeCommand } from "../console-core/platform/notice.mjs";
 import { clearLoginOnce, loginOncePlan, setLoginOnce } from "../console-core/platform/login-once.mjs";
 import { processIdentity } from "../console-core/platform/processes.mjs";
-import { takeUpdateLock, updatePaths } from "../console-core/update-journal.mjs";
-import { resumeBeforeStart } from "../console-core/update-recover.mjs";
+import { LIBS_LEFT, nodePrograms, openGate } from "../console-core/update-gate.mjs";
+import { dismissProblems, noteProblem, readProblems, settleProblem, takeUpdateLock, updatePaths } from "../console-core/update-journal.mjs";
 import { applyUpdate } from "../console-core/update.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { exited, removeTestDir } from "./helpers/cleanup.mjs";
@@ -74,7 +75,7 @@ function state(root) {
   const walk = (dir) => {
     for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
       const rel = dir ? `${dir}/${entry.name}` : entry.name;
-      if (rel === ".git" || rel === ".liver-update") continue;
+      if (rel === ".git" || entry.name === ".liver-update") continue; // и метка в node_modules (update-libs.mjs)
       if (entry.isDirectory()) walk(rel); else files[rel] = readFileSync(join(root, rel), "utf8");
     }
   };
@@ -115,7 +116,9 @@ async function crash(mode, at, step, env = {}) {
   assert.equal(code, 0, `${mode}, шаг ${step}: ${stderr}`);
   return false;
 }
-const resume = (at, ...args) => run([updatePaths(at.root).resume, ...args], at.env);
+// --wait — заодно без сообщений на экране: их показывает только запуск, за которым сидит человек.
+const resume = (at, ...args) => run([updatePaths(at.root).resume, "--wait", "120000", ...args], at.env);
+const problems = (at) => readProblems(at.home).map(({ key }) => key);
 
 /** Убить перед каждым шагом по очереди, пока шаги не кончатся; → число шагов. */
 async function everyStep(check) {
@@ -236,9 +239,11 @@ test("сторож возвращает прежнюю версию сам, ка
 test("обновление ещё идёт — запуск ждёт его конца, а не откатывает", async () => {
   const at = install();
   const { record, resume: script } = updatePaths(at.root);
-  const updating = crash("apply", at, 0, { UPDATE_SLOW_MS: "5000" });
+  const updating = crash("apply", at, 0, { UPDATE_SLOW_MS: "8000" });
   while (!existsSync(record)) await sleep(20);
-  const waiting = run([script], at.env);
+  const early = await run([script, "--wait", "0"], at.env);
+  assert.deepEqual([early.code, early.stderr.trim()], [4, JSON.parse(readFileSync(record, "utf8")).texts.busy], "ждать не велено — ответ сразу");
+  const waiting = resume(at);
   assert.equal(await updating, false);
   const { code, stderr } = await waiting;
   assert.equal(code, 0, stderr);
@@ -250,18 +255,39 @@ test("правки человека после обрыва не пропада�
   put(join(at.root, "a.txt"), "мои правки\n");
   put(join(at.root, "zz", "added.txt"), "дописал\n");
   put(join(at.root, "note.txt"), "заметка\n");
+  // На месте файлов — папки человека: удалённого новой версией и изменённого ею.
+  put(join(at.root, "gone", "old.txt", "my.txt"), "моё\n");
+  rmSync(join(at.root, "z.txt"));
+  put(join(at.root, "z.txt", "deep", "my.txt"), "тоже моё\n");
   assert.equal((await resume(at)).code, 0);
   const now = state(at.root);
   assert.equal(now.files["note.txt"], "заметка\n", "файл вне git на месте");
   delete now.files["note.txt"];
   assert.deepEqual({ ...now, status: "" }, OLD);
   const kept = join(at.home, "update-kept", readdirSync(join(at.home, "update-kept"))[0]);
-  assert.deepEqual([readFileSync(join(kept, "a.txt"), "utf8"), readFileSync(join(kept, "zz", "added.txt"), "utf8")], ["мои правки\n", "дописал\n"]);
+  assert.deepEqual(["a.txt", "zz/added.txt", "gone/old.txt/my.txt", "z.txt/deep/my.txt"].map((path) => readFileSync(join(kept, path), "utf8")), ["мои правки\n", "дописал\n", "моё\n", "тоже моё\n"]);
+  // Человек узнаёт об этом в панели, и следующие записки этой не затирают, пока он её не закрыл.
+  const [note] = readProblems(at.home);
+  assert.deepEqual([note.key, note.params.dir, problems(at).length], ["update.recovered_kept", kept, 1]);
+  noteProblem(at.home, "update.libs_left");
+  assert.deepEqual(problems(at), ["update.recovered_kept", "update.libs_left"]);
+  settleProblem(at.home);
+  assert.deepEqual(problems(at), ["update.recovered_kept"]);
+  dismissProblems(at.home);
+  assert.deepEqual(problems(at), []);
 
   const other = await broken();
   git(other.root, "checkout", "-q", "-f", "-B", "mine", "v1.1.0");
   assert.equal((await resume(other)).code, 0);
   assert.deepEqual(state(other.root), { ...NEW, branch: "mine" }, "код — как оставил человек, библиотеки — под него");
+
+  // Перешёл на третью правку и сам поставил её библиотеки: их не трогают.
+  const third = await broken();
+  git(third.root, "checkout", "-q", "-f", "--detach", "v1.1.0");
+  git(third.root, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "third");
+  for (const part of PARTS) { rmSync(join(third.root, part, "node_modules"), { recursive: true, force: true }); put(join(third.root, part, "node_modules", "version"), "свои\n"); }
+  assert.equal((await resume(third)).code, 0);
+  for (const part of PARTS) assert.equal(readFileSync(join(third.root, part, "node_modules", "version"), "utf8"), "свои\n");
 });
 
 test("пропало питание: индекс и ссылка ветки пустые — прежняя версия собирается заново", async () => {
@@ -281,7 +307,7 @@ test("вернуть не вышло: причина словами, запис�
   const { code, stderr } = await resume(at);
   assert.equal(code, 1);
   const { record, dir } = updatePaths(at.root);
-  const { failed } = JSON.parse(readFileSync(record, "utf8"));
+  const { failed } = JSON.parse(readFileSync(record, "utf8")).texts;
   assert.ok(stderr.includes(failed.split("{error}")[0].trim()) && !stderr.includes("{error}"), stderr);
   assert.equal(readFileSync(join(dir, "failed.txt"), "utf8").trim(), stderr.trim().split(/\r?\n/).at(-1));
   writeFileSync(head, text);
@@ -300,6 +326,12 @@ test("номер процесса оборванного обновления д
   assert.equal(takeUpdateLock(at.root), null);
   hold(born - 3600_000);
   await sleep(300);
+  // Ноутбук уснул посреди обновления на сутки: замок стар, но владелец жив.
+  hold(born + 1000);
+  utimesSync(lock, new Date(Date.now() - 86_400_000), new Date(Date.now() - 86_400_000));
+  assert.equal(takeUpdateLock(at.root), null);
+  hold(born - 3600_000);
+  await sleep(300);
   const release = takeUpdateLock(at.root);
   assert.equal(typeof release, "function");
   release();
@@ -311,7 +343,7 @@ test("библиотеки держит другая программа (Windows
   const installLibs = async (_dir, cwd) => put(join(cwd, "node_modules", "version"), "libs 2\n");
   const nothing = async () => {};
   try {
-    await assert.rejects(applyUpdate("v1.1.0", { root: at.root, env: at.env, installLibs, prepareParts: nothing, installHost: nothing, closeDesktop: nothing, selfCheck: nothing, desktopInstalled: () => true, log: () => {} }),
+    await assert.rejects(applyUpdate("v1.1.0", { root: at.root, env: at.env, installLibs, prepareParts: nothing, installHost: nothing, closeDesktop: async () => assert.fail("окно закрыто раньше, чем проверены библиотеки Codex"), selfCheck: nothing, desktopInstalled: () => true, log: () => {} }),
       (error) => error.key === "update.libs_busy" && error.params.dir === PARTS[0]);
     assert.deepEqual(state(at.root), OLD);
   } finally { closeSync(fd); }
@@ -355,21 +387,181 @@ test("Windows: команда запуска при входе выполняе�
   assert.ok(!query().includes(name));
 });
 
-test("open.mjs: без записи идёт дальше; с записью восстанавливает и запускает ту же команду заново", () => {
+test("человек сам поставил библиотеки после обрыва (npm ci): возвращаются прежние, место не помеха", async () => {
+  const at = await broken();
+  for (const part of PARTS) { rmSync(join(at.root, part, "node_modules"), { recursive: true, force: true }); put(join(at.root, part, "node_modules", "version"), "libs 2, свои\n"); }
+  const { code, stderr } = await resume(at);
+  assert.equal(code, 0, stderr);
+  // Часть, до которой подмена не дошла, остаётся с тем, что поставил человек: прежних у обновления нет.
+  const now = state(at.root);
+  assert.equal(now.files[`${PARTS[0]}/node_modules/version`], "libs 1\n");
+  assert.deepEqual({ head: now.head, status: now.status }, { head: OLD.head, status: "" });
+  assert.deepEqual(problems(at), ["update.recovered"], "человек узнает, что обновление оборвалось");
+});
+
+test("возвращённое — на диске раньше, чем удалена запись: файлы, папки, индекс и ссылки git", async () => {
+  const at = await broken();
+  const file = join(dirname(at.root), "trace");
+  assert.equal(await crash("recover", at, 0, { UPDATE_TRACE: file }), false);
+  const trace = readFileSync(file, "utf8").trim().split("\n");
+  const over = trace.indexOf("rm .liver-update/update.json");
+  const reset = trace.indexOf("git reset core.fsync");
+  assert.ok(reset >= 0 && over > reset, trace.join("\n"));
+  const synced = trace.slice(reset, over);
+  for (const path of ["a.txt", "z.txt", "m.slow", "VERSION", "gone/old.txt", ...PARTS.map((part) => `${part}/package-lock.json`)]) assert.ok(synced.includes(`sync ${path}`), `${path}\n${trace.join("\n")}`);
+  if (process.platform === "win32") return; // имена в папках хранит журнал NTFS
+  for (const dir of ["gone", PARTS[0]]) assert.ok(trace.slice(0, over).includes(`sync ${dir}`), `${dir}\n${trace.join("\n")}`);
+});
+
+test("библиотеки держит другая программа (Windows): код вернулся — панель открывается с предупреждением", { skip: process.platform !== "win32" && "открытый файл не мешает переименованию" }, async () => {
+  const at = await broken();
+  const place = join(at.root, PARTS[0], "node_modules", "version");
+  put(place, "libs 2\n");
+  const fd = openSync(place, "r");
+  try {
+    assert.equal((await resume(at)).code, LIBS_LEFT);
+    assert.equal(git(at.root, "rev-parse", "HEAD"), OLD.head);
+    assert.equal(git(at.root, "status", "--porcelain", "--untracked-files=no"), "");
+    assert.deepEqual([existsSync(updatePaths(at.root).record), problems(at)], [true, ["update.libs_left"]]);
+  } finally { closeSync(fd); }
+  assert.equal((await resume(at)).code, 0);
+  assert.deepEqual([state(at.root), problems(at)], [OLD, ["update.recovered"]]);
+});
+
+test("в папку обновления нельзя писать (обновлял другой пользователь): отказ сразу и словами, а не ожидание", { skip: process.getuid?.() === 0 && "root пишет везде" }, async () => {
+  const at = await broken();
+  const { dir, record } = updatePaths(at.root);
+  const win = process.platform === "win32";
+  const rights = (...args) => execFileSync(windowsProgram("icacls.exe"), [dir, ...args], { windowsHide: true, stdio: "ignore" });
+  if (win) rights("/deny", "*S-1-1-0:(OI)(CI)(WD,AD)"); else chmodSync(dir, 0o500);
+  try {
+    const { code, stderr } = await resume(at);
+    assert.deepEqual([code, stderr.trim()], [1, JSON.parse(readFileSync(record, "utf8")).texts.access]);
+  } finally { if (win) rights("/remove:d", "*S-1-1-0"); else chmodSync(dir, 0o700); }
+  assert.equal((await resume(at)).code, 0);
+  assert.deepEqual(state(at.root), OLD);
+});
+
+/** Обновление с подменами; stage — что произошло по порядку. */
+function updateWith(at, options) {
+  const installLibs = async (_dir, cwd) => put(join(cwd, "node_modules", "version"), "libs 2\n");
+  const nothing = async () => {};
+  return applyUpdate("v1.1.0", { root: at.root, env: at.env, installLibs, prepareParts: nothing, installHost: nothing, closeDesktop: nothing, checkDesktop: nothing, selfCheck: nothing, desktopInstalled: () => true, log: () => {}, ...options });
+}
+
+test("не встало после того, как окно закрыли: окно открывается снова и говорит причину; окна не было — не открывается", async () => {
+  for (const wasOpen of [true, false]) {
+    const at = install();
+    const order = [];
+    const { record } = updatePaths(at.root);
+    await assert.rejects(updateWith(at, {
+      installHost: async () => { order.push(`host ${existsSync(record)}`); },
+      closeDesktop: async () => { order.push(`close ${readFileSync(join(at.root, "codex-bridge", "node_modules", "version"), "utf8").trim()}`); return wasOpen; },
+      checkDesktop: async () => { order.push(`check ${existsSync(record)}`); throw new Error("не запускается"); },
+      openDesktop: async () => { order.push(`open ${whole(state(at.root))}`); },
+    }), (error) => error.key === "update.rolled_back");
+    assert.deepEqual(order, ["host false", "close libs 2", "check true", ...(wasOpen ? ["open old"] : [])], "сеть — до записи; окно — после библиотек Codex; программа проверена до конца обновления");
+    assert.deepEqual(state(at.root), OLD);
+    assert.deepEqual(problems(at), wasOpen ? ["update.rolled_back"] : []);
+    await updateWith(at);
+    assert.deepEqual([whole(state(at.root)), problems(at)], ["new", []], "встало — говорить не о чем");
+  }
+});
+
+test("часть из соседней папки (file:) встаёт файлами, а не ссылкой в папку обновления", async () => {
+  const at = install();
+  await updateWith(at, {
+    installLibs: async (dir, cwd) => {
+      put(join(cwd, "node_modules", "version"), "libs 2\n");
+      if (dir !== "desktop") return;
+      for (const name of ["electron", "@own/part"]) {
+        put(join(cwd, "local", name, "index.js"), `${name}\n`);
+        mkdirSync(dirname(join(cwd, "node_modules", name)), { recursive: true });
+        symlinkSync(join(cwd, "local", name), join(cwd, "node_modules", name), "junction");
+      }
+    },
+  });
+  for (const name of ["electron", "@own/part"]) {
+    const path = join(at.root, "desktop", "node_modules", name);
+    assert.equal(lstatSync(path).isSymbolicLink(), false);
+    assert.equal(readFileSync(join(path, "index.js"), "utf8"), `${name}\n`);
+  }
+  assert.equal(existsSync(updatePaths(at.root).dir), false);
+});
+
+test("запуск панели: без записи — дальше; с записью — восстановить и ту же команду заново; панель уже работает — не ждать", async () => {
   const root = join(base, "open");
   const script = join(root, "command.mjs");
+  const { record, resume: resumeFile, dir } = updatePaths(root);
+  let server = false;
+  const gate = (...args) => openGate({ root, argv: ["node", script, ...args], running: async () => server });
   put(script, 'process.exit(process.argv.includes("--liver-update-resumed") && process.argv.includes("--x") ? 7 : 1);\n');
-  assert.equal(resumeBeforeStart({ root, argv: ["node", script] }), null);
-  put(updatePaths(root).record, "{}");
-  put(updatePaths(root).resume, "");
-  assert.equal(resumeBeforeStart({ root, argv: ["node", script, "--x"] }), 7);
-  assert.equal(resumeBeforeStart({ root, argv: ["node", script, "--liver-update-resumed"] }), null, "второй раз не пробует");
-  put(updatePaths(root).resume, 'console.error("причина"); process.exitCode = 1;\n');
+  assert.equal(await gate(), null);
+  const broke = (text) => { put(record, "{}"); put(resumeFile, text); };
+  broke("");
+  assert.equal(await gate("--x"), 7);
+  assert.equal(await gate("--liver-update-resumed"), null, "второй раз не пробует");
+  broke(`process.exitCode = ${LIBS_LEFT};\n`);
+  assert.equal(await gate("--x"), 7, "не вернулись только библиотеки — панель открывается");
+  broke('import { rmSync } from "node:fs"; rmSync(new URL("update.json", import.meta.url)); process.exitCode = 1;\n');
+  assert.equal(await gate("--x"), 7, "вернул кто-то другой, и записи уже нет — запуск продолжается");
+  broke('console.error("подробности"); console.error("причина"); process.exitCode = 1;\n');
   const said = [];
   const real = console.error;
   console.error = (line) => said.push(line);
-  try { assert.equal(resumeBeforeStart({ root, argv: ["node", script] }), 1); } finally { console.error = real; }
+  try { assert.equal(await gate(), 1); } finally { console.error = real; }
   assert.deepEqual(said, ["причина"]);
+  server = true;
+  broke('import { writeFileSync } from "node:fs"; writeFileSync(new URL("argv", import.meta.url), process.argv.slice(2).join(" ")); process.exitCode = 1;\n');
+  assert.equal(await gate(), null, "панель работает — человек попадает в неё сразу");
+  for (const deadline = Date.now() + 30_000; !(existsSync(join(dir, "argv")) && readFileSync(join(dir, "argv"), "utf8")) && Date.now() < deadline;) await sleep(50);
+  assert.equal(readFileSync(join(dir, "argv"), "utf8"), "--wait 0", "восстановление пробует рядом");
+});
+
+test("open.mjs: файлы панели от двух версий не загружаются, а восстановление всё равно идёт первым", async () => {
+  const root = join(base, "mixed");
+  const repo = join(import.meta.dirname, "..");
+  for (const path of ["web-panel/open.mjs", "console-core/update-gate.mjs"]) { mkdirSync(dirname(join(root, path)), { recursive: true }); cpSync(join(repo, path), join(root, path)); }
+  const panel = join(root, "web-panel", "open-panel.mjs");
+  put(panel, 'import { absent } from "./other.mjs"; export const main = absent;\n');
+  put(join(root, "web-panel", "other.mjs"), "export const old = 1;\n");
+  put(updatePaths(root).record, "{}");
+  put(updatePaths(root).resume, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(panel)}, "export const main = () => process.exit(process.argv.includes('--no-browser') ? 5 : 6); export const panelRunning = async () => false;");\n`);
+  const { code, stderr } = await run([join(root, "web-panel", "open.mjs"), "--no-browser"], process.env);
+  assert.equal(code, 5, stderr);
+  const gate = readFileSync(join(repo, "console-core", "update-gate.mjs"), "utf8");
+  assert.deepEqual([...gate.matchAll(/^import .* from "(.+)";$/gm)].filter(([, from]) => !from.startsWith("node:")), [], "ворота — только на Node");
+  put(updatePaths(root).record, JSON.stringify({ node: "/нет/node" }));
+  assert.deepEqual(nodePrograms(root), ["/нет/node", "node"]);
+});
+
+test("сообщение «Liver заканчивает обновление»: только если долго, и убирается", async () => {
+  const shown = [];
+  const start = (program, args) => { const entry = { program, args, killed: false }; shown.push(entry); return { on() {}, unref() {}, kill() { entry.killed = true; } }; };
+  const command = (text) => ["show", [text], {}];
+  noticeAfter("быстро", { afterMs: 50, command, start })();
+  await sleep(150);
+  assert.deepEqual(shown, []);
+  const hide = noticeAfter("долго", { afterMs: 10, command, start });
+  await sleep(150);
+  hide();
+  assert.deepEqual(shown, [{ program: "show", args: ["долго"], killed: true }]);
+  const text = `"; $(x) 'y'`;
+  const [, winArgs, winEnv] = noticeCommand(text, "win32", {});
+  assert.ok(winEnv.LIVER_TEXT === text && !winArgs.join(" ").includes(text));
+  for (const platform of ["darwin", "linux"]) assert.equal(noticeCommand(text, platform, {})[1].at(-1), text, "текст — отдельным параметром");
+});
+
+test("Windows: окно сообщения видно человеку, хотя PowerShell запущен скрытым", { skip: !(process.platform === "win32" && process.env.LIVER_REAL_ELEVATION_TESTS === "1") && "окно на экране — только на машине GitHub" }, async () => {
+  let pid = 0;
+  const hide = noticeAfter("проверка", { afterMs: 0, start: (...args) => { const child = spawn(args[0], args[1], { ...args[2], windowsHide: true }); pid = child.pid; return child; } });
+  try {
+    const title = () => execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", `(Get-Process -Id ${pid}).MainWindowTitle`], { windowsHide: true, encoding: "utf8", env: windowsPowerShellEnv() }).trim();
+    let got = "";
+    await sleep(200);
+    for (const deadline = Date.now() + 60_000; got !== "Liver" && Date.now() < deadline;) { got = title(); await sleep(300); }
+    assert.equal(got, "Liver");
+  } finally { hide(); }
 });
 
 test("Liver.app и /usr/bin/liver: восстановление — до самой программы, оборвалось ли обновление", { skip: process.platform === "win32" && "сценарии sh" }, () => {
@@ -393,9 +585,11 @@ test("программа Liver: с записью отдаёт восстано�
   const appDir = join(root, "desktop");
   put(join(appDir, "package.json"), '{ "name": "t", "type": "module", "main": "start.mjs" }\n');
   cpSync(join(import.meta.dirname, "..", "desktop", "start.mjs"), join(appDir, "start.mjs"));
+  mkdirSync(join(root, "console-core"));
+  cpSync(join(import.meta.dirname, "..", "console-core", "update-gate.mjs"), join(root, "console-core", "update-gate.mjs"));
   put(join(appDir, "main.mjs"), 'import { app } from "electron"; import { writeFileSync } from "node:fs"; writeFileSync(new URL("main", import.meta.url), ""); app.exit(0);\n');
-  put(updatePaths(root).record, JSON.stringify({ node: process.execPath }));
-  put(updatePaths(root).resume, 'import { writeFileSync } from "node:fs"; writeFileSync(new URL("argv.json", import.meta.url), JSON.stringify(process.argv.slice(2)));\n');
+  put(updatePaths(root).record, JSON.stringify({ node: join(root, "нет-такого-node") })); // найдётся другой
+  put(updatePaths(root).resume, 'import { writeFileSync } from "node:fs"; writeFileSync(new URL("argv.json", import.meta.url), JSON.stringify(process.argv.slice(2))); process.send("ready");\n');
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   const start = async (...args) => { await exited(spawn(electron, [appDir, ...args], { env, stdio: "ignore", windowsHide: true }), { timeoutMs: 60_000 }); };

@@ -240,7 +240,7 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -260,6 +260,20 @@ jobs:
       - name: Check the installed copy
         shell: bash
         run: node "$RUNNER_TEMP/check-install.mjs"
+      # Песочнице Electron на Ubuntu нужен профиль AppArmor (человеку его даёт пакет) — здесь запрет снят.
+      - name: Screen for the Liver window (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q xvfb imagemagick
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Real update, whole and interrupted
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows) node "$PROGRAMFILES/Liver/app/tools/check-update.mjs" ;;
+            macOS) node /Applications/Liver/app/tools/check-update.mjs ;;
+            *) xvfb-run -a node /opt/Liver/app/tools/check-update.mjs ;;
+          esac
 
   # Правки панели в Telegram-плагине (console-core/plugin-reply-patch.mjs) на СВЕЖЕМ
   # server.ts из репозитория плагина: красная проверка — плагин переписали, и правки

@@ -65,7 +65,7 @@ test("ELECTRON_RUN_AS_NODE не доходит до программы Liver: т
   assert.deepEqual(desktopAppEnv(leaked), { PATH: "x" });
   assert.deepEqual(nodeChildEnv(leaked, { electron: false }), { PATH: "x" }, "под настоящим Node переменная лишняя");
   assert.deepEqual(nodeChildEnv({ PATH: "x" }, { electron: true }), { PATH: "x", ELECTRON_RUN_AS_NODE: "1" }, "сервер на Electron без системного Node");
-  const { openDesktopApp, startServerProcess } = await import("../web-panel/open.mjs");
+  const { openDesktopApp, startServerProcess } = await import("../web-panel/open-panel.mjs");
   const calls = [];
   const spawnImpl = (program, args, options) => { calls.push({ program, args, options }); return { unref() {} }; };
   openDesktopApp({ platform: "linux", spawnImpl, env: leaked });
@@ -166,7 +166,7 @@ test("сессия умерла — программа входит заново
   assert.match(app, /if \(response\.status === 401 && session === sessionNumber\) relogin\(\);/);
   assert.doesNotMatch(app, /Sign-in required/, "текст о входе — от сервера, на языке панели");
   // Перезапуск без браузера и с повторным запуском программы — tests/test-restart.mjs.
-  const { openDesktopApp } = await import("../web-panel/open.mjs");
+  const { openDesktopApp } = await import("../web-panel/open-panel.mjs");
   const calls = [];
   openDesktopApp({ platform: "linux", spawnImpl: (program, args, options) => { calls.push({ program, args, options }); return { unref() {} }; } });
   assert.equal(calls[0].program, electronBinary(join(import.meta.dirname, "..", "desktop"), "linux"));
@@ -243,7 +243,7 @@ test("закрыть программу Liver: только Electron этой п
 });
 
 test("панель открывается только в программе Liver: нет программы — ошибка, браузер — только по --browser", async () => {
-  const { launchTarget } = await import("../web-panel/open.mjs");
+  const { launchTarget } = await import("../web-panel/open-panel.mjs");
   assert.equal(launchTarget({ argv: [], appInstalled: true }), "app");
   assert.equal(launchTarget({ argv: [], appInstalled: false }), "missing", "не тихий переход в браузер");
   assert.equal(launchTarget({ argv: ["--browser"], appInstalled: true }), "browser", "браузер — по просьбе");

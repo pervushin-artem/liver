@@ -16,10 +16,12 @@
 //      package-lock и они стояли; программы Liver (desktop/: Electron), если поменялся её
 //      package-lock или Electron ещё нет — панель открывается только в ней;
 //   4. запись «идёт обновление» (update-journal.mjs): с неё и до конца шага 7 обрыв в любом месте —
-//      питание, убитый процесс — возвращает прежнюю версию целиком (update-recover.mjs);
+//      питание, убитый процесс — возвращает прежнюю версию целиком (update-recover.mjs). Всё, чему
+//      нужны сеть и место, уже сделано;
 //   5. переход на правку (fast-forward ветки, иначе отсоединённая правка; переписанный main — reset);
-//   6. библиотеки подменяются переименованием. Открытую программу перед этим закрывают (её файлы
-//      заняты), restart.mjs откроет её снова;
+//   6. библиотеки подменяются переименованием: сначала мост Codex, потом программа — её открытое окно
+//      перед этим закрывают (файлы заняты). Встало — окно откроет restart.mjs, не встало —
+//      applyUpdate, и причину человек увидит в нём (noteProblem). Новая программа пробуется запуском;
 //   7. самопроверка нового кода отдельным процессом; прошла — запись удаляется, не прошла — откат
 //      на прежнюю правку (update-restore.mjs), обновление считается несостоявшимся.
 //
@@ -35,20 +37,21 @@
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { closeDesktopApp, electronBinary, refreshLauncher } from "../install/install-desktop.mjs";
-import { flushFiles } from "./disk-flush.mjs";
+import { flushPaths } from "./disk-flush.mjs";
+import { retryTransient } from "./fsutil.mjs";
 import { readLanguage, TextError, translator } from "./i18n.mjs";
 import { consoleHome } from "./paths.mjs";
 import { currentVersion as versionOf, describeArgs, versionFromDescribeText } from "./code-version.mjs";
 import { gitProxyEnv, gitReason, gitRunner, isNetworkError } from "./git-exec.mjs";
-import { closeUpdateRecord, leaveUpdateDir, newUpdateId, openUpdateDir, openUpdateRecord, sweepUpdateDir, takeUpdateLock, updatePaths } from "./update-journal.mjs";
-import { lockIn, stageLibs, swapLibs } from "./update-libs.mjs";
-import { recoverUpdate } from "./update-recover.mjs";
-import { changedPaths, restoreCommand, restorePrevious } from "./update-restore.mjs";
+import { closeUpdateRecord, leaveUpdateDir, libsDir, newUpdateId, noteProblem, openUpdateDir, openUpdateRecord, settleProblem, sweepUpdateDir, takeUpdateLock, updatePaths } from "./update-journal.mjs";
+import { exportTree, lockIn, stageLibs, swapLibs } from "./update-libs.mjs";
+import { openProgram, recoverUpdate } from "./update-recover.mjs";
+import { GIT_TO_DISK, changedPaths, restoreCommand, restorePrevious } from "./update-restore.mjs";
 import { compareVersions, encodeVersion, formatVersion, isSmallStep, parseVersion, SEMVER_TAG, versionFile } from "./version.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 import { consoleHostSupported } from "./platform/consoles.mjs";
@@ -320,11 +323,19 @@ async function defaultInstallLibs(dir, cwd) {
   if (dir === "desktop" && !existsSync(electronBinary(cwd))) {
     await run(process.execPath, [join(cwd, "node_modules", "electron", "install.js")], { cwd, windowsHide: true, timeout: 600_000 });
   }
+  if (dir === "desktop") await defaultCheckDesktop(cwd);
 }
 
-/** Открытая программа Liver держит файлы Electron: перед подменой она закрывается. */
+/** Программа окна запускается: файл на месте, библиотеки системы находятся. Окна не открывает. */
+async function defaultCheckDesktop(appDir) {
+  await run(electronBinary(appDir), ["-e", "process.exit(0)"], { windowsHide: true, timeout: 60_000, env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } });
+}
+
+/** Открытая программа Liver держит файлы Electron: перед подменой она закрывается. → была ли открыта. */
 async function defaultCloseDesktop(root) {
-  if ((await closeDesktopApp({ appDir: join(root, "desktop") })).left.length) throw Object.assign(new Error("Liver is still running"), { busy: true, dir: "desktop" });
+  const { closed, left } = await closeDesktopApp({ appDir: join(root, "desktop") });
+  if (!left.length) return closed.length > 0;
+  throw Object.assign(new Error("Liver is still running"), { busy: true, dir: "desktop", closed: closed.length > left.length });
 }
 
 /** Причина отказа npm — его первая строка об ошибке, а не «Command failed». */
@@ -338,32 +349,47 @@ function npmReason(error) {
  * UPDATE_REF или метки выпуска), или метка vX.Y.Z. Возвращает {from, to, backup}. Бросает
  * TextError с понятной причиной. При любом сбое возвращаются и код, и библиотеки, а «вернулись»
  * говорится, только когда это проверено. Одно обновление на папку программы: замок общий с
- * восстановлением после обрыва, и прошлое оборванное сначала возвращается.
+ * восстановлением после обрыва, и прошлое оборванное сначала возвращается. Окно Liver закрыли, а
+ * версия не встала — окно открывается снова.
  */
 export async function applyUpdate(target, options = {}) {
-  const { env = process.env, root = REPO_ROOT, git = defaultGit(root) } = options;
+  const { env = process.env, root = REPO_ROOT, git = defaultGit(root), openDesktop = () => openProgram(root) } = options;
   const asked = String(target ?? "");
   if (!SEMVER_TAG.test(asked) && !COMMIT_RE.test(asked)) throw new TextError("update.bad_tag", { tag: asked.slice(0, 80) });
   if (!(await isGitInstall(root, git))) throw new TextError("update.not_git");
-  const release = takeUpdateLock(root);
+  let release;
+  try { release = takeUpdateLock(root); } catch (error) { throw error.noAccess ? new TextError("update.no_access") : error; }
   if (!release) throw new TextError("update.busy");
-  const watch = { end: null }; // сторож: отпустить его, когда папка обновления уже убрана
+  // endWatch — отпустить сторожа, когда папка обновления уже убрана; windowClosed — закрыли окно Liver.
+  const state = { endWatch: null, windowClosed: false };
+  let failure = null;
   try {
     try { await recoverUpdate(root, { git }); } catch (error) { throw new TextError("update.recovery_failed", { error: gitReason(error) }); }
     sweepUpdateDir(root); // остаток обновления, которое оборвалось до записи, — место на диске
-    return await applyLocked(asked, { ...options, env, root, git, watch });
+    const done = await applyLocked(asked, { ...options, env, root, git, state });
+    settleProblem(consoleHome(env));
+    return done;
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
     leaveUpdateDir(root, release);
     // Запись осталась (возврат не удался) — сторож ждёт выхода этого процесса и попробует ещё раз.
-    if (!existsSync(updatePaths(root).record)) watch.end?.();
+    if (!existsSync(updatePaths(root).record)) state.endWatch?.();
+    if (failure && state.windowClosed) {
+      // Ответ на кнопку «Обновить» получать уже некому: окно закрыто.
+      noteProblem(consoleHome(env), failure.key ?? "update.recovery_failed", failure.params ?? { error: failure.message });
+      await openDesktop();
+    }
   }
 }
 
 async function applyLocked(asked, {
-  env, root, git, watch, selfCheck = () => defaultSelfCheck(root), installLibs = defaultInstallLibs, now = new Date(),
+  env, root, git, state, selfCheck = () => defaultSelfCheck(root), installLibs = defaultInstallLibs, now = new Date(),
   prepareParts = (ref) => defaultPrepareParts(ref, { env, git }),
-  installHost = () => defaultInstallHost(root),
+  installHost = (ref, dir) => defaultInstallHost(ref, { root, git, dir }),
   closeDesktop = () => defaultCloseDesktop(root),
+  checkDesktop = () => defaultCheckDesktop(join(root, "desktop")),
   desktopInstalled = () => existsSync(electronBinary(join(root, "desktop"))),
   log = (line) => console.error(`update: ${line}`),
 }) {
@@ -408,24 +434,30 @@ async function applyLocked(asked, {
     { dir: "desktop", installed: desktopInstalled(), whenMissing: true },
   ]) {
     const lock = await lockIn(git, tag, part.dir);
-    const needed = part.installed ? lock !== await lockIn(git, head, part.dir) : part.whenMissing;
+    const needed = part.installed ? lock !== (await lockIn(git, head, part.dir)) : part.whenMissing;
     if (!lock || !needed) continue;
     try { await stageLibs({ root, git, id, ref: tag, dir: part.dir, install: installLibs }); }
     catch (error) { throw new TextError("update.libs_failed", { tag: shownTo, error: npmReason(error) }); }
     parts.push({ dir: part.dir, lock });
   }
+  // Библиотеки консолей агентов (Windows): каталог по версии встаёт рядом с прежним, возвращать нечего.
+  try { await installHost(tag, join(libsDir(root, id), "console-host")); }
+  catch (error) { throw new TextError("update.libs_failed", { tag: shownTo, error: npmReason(error) }); }
 
   const backup = backupSettings(env, from, now);
   const home = consoleHome(env);
   const changed = await changedPaths(git, head, tag);
   // Файлы вне git на месте новых — не наши: при возврате их не убирать (переход на них откажет сам).
   const existed = [...changed].filter(([path, { status }]) => status === "A" && existsSync(join(root, path))).map(([path]) => path);
-  const failed = translator(readLanguage(env))("update.recovery_failed", { error: "{error}" });
-  const record = { id, from: head, to: tag, branch, parts, existed, home, failed };
+  // Восстановление словаря не читает: его слова — здесь, на языке панели.
+  const t = translator(readLanguage(env));
+  const texts = { failed: t("update.recovery_failed", { error: "{error}" }), busy: t("update.recovery_busy"), working: t("update.recovery_working"), access: t("update.no_access") };
+  const record = { id, from: head, to: tag, current: shown.current, branch, parts, existed, home, texts };
   // Несохранённых правок нет (проверено выше), поэтому возврат чужого не стирает.
   async function rollBack(doneKey, params = {}) {
     try {
-      const { moved } = await restorePrevious({ root, git, record, keepDir: join(home, "update-kept", id) });
+      const keepDir = join(home, "update-kept", id);
+      const { moved } = await restorePrevious({ root, git, record, keepDir });
       if (moved) throw Object.assign(new Error("the code was switched by hand"), { part: "code" });
       closeUpdateRecord(root);
     } catch (error) {
@@ -440,22 +472,22 @@ async function applyLocked(asked, {
   try { refreshLauncher({ repo: root }); } catch (error) { log(`launcher: ${error.message}`); }
   let failure = "update.checkout_failed";
   try {
-    watch.end = await openUpdateRecord(root, record, { log });
+    state.endWatch = await openUpdateRecord(root, record, { log });
     // Переписанный main — поверх (своих правок нет, рабочая папка чистая: проверено выше).
     // --keep, а не --hard: файл вне git (или скрытый skip-worktree), который вершина заменила бы, — отказ, как у merge.
-    // core.fsync: индекс и ссылки — на диске сразу, пропажа питания не оставит их пустыми.
     const move = branch ? (rewind ? ["reset", "--quiet", "--keep", tag] : ["merge", "--ff-only", "--quiet", tag]) : ["checkout", "--quiet", "--detach", tag];
-    await git(move, { env: { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.fsync", GIT_CONFIG_VALUE_0: "all" } });
+    await git(move, { env: GIT_TO_DISK });
     failure = "update.rolled_back";
-    if (parts.some((part) => part.dir === "desktop")) await closeDesktop();
-    for (const part of parts) swapLibs(root, id, part.dir);
-    // Библиотеки консолей агентов (Windows) новой версии — сейчас, а не при первом запуске:
-    // каталог по версии, прежний остаётся — откату возвращать нечего.
-    await installHost();
+    for (const { dir } of parts) {
+      if (dir === "desktop") state.windowClosed = await closeDesktop();
+      swapLibs(root, id, dir);
+      if (dir === "desktop") await checkDesktop();
+    }
     await selfCheck();
-    await flushFiles([...changed.keys()].map((path) => join(root, path)));
+    await flushPaths(root, changed.keys());
     closeUpdateRecord(root);
   } catch (error) {
+    state.windowClosed ||= error.closed === true;
     // Переход мог оборваться на середине (на Windows — занятый файл).
     log(String(error.message).split(/\r?\n/)[0]);
     if (error.busy) await rollBack("update.libs_busy", { dir: error.dir });
@@ -500,16 +532,28 @@ export async function defaultPrepareParts(tag, { env = process.env, git, ensure,
 }
 
 /**
- * Библиотеки консолей агентов версии, на которую перешли (console-host/runtime.mjs; только
- * Windows) — отдельным процессом Node: в этом процессе модули ядра остались прежней версии, и
- * новый runtime.mjs, загруженный сюда, получил бы их вместо своих (новое имя из прежнего модуля —
- * ошибка загрузки и откат обновления).
+ * Библиотеки консолей агентов правки ref (console-host/runtime.mjs; только Windows): её код — в папке
+ * dir, библиотеки — сразу на место, в свой каталог по версии. Отдельным процессом Node: в этом модули
+ * ядра прежней версии, и новый runtime.mjs получил бы их вместо своих.
  */
-export async function defaultInstallHost(root, { platform = process.platform } = {}) {
-  const hostDir = join(root, "console-host");
-  if (!consoleHostSupported(platform) || !existsSync(join(hostDir, "package-lock.json"))) return { skipped: true };
-  const url = pathToFileURL(join(hostDir, "runtime.mjs")).href;
-  const code = `const m = await import(${JSON.stringify(url)}); process.stdout.write(JSON.stringify(await m.installRuntime({ hostDir: ${JSON.stringify(hostDir)} })));`;
-  const { stdout } = await run(process.execPath, ["--input-type=module", "-e", code], { cwd: root, windowsHide: true, timeout: 900_000 });
-  return JSON.parse(String(stdout).trim().split(/\r?\n/).pop());
+export async function defaultInstallHost(ref, { root, git, dir, platform = process.platform }) {
+  if (!consoleHostSupported(platform) || !(await lockIn(git, ref, "console-host"))) return { skipped: true };
+  const src = join(dir, "src");
+  await exportTree(git, ref, src, ["console-host", "console-core"]);
+  const hostDir = join(src, "console-host");
+  const code = `const m = await import(${JSON.stringify(pathToFileURL(join(hostDir, "runtime.mjs")).href)});
+    const { basename, join } = await import("node:path");
+    const name = basename(m.runtimeDir(${JSON.stringify(hostDir)}));
+    if (!m.runtimeReady(join(${JSON.stringify(join(root, "console-host", "runtime"))}, name))) await m.installRuntime({ hostDir: ${JSON.stringify(hostDir)} });
+    process.stdout.write(JSON.stringify({ name, pid: process.pid }));`;
+  const { stdout } = await run(process.execPath, ["--input-type=module", "-e", code], { cwd: src, windowsHide: true, timeout: 900_000 });
+  const result = JSON.parse(String(stdout).trim().split(/\r?\n/).pop());
+  const ready = join(hostDir, "runtime", result.name);
+  const place = join(root, "console-host", "runtime", result.name);
+  if (existsSync(ready)) {
+    rmSync(place, { recursive: true, force: true }); // недоделанный остаток: готовый не переставлялся бы
+    mkdirSync(dirname(place), { recursive: true });
+    retryTransient(() => renameSync(ready, place), { attempts: 25, stepMs: 40, budgetMs: 10_000 });
+  }
+  return result;
 }
