@@ -49,5 +49,6 @@ assert.equal(readFileSync(join(data, "projects", "demo", "demo-bot", "session.id
 assert.ok(!existsSync(join(data, "agents")));
 const again = execFileSync(process.execPath, [join(app, "web-panel", "open.mjs"), "--print-url", "--no-supervisor"], { windowsHide: true, encoding: "utf8", timeout: 90_000 });
 assert.match(again, /http:\/\/127\.0\.0\.1:\d+/, "панель после переезда отвечает");
+assert.equal(execFileSync("git", ["status", "--porcelain"], { windowsHide: true, cwd: app, encoding: "utf8" }), "", "установка изменила файлы программы — она не сможет обновиться");
 console.log(`ok: ${base}`);
 process.exit(0);

@@ -31,10 +31,10 @@ export async function exportTree(git, ref, src, dirs) {
   await git([`--work-tree=${src}`, "checkout", "--quiet", ref, "--", ...dirs], { env: { GIT_INDEX_FILE: `${src}.index` } });
 }
 
-/** Метка «эти библиотеки поставило обновление id»: npm ci человека её сотрёт вместе с ними. */
+/** Метка «эти библиотеки знает обновление id» — в прежних и в новых: npm ci человека сотрёт её вместе с ними. */
 const MARK = ".liver-update";
 function isOurs(place, id) {
-  try { return readFileSync(join(place, MARK), "utf8") === id; } catch { return false; /* метки нет — не наши */ }
+  try { return readFileSync(join(place, MARK), "utf8") === id; } catch { return false; /* метки нет — поставил человек */ }
 }
 
 /**
@@ -59,7 +59,7 @@ function inlineLinks(modules) {
  * двумя файлами: её package.json может ссылаться на соседние. install(dir, cwd) — npm ci и своё.
  */
 export async function stageLibs({ root, git, id, ref, dir, install }) {
-  const { base, fresh } = libPaths(root, id, dir);
+  const { base, fresh, place } = libPaths(root, id, dir);
   const src = join(base, "src");
   await exportTree(git, ref, src, [dir]);
   await install(dir, join(src, dir));
@@ -68,6 +68,7 @@ export async function stageLibs({ root, git, id, ref, dir, install }) {
   rename(join(src, dir, "node_modules"), fresh);
   rmSync(src, { recursive: true, force: true });
   await flushTree(fresh);
+  if (existsSync(place)) writeFileSync(join(place, MARK), id);
 }
 
 /** Подменить: прежние — в old, новые — на место. Занято — исключение с busy: true. */
@@ -94,7 +95,7 @@ const freeName = (path) => (existsSync(path) ? `${path}-${randomBytes(4).toStrin
 export function restoreLibs(root, id, dir, { want = "old", moved = false } = {}) {
   const { fresh, old, place } = libPaths(root, id, dir);
   const taken = existsSync(place);
-  if (moved && taken && existsSync(old) && !isOurs(place, id)) return;
+  if (moved && taken && !isOurs(place, id)) return;
   const [from, aside] = want === "new" ? [fresh, old] : [old, fresh];
   if (!existsSync(from)) return;
   mkdirSync(dirname(place), { recursive: true });

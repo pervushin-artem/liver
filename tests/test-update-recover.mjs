@@ -285,7 +285,7 @@ test("правки человека после обрыва не пропада�
   const third = await broken();
   git(third.root, "checkout", "-q", "-f", "--detach", "v1.1.0");
   git(third.root, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "third");
-  for (const part of PARTS) { rmSync(join(third.root, part, "node_modules"), { recursive: true, force: true }); put(join(third.root, part, "node_modules", "version"), "свои\n"); }
+  for (const part of PARTS) { removeTestDir(join(third.root, part, "node_modules")); put(join(third.root, part, "node_modules", "version"), "свои\n"); }
   assert.equal((await resume(third)).code, 0);
   for (const part of PARTS) assert.equal(readFileSync(join(third.root, part, "node_modules", "version"), "utf8"), "свои\n");
 });
@@ -389,7 +389,7 @@ test("Windows: команда запуска при входе выполняе�
 
 test("человек сам поставил библиотеки после обрыва (npm ci): возвращаются прежние, место не помеха", async () => {
   const at = await broken();
-  for (const part of PARTS) { rmSync(join(at.root, part, "node_modules"), { recursive: true, force: true }); put(join(at.root, part, "node_modules", "version"), "libs 2, свои\n"); }
+  for (const part of PARTS) { removeTestDir(join(at.root, part, "node_modules")); put(join(at.root, part, "node_modules", "version"), "libs 2, свои\n"); }
   const { code, stderr } = await resume(at);
   assert.equal(code, 0, stderr);
   // Часть, до которой подмена не дошла, остаётся с тем, что поставил человек: прежних у обновления нет.

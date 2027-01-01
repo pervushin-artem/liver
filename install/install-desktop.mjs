@@ -143,7 +143,8 @@ export function install({ repo = REPO, platform = process.platform, log = consol
   if (!existsSync(RUNTIME_DIR) || !existsSync(electronBinary(appDir, platform))) {
     const npm = npmCommand(platform);
     log(t("install.desktop.electron"));
-    execFileSync(npm.program, ["install", "--no-audit", "--no-fund"], { windowsHide: true, cwd: appDir, stdio: "inherit", shell: npm.shell });
+    // --no-save: package-lock.json не переписывается — изменённый, он навсегда запретил бы обновления (update.dirty).
+    execFileSync(npm.program, ["install", "--no-save", "--no-audit", "--no-fund"], { windowsHide: true, cwd: appDir, stdio: "inherit", shell: npm.shell });
   }
   // Бывает, что npm не скачивает сам Electron (скрипты установки отключены) — докачать.
   if (!existsSync(electronBinary(appDir, platform))) execFileSync(process.execPath, [join(appDir, "node_modules", "electron", "install.js")], { windowsHide: true, stdio: "inherit" });
