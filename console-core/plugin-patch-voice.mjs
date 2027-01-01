@@ -2,6 +2,8 @@
 // кадров ролика (корень правок — console-core/plugin-reply-patch.mjs;
 // карта модулей — docs/ЧАТЫ.md, «Код правки плагина»).
 
+import { editResult } from "./plugin-patch-edits.mjs";
+
 // --- Голосовые -----------------------------------------------------------------
 // В общем режиме голосовое приходило агенту пометкой «(voice message)»: скачать и
 // расшифровать его агент должен был сам, а умели не все (роутер чатов и мост Codex
@@ -72,20 +74,10 @@ const VOICE_EDITS = [
 /** Расшифровка голосовых: якорь один и только один, иначе файл не трогается. */
 export function applyVoicePatch(source) {
   if (source.includes(VOICE_MARK)) return { text: source, state: "already" };
-  const eol = source.includes("\r\n") ? "\r\n" : "\n";
   const steps = source.includes(VOICE_V1_MARK) ? [VOICE_V1_TO_V2, VOICE_V2_TO_V3, VOICE_V3_TO_V4]
     : source.includes(VOICE_V2_MARK) ? [VOICE_V2_TO_V3, VOICE_V3_TO_V4]
       : source.includes(VOICE_V3_MARK) ? [VOICE_V3_TO_V4] : [VOICE_EDITS, VOICE_V2_TO_V3, VOICE_V3_TO_V4];
-  let out = source;
-  for (const edits of steps) {
-    for (const [from, to] of edits) {
-      const a = from.replaceAll("\n", eol);
-      const at = out.indexOf(a);
-      if (at < 0 || out.indexOf(a, at + 1) >= 0) return { text: source, state: "no-anchor" };
-      out = out.slice(0, at) + to.replaceAll("\n", eol) + out.slice(at + a.length);
-    }
-  }
-  return { text: out, state: steps[0] === VOICE_EDITS ? "patched" : "upgraded" };
+  return editResult(source, steps.flat(), steps[0] === VOICE_EDITS ? "patched" : "upgraded");
 }
 
 // --- Ролики: лист кадров и сам файл ----------------------------------------------
@@ -125,9 +117,5 @@ const MOTION_BLOCK = `  // ${MOTION_MARK} (agent-console/console-core/plugin-rep
 /** Ролики. Якорь один и только один, иначе файл не трогается. */
 export function applyMotionPatch(source) {
   if (source.includes(MOTION_MARK)) return { text: source, state: "already" };
-  const eol = source.includes("\r\n") ? "\r\n" : "\n";
-  const anchor = MOTION_ANCHOR.replaceAll("\n", eol);
-  const parts = source.split(anchor);
-  if (parts.length !== 2) return { text: source, state: "no-anchor" };
-  return { text: parts.join(MOTION_BLOCK.replaceAll("\n", eol) + anchor), state: "patched" };
+  return editResult(source, [[MOTION_ANCHOR, MOTION_BLOCK + MOTION_ANCHOR]]);
 }

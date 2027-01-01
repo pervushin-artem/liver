@@ -2,6 +2,8 @@
 // сверенный список доступа (корень правок — console-core/plugin-reply-patch.mjs;
 // карта модулей — docs/ЧАТЫ.md, «Код правки плагина»).
 
+import { editResult } from "./plugin-patch-edits.mjs";
+
 // Пауза по требованию Telegram (24.11.2026). На 429 Telegram отвечает «повторите через N
 // секунд», и каждый запрос раньше срока продлевает запрет. Цикл опроса плагина ждал
 // 1…15 с при запрете в 32 с и не выходил из него никогда: только что заведённый бот не
@@ -17,11 +19,7 @@ const FLOOD_INSERT = [
 
 export function applyFloodPatch(source) {
   if (source.includes(FLOOD_MARK)) return { text: source, state: "already" };
-  const eol = source.includes("\r\n") ? "\r\n" : "\n";
-  const anchor = FLOOD_ANCHOR.replaceAll("\n", eol);
-  const at = source.indexOf(anchor);
-  if (at < 0 || source.indexOf(anchor, at + 1) >= 0) return { text: source, state: "no-anchor" };
-  return { text: source.slice(0, at) + FLOOD_INSERT.replaceAll("\n", eol) + source.slice(at + anchor.length), state: "patched" };
+  return editResult(source, [[FLOOD_ANCHOR, FLOOD_INSERT]]);
 }
 
 // При 2FA плагин читает список доступа один раз за СВОЙ запуск, а сверен он при запуске
@@ -39,9 +37,5 @@ const ACCESS_TO = [
 
 export function applyAccessPatch(source) {
   if (source.includes(ACCESS_MARK)) return { text: source, state: "already" };
-  const eol = source.includes("\r\n") ? "\r\n" : "\n";
-  const anchor = ACCESS_FROM.replaceAll("\n", eol);
-  const parts = source.split(anchor);
-  if (parts.length !== 2) return { text: source, state: "no-anchor" };
-  return { text: parts.join(ACCESS_TO.replaceAll("\n", eol)), state: "patched" };
+  return editResult(source, [[ACCESS_FROM, ACCESS_TO]]);
 }

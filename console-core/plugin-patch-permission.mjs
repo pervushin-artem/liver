@@ -279,7 +279,6 @@ export function applyPermissionPatch(source, { dictionary = permissionDictionary
     base = applyEdits(base, typeof edits === "function" ? edits(base) : edits, { reverse: true });
     if (base === null) return { text: source, state: "no-anchor" };
   }
-  const out = applyEdits(base, permissionEdits(dictionary));
-  if (out === null) return { text: source, state: "no-anchor" };
-  return { text: out, state: base === source ? "patched" : "updated" };
+  const text = applyEdits(base, permissionEdits(dictionary));
+  return text === null ? { text: source, state: "no-anchor" } : { text, state: base === source ? "patched" : "updated" };
 }

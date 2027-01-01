@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { applyEdits } from "./plugin-patch-edits.mjs";
+import { applyEdits, eolOf } from "./plugin-patch-edits.mjs";
 
 /** Модуль ядра текстом для вставки: без export. import или export другого вида плагин не соберёт — отказ. */
 export function moduleText(name) {
@@ -22,7 +22,7 @@ export function moduleText(name) {
  * не трогается. install(block) — первая установка: новый текст или null (нет якоря).
  */
 export function applyEmbeddedBlock(source, { begin, end, block, placed, install }) {
-  const native = (text) => text.replaceAll("\n", source.includes("\r\n") ? "\r\n" : "\n");
+  const native = (text) => text.replaceAll("\n", eolOf(source));
   const from = source.indexOf(begin);
   if (from < 0) {
     const text = install(block);
@@ -111,7 +111,7 @@ export function applyTextSplitPatch(source) {
     begin: TEXT_SPLIT_BEGIN, end: TEXT_SPLIT_END, block: textSplitBlock(), placed: [CHUNK_CALL_TO],
     install: (block) => {
       // Тело chunk() плагина заменяется целиком — от заголовка до его «}».
-      const native = (text) => text.replaceAll("\n", source.includes("\r\n") ? "\r\n" : "\n");
+      const native = (text) => text.replaceAll("\n", eolOf(source));
       const from = source.indexOf(native(PLUGIN_CHUNK_HEAD));
       const close = native("\n}\n");
       const to = from < 0 ? -1 : source.indexOf(close, from);

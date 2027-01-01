@@ -17,6 +17,8 @@
 // - строки из сообщения проходят через safeName самого плагина: имя файла и текст
 //   задаёт отправитель, а meta попадает в тег <channel>.
 
+import { applyEdits } from "./plugin-patch-edits.mjs";
+
 export const PATCH_MARK = "agent-console: reply context";
 // Версия вставки. Поменялась — старая вставка вырезается и ставится новая: без этого
 // улучшение не доехало бы до уже дополненного плагина.
@@ -85,12 +87,7 @@ function stripOldPatch(source) {
 export function applyReplyPatch(source) {
   if (source.includes(BEGIN)) return { text: source, state: "already" };
   const hadOld = source.includes(`// ${PATCH_MARK}`);
-  if (hadOld) source = stripOldPatch(source);
-  // Файл может быть с CRLF: якорь ищется по строке без конца строки, вставка — тем же концом.
-  const eol = source.includes("\r\n") ? "\r\n" : "\n";
-  const anchor = ANCHOR.replace(/\n$/, eol);
-  const at = source.indexOf(anchor);
-  if (at < 0 || source.indexOf(anchor, at + 1) >= 0 || !source.includes("function safeName(")) return { text: source, state: "no-anchor" };
-  const insert = INSERT.replaceAll("\n", eol);
-  return { text: source.slice(0, at + anchor.length) + insert + source.slice(at + anchor.length), state: hadOld ? "updated" : "patched" };
+  const base = hadOld ? stripOldPatch(source) : source;
+  const text = base.includes("function safeName(") ? applyEdits(base, [[ANCHOR, ANCHOR + INSERT]]) : null;
+  return text === null ? { text: source, state: "no-anchor" } : { text, state: hadOld ? "updated" : "patched" };
 }

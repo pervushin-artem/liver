@@ -1,7 +1,7 @@
 // Правки server.ts Telegram-плагина Claude, которые грузят модули ядра по пути от лаунчера:
 // журнал чужих сообщений, отметка неразрешённых групп, «агент занят» и команды владельца /restart, /model, /effort (корень
 // правок — console-core/plugin-reply-patch.mjs; карта модулей — docs/ЧАТЫ.md, «Код правки плагина»).
-import { applyEdits } from "./plugin-patch-edits.mjs";
+import { applyEdits, editResult } from "./plugin-patch-edits.mjs";
 
 // --- Кто писал, кроме владельца ---------------------------------------------------
 // Таймер панели, письмо коллеге или расписание Claude Code, заведённые по просьбе участника
@@ -38,14 +38,7 @@ const agentConsoleForeign: any = await (async () => {
 
 export function applyForeignLogPatch(source) {
   if (source.includes(FOREIGN_LOG_MARK)) return { text: source, state: "already" };
-  const eol = source.includes("\r\n") ? "\r\n" : "\n";
-  let out = source;
-  for (const [from, to] of FOREIGN_LOG_EDITS) {
-    const parts = out.split(from.replaceAll("\n", eol));
-    if (parts.length !== 2) return { text: source, state: "no-anchor" };
-    out = parts.join(to.replaceAll("\n", eol));
-  }
-  return { text: out, state: "patched" };
+  return editResult(source, FOREIGN_LOG_EDITS);
 }
 
 // --- Группы, где бот есть, но не разрешены -------------------------------------------
@@ -81,14 +74,7 @@ function gate(ctx: Context): GateResult {
 
 export function applySeenGroupsPatch(source) {
   if (source.includes(SEEN_GROUPS_MARK)) return { text: source, state: "already" };
-  const eol = source.includes("\r\n") ? "\r\n" : "\n";
-  let out = source;
-  for (const [from, to] of SEEN_GROUPS_EDITS) {
-    const parts = out.split(from.replaceAll("\n", eol));
-    if (parts.length !== 2) return { text: source, state: "no-anchor" };
-    out = parts.join(to.replaceAll("\n", eol));
-  }
-  return { text: out, state: "patched" };
+  return editResult(source, SEEN_GROUPS_EDITS);
 }
 
 // --- Агент занят, человек ждёт ------------------------------------------------------
@@ -128,14 +114,7 @@ bot.api.config.use(async (prev, method, payload, signal) => {
 
 export function applyBusyPatch(source) {
   if (source.includes(BUSY_MARK)) return { text: source, state: "already" };
-  const eol = source.includes("\r\n") ? "\r\n" : "\n";
-  let out = source;
-  for (const [from, to] of BUSY_EDITS) {
-    const parts = out.split(from.replaceAll("\n", eol));
-    if (parts.length !== 2) return { text: source, state: "no-anchor" };
-    out = parts.join(to.replaceAll("\n", eol));
-  }
-  return { text: out, state: "patched" };
+  return editResult(source, BUSY_EDITS);
 }
 
 // --- Команды владельца в меню бота -------------------------------------------------
@@ -245,6 +224,5 @@ export function applyRestartPatch(source) {
   const upgrade = source.includes(RESTART_V1_MARK);
   const base = upgrade ? applyEdits(source, RESTART_V1_EDITS, { reverse: true }) : source;
   const text = base === null ? null : applyEdits(base, RESTART_EDITS);
-  if (text === null) return { text: source, state: "no-anchor" };
-  return { text, state: upgrade ? "upgraded" : "patched" };
+  return text === null ? { text: source, state: "no-anchor" } : { text, state: upgrade ? "upgraded" : "patched" };
 }

@@ -5,7 +5,7 @@
 
 import { CHAT_HISTORY_DESCRIPTION, CHAT_HISTORY_PROPERTIES } from "./chat-log.mjs";
 import { POLL_DESCRIPTION, POLL_PROPERTIES, STOP_POLL_DESCRIPTION } from "./telegram-poll.mjs";
-import { applyEdits } from "./plugin-patch-edits.mjs";
+import { editResult, eolOf } from "./plugin-patch-edits.mjs";
 
 // --- Переписка чата -------------------------------------------------------------
 // Агент видит чат глазами человека (chat-log.mjs): всё, что плагин отправил, берётся из ответа
@@ -79,14 +79,7 @@ bot.on('message_reaction', ctx => { agentConsoleChat?.reacted(ctx.messageReactio
 
 export function applyChatLogPatch(source) {
   if (source.includes(CHATLOG_MARK)) return { text: source, state: "already" };
-  const eol = source.includes("\r\n") ? "\r\n" : "\n";
-  let out = source;
-  for (const [from, to] of CHATLOG_EDITS) {
-    const parts = out.split(from.replaceAll("\n", eol));
-    if (parts.length !== 2) return { text: source, state: "no-anchor" };
-    out = parts.join(to.replaceAll("\n", eol));
-  }
-  return { text: out, state: "patched" };
+  return editResult(source, CHATLOG_EDITS);
 }
 
 // --- Описания инструментов всегда перед агентом ----------------------------------
@@ -99,7 +92,7 @@ export const ALWAYS_LOAD_MARK = "agent-console: always load v1";
 export const ALWAYS_LOAD_TOOLS = Object.freeze(["reply", "chat_history", "react", "download_attachment", "edit_message"]);
 export function applyAlwaysLoadPatch(source) {
   if (source.includes(ALWAYS_LOAD_MARK)) return { text: source, state: "already" };
-  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  const eol = eolOf(source);
   let first = true;
   const text = source.replace(new RegExp(`(\\{\\r?\\n {6}name: '(?:${ALWAYS_LOAD_TOOLS.join("|")})',)(\\r?\\n)`, "g"), (_, head, end) => {
     const mark = first ? ` // ${ALWAYS_LOAD_MARK} (agent-console/console-core/plugin-reply-patch.mjs)` : "";
@@ -176,9 +169,7 @@ const EDIT_V1_TO_V2 = [
 export function applyEditPatch(source) {
   if (source.includes(EDIT_MARK)) return { text: source, state: "already" };
   const update = source.includes(EDIT_V1_MARK);
-  const text = applyEdits(source, update ? EDIT_V1_TO_V2 : [...EDIT_V1_EDITS, ...EDIT_V1_TO_V2]);
-  if (text === null) return { text: source, state: "no-anchor" };
-  return { text, state: update ? "updated" : "patched" };
+  return editResult(source, update ? EDIT_V1_TO_V2 : [...EDIT_V1_EDITS, ...EDIT_V1_TO_V2], update ? "updated" : "patched");
 }
 
 // --- Опрос ----------------------------------------------------------------------
@@ -225,7 +216,7 @@ const POLL_CASES = `      // ${POLL_MARK} (agent-console/console-core/plugin-rep
 /** Опрос. Идёт после правок ленты чата и alwaysLoad: якоря — описание и ветка react. */
 export function applyPollPatch(source) {
   if (source.includes(POLL_MARK)) return { text: source, state: "already" };
-  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  const eol = eolOf(source);
   const edits = [
     [/ {4}\{\r?\n {6}name: 'react',\r?\n/g, POLL_TOOL_DEFS()],
     [/ {6}case 'react': \{\r?\n/g, POLL_CASES],

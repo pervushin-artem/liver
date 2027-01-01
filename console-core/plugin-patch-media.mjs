@@ -3,7 +3,7 @@
 // задаёт patchPluginServer (корень правок — console-core/plugin-reply-patch.mjs;
 // карта модулей — docs/ЧАТЫ.md, «Код правки плагина»).
 
-import { applyEdits } from "./plugin-patch-edits.mjs";
+import { editResult } from "./plugin-patch-edits.mjs";
 import { SAFE_INPUT_ARGS } from "./media-input.mjs";
 import { NOTE_EXTS } from "./video-note.mjs";
 import { ANIMATION_EXTS, PHOTO_EXTS, VIDEO_EXTS } from "./telegram-chat-actions.mjs";
@@ -30,15 +30,7 @@ const CAPTION_EDITS = [
 /** Подпись к файлу. Все якоря или ничего: частичная правка сломала бы отправку. */
 export function applyCaptionPatch(source) {
   if (source.includes(CAPTION_MARK)) return { text: source, state: "already" };
-  const eol = source.includes("\r\n") ? "\r\n" : "\n";
-  let out = source;
-  for (const [from, to] of CAPTION_EDITS) {
-    const a = from.replaceAll("\n", eol);
-    const at = out.indexOf(a);
-    if (at < 0 || out.indexOf(a, at + 1) >= 0) return { text: source, state: "no-anchor" };
-    out = out.slice(0, at) + to.replaceAll("\n", eol) + out.slice(at + a.length);
-  }
-  return { text: out, state: "patched" };
+  return editResult(source, CAPTION_EDITS);
 }
 
 // --- Видео ---------------------------------------------------------------------
@@ -200,23 +192,13 @@ const VIDEO_EDITS = [
 // Новая установка — v3 и тут же v4, v5, v6.
 export function applyVideoPatch(source) {
   if (source.includes(VIDEO_MARK)) return { text: source, state: "already" };
-  const eol = source.includes("\r\n") ? "\r\n" : "\n";
   const chain = [VIDEO_V2_TO_V3, VIDEO_V3_TO_V4, VIDEO_V4_TO_V5, VIDEO_V5_TO_V6];
   const steps = source.includes(VIDEO_V1_TO_CURRENT[0][0]) ? [VIDEO_V1_TO_CURRENT, ...chain]
     : source.includes(VIDEO_V2_MARK) ? chain
       : source.includes(VIDEO_V3_MARK) ? chain.slice(1)
         : source.includes(VIDEO_V4_MARK) ? chain.slice(2)
           : source.includes(VIDEO_V5_MARK) ? chain.slice(3) : [VIDEO_EDITS, ...chain.slice(1)];
-  let out = source;
-  for (const edits of steps) {
-    for (const [from, to] of edits) {
-      const a = from.replaceAll("\n", eol);
-      const at = out.indexOf(a);
-      if (at < 0 || out.indexOf(a, at + 1) >= 0) return { text: source, state: "no-anchor" };
-      out = out.slice(0, at) + to.replaceAll("\n", eol) + out.slice(at + a.length);
-    }
-  }
-  return { text: out, state: steps[0] === VIDEO_EDITS ? "patched" : "updated" };
+  return editResult(source, steps.flat(), steps[0] === VIDEO_EDITS ? "patched" : "updated");
 }
 
 // --- Кружок --------------------------------------------------------------------
@@ -275,15 +257,8 @@ const NOTE_EDITS = [
 
 export function applyNotePatch(source) {
   if (source.includes(NOTE_MARK)) return { text: source, state: "already" };
-  const eol = source.includes("\r\n") ? "\r\n" : "\n";
-  let out = source;
   const update = source.includes(NOTE_V1_MARK);
-  for (const [from, to] of update ? NOTE_V1_TO_V2 : [...NOTE_EDITS, ...NOTE_V1_TO_V2]) {
-    const parts = out.split(from.replaceAll("\n", eol));
-    if (parts.length !== 2) return { text: source, state: "no-anchor" };
-    out = parts.join(to.replaceAll("\n", eol));
-  }
-  return { text: out, state: update ? "updated" : "patched" };
+  return editResult(source, update ? NOTE_V1_TO_V2 : [...NOTE_EDITS, ...NOTE_V1_TO_V2], update ? "updated" : "patched");
 }
 
 // --- Альбом --------------------------------------------------------------------
@@ -343,15 +318,7 @@ const ALBUM_EDITS = [
 /** Альбом. Якоря — из правок подписи и видео, поэтому идёт после них; все якоря или ничего. */
 export function applyAlbumPatch(source) {
   if (source.includes(ALBUM_MARK)) return { text: source, state: "already" };
-  const eol = source.includes("\r\n") ? "\r\n" : "\n";
-  let out = source;
-  for (const [from, to] of ALBUM_EDITS) {
-    const a = from.replaceAll("\n", eol);
-    const at = out.indexOf(a);
-    if (at < 0 || out.indexOf(a, at + 1) >= 0) return { text: source, state: "no-anchor" };
-    out = out.slice(0, at) + to.replaceAll("\n", eol) + out.slice(at + a.length);
-  }
-  return { text: out, state: "patched" };
+  return editResult(source, ALBUM_EDITS);
 }
 
 // --- GIF анимацией ---------------------------------------------------------------
@@ -380,6 +347,5 @@ const ANIMATION_EDITS = [
 
 export function applyAnimationPatch(source) {
   if (source.includes(ANIMATION_MARK)) return { text: source, state: "already" };
-  const text = applyEdits(source, ANIMATION_EDITS);
-  return text === null ? { text: source, state: "no-anchor" } : { text, state: "patched" };
+  return editResult(source, ANIMATION_EDITS);
 }
