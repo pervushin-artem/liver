@@ -4,15 +4,17 @@
 
 import { execFileSync } from "node:child_process";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-import { isLockContention, writeFileAtomic } from "./fsutil.mjs";
+import { withFileLock } from "./file-lock.mjs";
+import { writeFileAtomic } from "./fsutil.mjs";
 import { windowsPowerShellEnv } from "./winps.mjs";
 import { TextError, translator } from "./i18n.mjs";
 import { securityDir } from "./paths.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 import { hasPosixModes } from "./platform/files.mjs";
+import { pidAlive } from "./platform/processes.mjs";
 
 export const FILES = {
   totp: "totp.json",
@@ -119,26 +121,15 @@ export function ensureSecurityDir(env = process.env) {
 // Код проверяют и веб-панель, и консольная команда; одобрения пишут они же и
 // лаунчер. Без блокировки два одновременных ввода одного кода оба прошли бы
 // проверку «шаг больше последнего», и защита от повтора не сработала бы.
+//
+// Замок — общий (file-lock.mjs): брошенный снимается строго один раз, свой — по жетону. Имя
+// файла и срок 10 с — те же, что у процессов прежней версии: она держит тот же файл пустым и
+// чужой снимает по этому же возрасту. Внутри — только правка файлов каталога security.
 
-function sleepSync(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
-
-export function withLock(env, fn) {
+/** alive — жив ли процесс, державший замок (подмена — для тестов гонки). */
+export function withLock(env, fn, { alive = pidAlive } = {}) {
   ensureSecurityDir(env);
-  const path = file(env, "lock");
-  const deadline = Date.now() + 5000;
-  let fd = null;
-  while (fd === null) {
-    try { fd = openSync(path, "wx"); }
-    catch (error) {
-      if (!isLockContention(error)) throw error;
-      // Блокировку упавшего процесса снимаем по возрасту: держат её миллисекунды.
-      try { if (Date.now() - statSync(path).mtimeMs > 10_000) rmSync(path, { force: true }); } catch { /* исчезла сама */ }
-      if (Date.now() > deadline) throw new TextError("guard.error.store_busy");
-      sleepSync(25);
-    }
-  }
-  try { return fn(); }
-  finally { closeSync(fd); rmSync(path, { force: true }); }
+  return withFileLock(file(env, "lock"), fn, { timeoutMs: 5000, staleMs: 10_000, alive, busy: () => new TextError("guard.error.store_busy") });
 }
 
 // --- Ключ подписи --------------------------------------------------------------

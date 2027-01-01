@@ -5,48 +5,103 @@
 // дал проверку alive) или по возрасту — staleMs на порядки дольше любого настоящего удержания.
 // Ждём со сроком: не дождались — исключение busy(), а не правка без замка.
 //
-// Протухший замок снимается переименованием: из двух ждущих его переименует ровно один, и
-// второй не удалит свежий замок первого. Снимает замок только его владелец — по своему
-// жетону в файле: замок, перехваченный как протухший, чужой finally не тронет.
+// Брошенный замок снимает ровно один ждущий, и только тот замок, который он счёл брошенным:
+// под замком на этот самый замок (<замок>.break-<жетон>) файл перечитывается и удаляется, если
+// жетон в нём прежний. Опоздавший увидит свежий замок и будет ждать. Чужой замок не
+// переименовывается и не возвращается на место: пока его нет, внутрь вошёл бы третий. Замок на
+// замок — такой же: брошенный снимается тем же порядком. Владелец снимает замок по своему
+// жетону, а продержав его долго — тоже под замком на замок: его могут в этот миг снимать.
+//
+// Имя файла и «создал файл — держу замок» — договор с процессами прежней версии, которые
+// работают, пока панель не перезапущена. Замок без жетона (пустой: прежняя версия или
+// процесс, упавший между созданием и записью) узнаётся по времени изменения.
 
 import { randomBytes } from "node:crypto";
-import { closeSync, mkdirSync, openSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
-import { isLockContention, readJsonOrDefault } from "./fsutil.mjs";
+import { isLockContention, isTransientFsError, retryTransient, stripBom } from "./fsutil.mjs";
 
 export const LOCK_STALE_MS = 30_000;
+/** Моложе — не снимать и после смерти владельца: файл мог только что смениться. */
+const DEAD_AFTER_MS = 200;
 
 function sleepSync(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
 
-function holderOf(lock) {
-  return readJsonOrDefault(lock, {}); // нечитаем или исчез — владельца не знаем
+function parseHolder(text) {
+  try { return JSON.parse(stripBom(text)) ?? {}; } catch { return {}; } // пустой или недописанный — владельца не знаем
 }
 
 /**
- * Одна попытка взять замок: { token } — взят; { again: true } — снят протухший, пробовать сразу;
- * {} — занят. alive(pid) — жив ли владелец замка (без неё — только возраст).
+ * Замок сейчас: { id, pid, age } или null — его нет (или миг не читается). Сначала содержимое,
+ * потом возраст: сменился между ними — возраст будет свежего, и замок не сочтут брошенным.
  */
-function takeLock(lock, { staleMs, alive }) {
-  const token = randomBytes(8).toString("hex");
+function lockState(lock) {
   try {
-    const fd = openSync(lock, "wx");
-    try { writeFileSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString(), token })); } finally { closeSync(fd); }
-    return { token };
+    const holder = parseHolder(retryTransient(() => readFileSync(lock, "utf8"), { attempts: 3, stepMs: 5 }));
+    const { mtimeMs } = statSync(lock);
+    return { id: holder.token ? String(holder.token) : `empty${Math.round(mtimeMs)}`, pid: holder.pid, age: Date.now() - mtimeMs };
   } catch (error) {
-    if (!isLockContention(error)) throw error;
-    const holder = holderOf(lock);
-    // Замок исчез сам — возраст 0: не снимать, а через паузу попробовать снова.
-    // Повтор в обход паузы и срока при постоянном отказе был бы вечным циклом.
-    let age = 0;
-    try { age = Date.now() - statSync(lock).mtimeMs; } catch { /* исчез — возраст 0 */ }
-    if (!((alive && holder.pid && !alive(holder.pid) && age > 200) || age > staleMs)) return {};
-    const aside = `${lock}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
-    try { renameSync(lock, aside); rmSync(aside, { force: true }); } catch { /* снял другой ждущий — пробуем взять */ }
-    return { again: true };
+    if (error?.code === "ENOENT" || isTransientFsError(error)) return null;
+    throw error;
   }
 }
-const dropLock = (lock, token) => { if (holderOf(lock).token === token) rmSync(lock, { force: true }); };
+
+const removeLock = (lock) => retryTransient(() => rmSync(lock, { force: true }), { attempts: 5, stepMs: 10 });
+
+/** Снять замок с жетоном id; → снят ли или уже сменился (тогда пробовать взять снова). */
+function breakLock(lock, id, rules) {
+  const breaker = `${lock}.break-${id.replace(/[^\w-]/g, "").slice(0, 64)}`;
+  const { token } = takeLock(breaker, rules);
+  if (!token) return false; // снимает другой
+  try {
+    if (lockState(lock)?.id === id) removeLock(lock);
+    return true;
+  } catch (error) {
+    if (!isLockContention(error)) throw error;
+    return false; // файл держат открытым: повторить после паузы
+  } finally { dropLock(breaker, token, rules); }
+}
+
+/**
+ * Одна попытка взять замок: { token } — взят; { again: true } — брошенный снят, пробовать
+ * сразу; {} — занят. rules — { staleMs, alive }; alive(pid) — жив ли владелец замка (без неё —
+ * только возраст).
+ */
+function takeLock(lock, rules) {
+  const token = randomBytes(8).toString("hex");
+  let fd;
+  try { fd = openSync(lock, "wx"); } catch (error) {
+    if (!isLockContention(error)) throw error;
+    const seen = lockState(lock);
+    // Исчез сам — через паузу попробовать снова: повтор в обход паузы и срока при постоянном
+    // отказе был бы вечным циклом.
+    if (!seen) return {};
+    const dead = rules.alive && seen.pid && !rules.alive(seen.pid) && seen.age > DEAD_AFTER_MS;
+    if (!dead && seen.age <= rules.staleMs) return {};
+    return breakLock(lock, seen.id, rules) ? { again: true } : {};
+  }
+  try {
+    try { writeFileSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString(), token })); } finally { closeSync(fd); }
+  } catch (error) {
+    removeLock(lock); // жетон не записался (нет места) — пустой замок не оставлять
+    throw error;
+  }
+  return { token };
+}
+
+function dropLock(lock, token, rules) {
+  try {
+    const now = lockState(lock);
+    if (now?.id !== token) return;
+    if (now.age > rules.staleMs / 2) breakLock(lock, token, rules);
+    else removeLock(lock);
+  } catch (error) {
+    // Файл держат открытым дольше повторов: работа под замком уже сделана, её итог не теряется,
+    // а замок снимут по возрасту.
+    if (!isLockContention(error)) throw error;
+  }
+}
 
 /**
  * Замок для работы дольше миллисекунд (асинхронной): занят — null сразу, без ожидания; взят —
@@ -54,9 +109,10 @@ const dropLock = (lock, token) => { if (holderOf(lock).token === token) rmSync(l
  */
 export function tryFileLock(lock, { staleMs, alive = null }) {
   mkdirSync(dirname(lock), { recursive: true });
+  const rules = { staleMs, alive };
   for (let attempt = 0; attempt < 3; attempt++) {
-    const { token, again } = takeLock(lock, { staleMs, alive });
-    if (token) return () => dropLock(lock, token);
+    const { token, again } = takeLock(lock, rules);
+    if (token) return () => dropLock(lock, token, rules);
     if (!again) return null;
   }
   return null;
@@ -64,19 +120,21 @@ export function tryFileLock(lock, { staleMs, alive = null }) {
 
 /**
  * fn() под замком lock. alive(pid) — жив ли владелец замка (без неё — только возраст);
- * busy() — ошибка «не дождались» (по умолчанию простая Error).
+ * busy() — ошибка «не дождались» (по умолчанию простая Error). Повторно войти под свой же
+ * замок нельзя: fn не зовёт того, что берёт его сам.
  */
 export function withFileLock(lock, fn, { timeoutMs = 10_000, staleMs = LOCK_STALE_MS, alive = null, busy = () => new Error(`file lock busy: ${lock}`) } = {}) {
   mkdirSync(dirname(lock), { recursive: true });
+  const rules = { staleMs, alive };
   const deadline = Date.now() + timeoutMs;
   let token;
   for (;;) {
-    const got = takeLock(lock, { staleMs, alive });
+    const got = takeLock(lock, rules);
     token = got.token;
     if (token) break;
     if (got.again) continue;
     if (Date.now() > deadline) throw busy();
     sleepSync(25);
   }
-  try { return fn(); } finally { dropLock(lock, token); }
+  try { return fn(); } finally { dropLock(lock, token, rules); }
 }
