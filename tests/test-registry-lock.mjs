@@ -4,7 +4,8 @@
 import "./fixtures/clean-agent-env.mjs";   // первым: окружение сессии агента не участвует
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -15,7 +16,7 @@ import { addAgent, addProject, emptyConfig, loadConfig, saveConfig, updateAgent,
 import { beginEnrollment, confirmEnrollment } from "../console-core/guard.mjs";
 import { applyCodexImport, planCodexImport } from "../console-core/migrate-codex.mjs";
 import { LIVER_MARKER, configPath, consoleHome, desktopDir } from "../console-core/paths.mjs";
-import { createClaudeAgent } from "../console-core/provision.mjs";
+import { createClaudeAgent, createProject } from "../console-core/provision.mjs";
 import { editAgent, editProject } from "../console-core/registry-edit.mjs";
 import { base32Decode, totp } from "../console-core/totp.mjs";
 import { undoJournal } from "../console-core/undo-journal.mjs";
@@ -84,11 +85,59 @@ test("updateRegistry: реестра нет — fn получает null и мо
   assert.deepEqual(loadConfig(path), emptyConfig());
 }));
 
-test("продукт пишет реестр только через updateRegistry", () => {
-  const files = execFileSync("git", ["ls-files", "-z", "*.mjs", "*.js", "*.cjs"], { cwd: REPO, encoding: "utf8", windowsHide: true }).split("\0").filter((f) => f && !f.startsWith("tests/"));
-  assert.ok(files.includes("web-panel/server-agents.mjs"), "обход видит продукт");
-  const users = files.filter((f) => /\bsaveConfig\b/.test(readFileSync(join(REPO, f), "utf8")));
-  assert.deepEqual(users, ["console-core/config.mjs"]);
+test("updateRegistry: замок сняли, пока fn работала, — запись не состоится", () => world(({ path, read }) => {
+  const before = readFileSync(path, "utf8");
+  assert.throws(() => updateRegistry((config) => {
+    writeFileSync(`${path}.lock`, JSON.stringify({ pid: process.pid, token: "чужой" }));
+    return addOther(config);
+  }, path), (e) => e.key === "registry.config.busy");
+  assert.equal(readFileSync(path, "utf8"), before);
+  assert.equal(JSON.parse(readFileSync(`${path}.lock`, "utf8")).token, "чужой", "чужой замок не снят");
+  assert.deepEqual(ids(read()), ["bot"]);
+}));
+
+test("новый проект: папка — до замка; не записался — пустая папка убрана, чужая цела", () => world(({ at, env, path, elsewhere, read }) => {
+  const original = fs.mkdirSync;
+  const make = (id, workDir, change = () => {}) => {
+    const hook = once(() => { assert.ok(!existsSync(`${path}.lock`), "замок реестра ещё не взят"); change(); });
+    fs.mkdirSync = (dir, ...rest) => { if (dir === workDir) hook(); return original(dir, ...rest); };
+    syncBuiltinESMExports();
+    try { return createProject({ id, name: "Новый", workDir }, { env }); } finally { fs.mkdirSync = original; syncBuiltinESMExports(); }
+  };
+  make("fresh", at("deep", "fresh"), () => elsewhere(addOther));
+  assert.ok(existsSync(at("deep", "fresh")));
+  assert.deepEqual([read().projects.map((p) => p.id), ids(read())], [["one", "two", "fresh"], ["bot", "other"]]);
+
+  const taken = () => elsewhere((c) => addProject(c, { id: "late", name: "Чужой", workDir: at("work", "two") }));
+  assert.throws(() => make("late", at("new", "late"), taken), (e) => e.key === "registry.project.exists");
+  assert.ok(!existsSync(at("new")), "созданное убрано");
+  assert.equal(read().projects.find((p) => p.id === "late").name, "Чужой");
+}));
+
+/** Пишет ли текст файл source: прямо или через переменную, в которую положен его путь. */
+function writesFile(text, source, write) {
+  const names = [...text.matchAll(new RegExp(`([$\\w]+)\\s*=\\s*[^\\n;]*?(?:${source})`, "g"))].map((m) => `${m[1].replace("$", "\\$")}(?![\\w])`);
+  return new RegExp(`${write}[^\\n]*?(?:${[source, ...names].join("|")})`).test(text);
+}
+
+test("реестр пишет только updateRegistry: ни saveConfig, ни запись файла мимо неё, ни сценарии PowerShell", () => {
+  const files = execFileSync("git", ["ls-files", "-z", "*.mjs", "*.js", "*.cjs", "*.ps1"], { cwd: REPO, encoding: "utf8", windowsHide: true }).split("\0").filter((f) => f && !f.startsWith("tests/"));
+  assert.ok(files.includes("web-panel/server-agents.mjs") && files.includes("panel/launch-all.ps1"), "обход видит продукт");
+  const js = [String.raw`\bconfigPath\(|(?<!model-server", )"config\.json"`, String.raw`\b(?:writeFile\w*|appendFile\w*|rename\w*|copyFile\w*|cpSync)\(`];
+  const ps = [String.raw`Get-AgentConsoleConfigPath|'config\.json'`, String.raw`(?:\b(?:Write-Utf8\w*|Set-Content|Add-Content|Out-File|Copy-Item|Move-Item)\b|::(?:WriteAll\w+|Move|Copy|Replace)\()`];
+  assert.ok(writesFile("writeFileAtomic(configPath(env), x)", ...js) && writesFile("const path = configPath(env);\nwriteFileAtomic(path, x)", ...js), "проверка видит запись");
+  assert.ok(writesFile("$p = Get-AgentConsoleConfigPath\nSet-Content $p $x", ...ps), "и в PowerShell");
+  const writers = files.filter((f) => {
+    const text = readFileSync(join(REPO, f), "utf8");
+    return f.endsWith(".ps1") ? writesFile(text, ...ps) : /\bsaveConfig\b/.test(text) || writesFile(text, ...js);
+  });
+  assert.deepEqual(writers.sort(), [
+    "console-core/config.mjs",
+    "install/migrate-legacy-launchers.ps1",   // разовый перенос: новый файл, -Force — при остановленной панели
+    "panel/agent-config.ps1",                 // заготовка первого запуска: готового не заменяет
+    "tools/measure-shadow.ps1",               // замер и снимки — во временном каталоге
+    "tools/readme-screenshots.mjs",
+  ]);
 });
 
 test("перенос папки проекта: агент, заведённый посреди переноса, остаётся в реестре", () => world(({ at, env, elsewhere, read }) => {

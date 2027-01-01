@@ -27,6 +27,7 @@
   "registry.config.not_saved": "registry not saved: {problems}",
   "registry.config.busy": "Another panel process is editing the registry right now. Try again in a few seconds.",
   "registry.config.conflict": "While this edit was running, “{id}” was changed in the registry from elsewhere. Nothing was overwritten: check the current state and try again.",
+  "registry.undo.agent_off": "The engine of agent “{id}” was not changed, and not everything could be put back: {paths}. The agent was left off. Close the programs that hold these files, move them back to where they were and turn the agent on. Cause of the failure: {error}",
   "registry.undo.partial": "The action failed, and not everything could be put back: {paths}. Close the programs that hold these files and move them back to where they were. Cause of the failure: {error}",
   "registry.project.exists": "project {id} already exists",
   "registry.project.no_workdir": "the project's working folder is not set",

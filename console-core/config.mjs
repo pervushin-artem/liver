@@ -20,7 +20,6 @@ import { checkId, idProblem } from "./ids.mjs";
 import { CLAUDE_LEGACY_MODELS, CLAUDE_MODELS, isClaudeModel } from "./claude-models.mjs";
 import { DEFAULT_ENGINE, ENGINES, ENGINE_TABLE, engineOf, isEngine } from "./engines.mjs";
 import { configPath, consoleHome, defaultPromptFile, resolveFromHome } from "./paths.mjs";
-import { pidAlive } from "./platform/processes.mjs";
 
 export const CONFIG_VERSION = 1;
 // Движки и их возможности — таблица console-core/engines.json (engines.mjs).
@@ -307,13 +306,17 @@ export function saveConfig(config, path = configPath()) {
  * замка и самой updateRegistry внутри fn не берут.
  */
 export function updateRegistry(fn, path = configPath()) {
-  return withFileLock(`${path}.lock`, () => {
+  const busy = () => new TextError("registry.config.busy");
+  return withFileLock(`${path}.lock`, (held) => {
     const before = loadConfig(path);
     const next = fn(before);
     if (!next) return before;
     const checked = checkedConfig(next);
-    return before && JSON.stringify(checked) === JSON.stringify(before) ? before : saveConfig(checked, path);
-  }, { alive: pidAlive, busy: () => new TextError("registry.config.busy") });
+    if (before && JSON.stringify(checked) === JSON.stringify(before)) return before;
+    // Простояли дольше срока замка, и его сняли: реестр мог измениться — не поверх.
+    if (!held()) throw busy();
+    return saveConfig(checked, path);
+  }, { busy });
 }
 
 // --- Проекты ------------------------------------------------------------------

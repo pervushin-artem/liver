@@ -5,9 +5,10 @@
 // реестра первой дала бы агента без токена и роли, который падает на старте.
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { addAgent, loadConfig, promptTemplate, updateAgent, updateRegistry, writePrompt } from "./config.mjs";
+import { addAgent, addProject, checkedConfig, emptyConfig, loadConfig, promptTemplate, updateAgent, updateRegistry, writePrompt } from "./config.mjs";
 import { accessPath, readAccess, withAllowedUser, writeAccess } from "./access.mjs";
 import { hasCodexToken, writeCodexToken } from "./codex-token.mjs";
 import { hasBotToken, isPlausibleBotToken, writeBotToken } from "./envfile.mjs";
@@ -15,9 +16,10 @@ import { engineOf } from "./engines.mjs";
 import { readConfig as readModelServerConfig } from "./model-server/index.mjs";
 import { deepseekAgentModel, recordDeepseekConsent } from "./deepseek.mjs";
 import { TextError, translator } from "./i18n.mjs";
-import { normalizeUserId } from "./ids.mjs";
+import { idFromName, normalizeUserId } from "./ids.mjs";
 import { placeNewAgent } from "./agent-place.mjs";
 import { agentStateDir, configPath } from "./paths.mjs";
+import { undoJournal } from "./undo-journal.mjs";
 
 /** Без 2FA список пишется прямо. При 2FA панель передаёт changeAccessApproved: посчитать,
  *  сверить, записать и подписать одно и то же, не перечитывая файл (L2, 01.12.2026). */
@@ -28,6 +30,24 @@ function closeIfNew(stateDir) {
   const fresh = !existsSync(accessPath(stateDir));
   if (fresh) writeAccess(stateDir, { dmPolicy: "disabled", allowFrom: [], groups: {}, pending: {} });
   return fresh;
+}
+
+/**
+ * Новый проект. Новичку достаточно названия: id выводится из него, папка — в agent-projects
+ * профиля. Папка создаётся до замка реестра (диск бывает сетевым), а не записался проект —
+ * пустая убирается.
+ */
+export function createProject(input, { env = process.env, path = configPath(env) } = {}) {
+  const found = loadConfig(path) ?? emptyConfig();
+  const id = String(input?.id ?? "").trim() || idFromName(input?.name, { taken: found.projects.map((p) => p.id), fallback: "project" });
+  const workDir = String(input?.workDir ?? "").trim() || join(env.USERPROFILE || homedir(), "agent-projects", id);
+  const withProject = (config) => addProject(config ?? emptyConfig(), { ...input, id, workDir }, { createDir: false });
+  const project = checkedConfig(withProject(found)).projects.find((p) => p.id === id);
+  const journal = undoJournal();
+  try {
+    journal.mkdir(project.workDir);
+    return updateRegistry(withProject, path);
+  } catch (error) { return journal.fail(error); }
 }
 
 /** Запись нового агента — поверх реестра с диска: id заняли или проект убрали, пока писались файлы, — отказ. */

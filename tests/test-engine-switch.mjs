@@ -1,7 +1,8 @@
 // Смена движка агента (console-core/engine-switch.mjs): тот же бот, люди, роль и история чата.
 import { AGENT_ENV } from "./fixtures/clean-agent-env.mjs";   // первым: окружение сессии агента не участвует
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -231,6 +232,47 @@ test("сбой посреди переноса Claude → Codex: сессия, �
     assert.equal(existsSync(codexTokenPath(s.claudeDir, { env: s.env })), false, "токен Codex убран");
     assert.equal(existsSync(s.codexDir), false);
     assert.deepEqual(loadConfig(registryOf(s)), registry, "агент снова включён");
+  } finally { s.cleanup(); }
+});
+
+/** run, пока переименование в to отказывает «занято» первые times раз. → сколько отказов было. */
+function whileBusy(to, times, run) {
+  const original = fs.renameSync;
+  let fired = 0;
+  fs.renameSync = (from, target) => {
+    if (target === to && fired < times) { fired += 1; throw Object.assign(new Error("EBUSY"), { code: "EBUSY" }); }
+    return original(from, target);
+  };
+  syncBuiltinESMExports();
+  try { run(); } finally { fs.renameSync = original; syncBuiltinESMExports(); }
+  return fired;
+}
+/** Смена, которую срывает последняя запись: агенту посреди переноса сменили проект. */
+const conflicting = (s) => () => switchAgentEngine("smm", "codex", { env: s.env, now: new Date(T0), ...s.tokens, writeToken: (dir, token) => {
+  s.tokens.writeToken(dir, token);
+  editRegistry(s, (c) => { c.projects.push({ ...c.projects[0], id: "work" }); c.agents[0].project = "work"; });
+} });
+
+test("каталог на обратном пути занят на миг — возвращается повтором, агент снова включён", () => {
+  const s = sandbox({ engine: "claude" });
+  try {
+    claudeAgent(s.claudeDir);
+    const fired = whileBusy(s.claudeDir, 3, () => assert.throws(conflicting(s), (e) => e.key === "registry.config.conflict"));
+    assert.equal(fired, 3);
+    assert.equal(readFileSync(join(s.claudeDir, "session.id"), "utf8"), "s-1");
+    assert.equal(existsSync(s.codexDir), false);
+    assert.equal(loadConfig(registryOf(s)).agents[0].enabled, true);
+  } finally { s.cleanup(); }
+});
+
+test("каталог не вернулся — агент остаётся выключенным, ошибка говорит, что и где", () => {
+  const s = sandbox({ engine: "claude" });
+  try {
+    claudeAgent(s.claudeDir);
+    whileBusy(s.claudeDir, Infinity, () => assert.throws(conflicting(s), (e) => e.key === "registry.undo.agent_off" && e.params.id === "smm" && e.params.paths === s.codexDir && e.cause.key === "registry.config.conflict"));
+    assert.equal(readFileSync(join(s.codexDir, "session.id"), "utf8"), "s-1", "остальное возвращено в самом каталоге");
+    const [agent] = loadConfig(registryOf(s)).agents;
+    assert.deepEqual([agent.engine, agent.enabled], ["claude", false]);
   } finally { s.cleanup(); }
 });
 

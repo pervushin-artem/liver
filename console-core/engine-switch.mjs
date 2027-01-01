@@ -216,15 +216,17 @@ export function switchAgentEngine(id, engine, { model, codex, consent = false, e
   let agent;
   let merged = [];
   try {
-    // Токен в формате Codex пишется первым, ещё на старом месте: шифрование отказывает чаще
-    // прочего, и тогда не сдвинуто ничего.
+    // Выключен в реестре на время переноса: ни сон, ни таймер не поднимут прежний движок. Шаг
+    // первый, поэтому возвращается последним — и только если вернулось всё остальное: агент без
+    // своего каталога завёл бы на его месте пустой и остался бы без токена и списка доступа.
+    updateRecord(id, path, (a) => ({ ...a, enabled: false }));
+    journal.add(path, (failed) => { if (!failed.length) updateRecord(id, path, (a) => ({ ...a, enabled: enabledAgain(a) })); });
+    // Токен в формате Codex — ещё на старом месте: шифрование отказывает чаще прочего, и тогда
+    // не сдвинуто ничего.
     if (codexToken) {
       journal.keep(codexTokenPath(from, { env }));
       writeToken(from, token, { env });
     }
-    // Выключен в реестре на время переноса: ни сон, ни таймер не поднимут прежний движок.
-    updateRecord(id, path, (a) => ({ ...a, enabled: false }));
-    journal.add(path, () => updateRecord(id, path, (a) => ({ ...a, enabled: enabledAgain(a) })));
 
     if (from !== to) {
       if (existsSync(to)) {
@@ -260,7 +262,7 @@ export function switchAgentEngine(id, engine, { model, codex, consent = false, e
       if (a.engine !== before.engine || a.project !== before.project) throw new TextError("registry.config.conflict", { id });
       return { ...switchedRecord(a, engine, { model, codex }), enabled: enabledAgain(a) };
     });
-  } catch (error) { journal.fail(error); }
+  } catch (error) { journal.fail(error, { key: "registry.undo.agent_off", params: { id } }); }
   for (const file of merged) { try { rmSync(file, { force: true }); } catch { /* занят — лишняя копия архива: повтор свёртка сведёт по номеру сообщения */ } }
   // Согласие на DeepSeek — у агента на нём; ушёл с него — ключ шлюза ему больше не выдаётся.
   if (engineOf(engine).modelSource === "api") recordDeepseekConsent(id, { env, now });

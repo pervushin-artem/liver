@@ -357,7 +357,13 @@ function New-SampleAgentConsoleConfig([string]$Path = (Get-AgentConsoleConfigPat
         })
         agents     = @()
     }
-    Write-Utf8NoBomAtomic $Path ((ConvertTo-Json -InputObject $sample -Depth 6) + "`n")
+    # Реестр правит и веб-панель (updateRegistry в console-core\config.mjs): завела первый проект
+    # раньше — её файл остаётся. Move готового не заменяет, в отличие от Write-Utf8NoBomAtomic.
+    $draft = '{0}.sample-{1}' -f $Path, ([guid]::NewGuid().ToString('N'))
+    Write-Utf8NoBomAtomic $draft ((ConvertTo-Json -InputObject $sample -Depth 6) + "`n")
+    try { [IO.File]::Move($draft, $Path) }
+    catch { if (-not (Test-Path -LiteralPath $Path)) { throw } }
+    finally { if (Test-Path -LiteralPath $draft) { Remove-Item -LiteralPath $draft -Force } }
 }
 
 # --- Аргумент командной строки для внешней программы -------------------------

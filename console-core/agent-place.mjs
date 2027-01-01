@@ -68,7 +68,7 @@ export function leftoverDir(agent, env = process.env) {
 export function moveAgentDir(from, to) {
   if (existsSync(to)) throw new TextError("registry.place.busy", { path: to });
   mkdirSync(dirname(to), { recursive: true });
-  try { renameSync(from, to); } catch (error) { throw new TextError("registry.place.locked", { path: from, error: error.code ?? error.message }); }
+  try { renameSync(from, to); } catch (error) { throw Object.assign(new TextError("registry.place.locked", { path: from, error: error.code ?? error.message }), { cause: error }); }
   // Папка проекта без агентов не нужна; непустая останется.
   try { rmdirSync(dirname(from)); } catch { /* в ней ещё кто-то есть */ }
 }

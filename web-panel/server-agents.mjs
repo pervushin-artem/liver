@@ -2,11 +2,10 @@
 // убрать; роль, токен бота и список доступа агента. Что расширяет досягаемость — под кодом 2FA.
 
 import { existsSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 
 import {
-  CODEX_SANDBOXES, addProject, checkAccessForEngine, createAgent, emptyConfig, idFromName, idProblem, leftoverDir, projectsRoot, readPrompt, removeAgent,
+  CODEX_SANDBOXES, checkAccessForEngine, createAgent, createProject, emptyConfig, idFromName, idProblem, leftoverDir, projectsRoot, readPrompt, removeAgent,
   saveAgentChanges, setAgentModel, updateProject, updateRegistry, withAllowedUser, withDmPolicy, withGroup, withoutAllowedUser, withoutGroup,
   writeBotToken, writeCodexToken, writePrompt,
 } from "../console-core/index.mjs";
@@ -83,13 +82,7 @@ export function createAgents({ env, tr, path, loadOrEmpty, findAgent }, { state,
     // перенос проекта в другую папку.
     ["POST", /^\/api\/projects$/, (body, _, session) => {
       elevateIfEnrolled(session);
-      updateRegistry((found) => {
-        const config = found ?? emptyConfig();
-        // Новичку достаточно названия: id выводится из него, папка — в agent-projects профиля.
-        const id = String(body?.id ?? "").trim() || idFromName(body?.name, { taken: config.projects.map((p) => p.id), fallback: "project" });
-        const workDir = String(body?.workDir ?? "").trim() || join(env.USERPROFILE || homedir(), "agent-projects", id);
-        return addProject(config, { ...body, id, workDir });
-      }, path);
+      createProject(body, { env, path });
       return state(session);
     }],
     ["PATCH", /^\/api\/projects\/([a-z0-9-]+)$/, (body, [id], session) => {

@@ -80,6 +80,15 @@ $claudeBots = @(
     $refused = $false
     try { & (Join-Path $repoRoot 'install\migrate-legacy-launchers.ps1') -LegacyRepo $legacy -OutHome $migrated | Out-Null } catch { $refused = $true }
     Assert-True 'существующий реестр без -Force не перезаписывается' $refused
+    # Заготовка первого запуска: нет реестра — появляется, завела его веб-панель раньше — её файл цел.
+    $sampleHome = Join-Path $root 'sample-home'
+    $sampleConfig = Join-Path $sampleHome 'config.json'
+    New-SampleAgentConsoleConfig $sampleConfig
+    Assert-Equal 'заготовка реестра читается' (Read-AgentConsoleConfig $sampleConfig).Projects[0].Id 'example'
+    [IO.File]::WriteAllText($sampleConfig, '{"version":1,"projects":[],"agents":[]}', $utf8)
+    New-SampleAgentConsoleConfig $sampleConfig
+    Assert-Equal 'готовый реестр заготовка не заменяет' ([IO.File]::ReadAllText($sampleConfig, $utf8)) '{"version":1,"projects":[],"agents":[]}'
+    Assert-Equal 'черновик заготовки убран' (@(Get-ChildItem -LiteralPath $sampleHome).Name -join ',') 'config.json'
     # Отказ — ключом словаря на языке панели (settings.json дома), а не фразой в коде.
     $migratedConfig = Join-Path ([IO.Path]::GetFullPath($migrated)) 'config.json'
     foreach ($lang in @('ru', 'en')) {
