@@ -26,7 +26,7 @@ async function withHome(run) {
   try {
     await run({
       env, home, said, path: panelSettingsPath(env),
-      open: () => readPanelSettings(env, { create: true, log: (text) => said.push(text) }),
+      open: (options) => readPanelSettings(env, { create: true, log: (text) => said.push(text), ...options }),
       aside: () => readdirSync(home).filter((name) => name.startsWith("web-panel.json.corrupt-")),
       language: (lang) => writeFileSync(join(home, "settings.json"), JSON.stringify({ language: lang })),
     });
@@ -90,8 +90,44 @@ test("в файле испорчено одно поле — второе ост
 test("файл не прочитать (занят, нет прав) — понятный отказ с кодом, файл не заменён", () => withHome(async ({ path, open, said, aside }) => {
   // Каталог на месте файла: чтение — EISDIR на любой системе и при любых правах.
   mkdirSync(path);
-  assert.throws(open, (error) => error.message === translator("en")("open.settings_unreadable", { path, code: "EISDIR" }));
+  assert.throws(() => open(), (error) => error.message === translator("en")("open.settings_unreadable", { path, code: "EISDIR" }));
   assert.deepEqual([readdirSync(path), said, aside()], [[], [], []]);
+}));
+
+test("новые настройки не записались — испорченный файл снова на месте, и следующий запуск берёт из него секрет", () => withHome(async ({ path, open, said, aside }) => {
+  const broken = JSON.stringify({ secret: SECRET, port: "x" });
+  writeFileSync(path, broken);
+  const t = translator("en");
+  const write = () => {
+    // О переносе уже сказано: оборвись работа здесь, владелец знает, где его файл.
+    assert.deepEqual(said, [t("open.settings_corrupt", { aside: join(path, "..", aside()[0]), port: DEFAULT_PORT })]);
+    throw Object.assign(new Error(`нет места ${SECRET}`), { code: "ENOSPC" });
+  };
+  assert.throws(() => open({ write }), (error) => error.message === t("open.settings_unreadable", { path, code: "ENOSPC" }));
+  assert.equal(readFileSync(path, "utf8"), broken);
+  assert.deepEqual([aside(), said[1], said.length], [[], t("open.settings_returned", { path }), 2]);
+  assert.deepEqual(open(), { secret: SECRET, port: DEFAULT_PORT });
+}));
+
+test("замок потерян, пока настройки создавались, — чужие настройки не затираются", () => withHome(async ({ home, path, env }) => {
+  writeFileSync(path, "{");
+  const other = { port: 50123, secret: SECRET };
+  // Фраза о переносе — между переносом и записью: здесь замок достаётся другому запуску, и он создаёт свои.
+  const log = () => { writeFileSync(join(home, "web-panel.lock"), JSON.stringify({ pid: process.pid, token: "other" })); writeFileSync(path, JSON.stringify(other)); };
+  assert.throws(() => readPanelSettings(env, { create: true, log }), (error) => error.message === translator("en")("open.settings_unreadable", { path, code: "EBUSY" }));
+  assert.deepEqual(readPanelSettings(env), other);
+}));
+
+test("сбой папки или замка назван своим путём, а не файлом настроек", () => withHome(async ({ env, home, open }) => {
+  writeFileSync(join(home, "web-panel.json"), "{");
+  // Папка данных — файл: каталог на его месте не создать на любой системе и при любых правах.
+  const blocked = join(home, "file");
+  writeFileSync(blocked, "");
+  const inside = join(blocked, "home");
+  const error = (() => { try { readPanelSettings({ ...env, AGENT_CONSOLE_HOME: inside }, { create: true, log: () => {} }); } catch (e) { return e; } return null; })();
+  assert.ok(error?.message.includes(blocked), error?.message);
+  assert.ok(!error.message.includes("web-panel.json"), error.message);
+  assert.equal(open().port, DEFAULT_PORT);
 }));
 
 test("несколько запусков разом — у всех один секрет", () => withHome(async ({ env, path }) => {
