@@ -20,7 +20,7 @@ import { gzipSync } from "node:zlib";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve, win32 } from "node:path";
+import { join, resolve } from "node:path";
 
 import { windowsProgram } from "./exec-search.mjs"; // и не искать программы в текущей папке
 import { windowsPowerShellEnv } from "../winps.mjs";
@@ -33,11 +33,6 @@ export const VIA_TASK_ARG = "--liver-via-task";
 const HIGH_INTEGRITY = 12288;
 /** Код Windows «Операция отменена пользователем» — человек сказал «Нет» в окне UAC. */
 export const DECLINED = 1223;
-
-/** Открыть ссылку браузером без прав администратора (через Проводник), а не от имени окна с правами. */
-export function unelevatedOpenCommand(url, env = process.env) {
-  return [win32.join(env.SystemRoot || env.windir || "C:\\Windows", "explorer.exe"), [url]];
-}
 
 /** Есть ли у этой системы повышение прав для панели. Только Windows. */
 export function elevationSupported(platform = process.platform) {

@@ -126,7 +126,7 @@ test("наружу — только https, http не на этот компью�
   const main = source("desktop/main.mjs");
   assert.match(main, /setWindowOpenHandler\(\(\{ url \}\) => \{\s*const target = externalUrl\(url\);\s*if \(target\) openOutside\(target\);\s*return \{ action: "deny" \};/);
   // Окно с правами администратора (Windows) открывает ссылку через Проводник: браузер — без прав.
-  assert.match(main, /function openOutside\(target\) \{\s*if \(!target\) return;\s*if \(!elevatedWindow\) \{ shell\.openExternal\(target\); return; \}\s*const \[program, args\] = unelevatedOpenCommand\(target\);/);
+  assert.match(main, /function openOutside\(target\) \{\s*if \(!target\) return;\s*if \(!elevatedWindow\) \{ shell\.openExternal\(target\); return; \}\s*openUrl\(target\)\.then\(\(opened\) => \{ if \(!opened\) shell\.openExternal\(target\); \}\);/);
   assert.doesNotMatch(main, /openExternal\(url\)/, "в браузер уходит только проверенный адрес");
   // Подключение ChatGPT в программе — без пустого окна about:blank в браузере.
   assert.match(source("web-panel/public/app-state.js"), /const tab = IN_LIVER_APP \? null : window\.open\("about:blank", "_blank"\);/);

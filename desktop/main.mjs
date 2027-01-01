@@ -39,7 +39,7 @@ import { createServerWatch, probeDelay } from "./server-watch.mjs";
 import { activeStopMark, startTimeInBackground } from "../console-core/panel-stop-mark.mjs";
 import { VIA_TASK_ARG, noteStartedByTask, processElevated, relaunchThroughTask } from "../console-core/elevation.mjs";
 import { appIconFile } from "../console-core/platform/desktop.mjs";
-import { unelevatedOpenCommand } from "../console-core/platform/elevation.mjs";
+import { openUrl } from "../console-core/platform/open-url.mjs";
 import { appMenuTemplate, contextTemplate, errorPage, externalUrl, macUninstallCommand, navigationAction, permissionAllowed, trayTemplate, windowTitle } from "./tray-menu.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -232,10 +232,7 @@ const elevatedWindow = processElevated();
 function openOutside(target) {
   if (!target) return;
   if (!elevatedWindow) { shell.openExternal(target); return; }
-  const [program, args] = unelevatedOpenCommand(target);
-  const child = spawn(program, args, { windowsHide: true, detached: true, stdio: "ignore" });
-  child.once("error", () => shell.openExternal(target)); // Проводник не запустился — хотя бы так
-  child.unref();
+  openUrl(target).then((opened) => { if (!opened) shell.openExternal(target); }); // Проводник не запустился — хотя бы так
 }
 
 // Проверочная копия (LIVER_TEST_REPORT) на экран не выходит никогда: второй запуск в тесте

@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import test from "node:test";
 
-import { DECLINED, TASK_FOLDER, VIA_TASK_ARG, applyTasks, legacyAutostartLink, elevatedScript, elevationSupported, markStarted, parseTask, parseToken, queryTask, readToken, runTask, startedMarkFile, tasksScript, taskNames, taskXml, unelevatedOpenCommand, waitStarted } from "../console-core/platform/elevation.mjs";
+import { DECLINED, TASK_FOLDER, VIA_TASK_ARG, applyTasks, legacyAutostartLink, elevatedScript, elevationSupported, markStarted, parseTask, parseToken, queryTask, readToken, runTask, startedMarkFile, tasksScript, taskNames, taskXml, waitStarted } from "../console-core/platform/elevation.mjs";
 import { elevationFacts, elevationOff, elevationState, launchDecision, relaunchTarget, relaunchThroughTask, removeTasks, setAutostartTask, setElevation, tasksPlan } from "../console-core/elevation.mjs";
 import { readRunAsAdmin, translator } from "../console-core/i18n.mjs";
 import { runElevationCommand } from "../install/elevation.mjs";
@@ -177,10 +177,6 @@ test("метка «программа задачи поднялась»: жда�
     assert.equal(waitStarted(name, 4000, { ...timing, timeoutMs: 1000 }), true);
     assert.notEqual(startedMarkFile(name, dir), startedMarkFile(`${name}-logon`, dir));
   } finally { removeTestDir(dir); }
-});
-
-test("ссылка из окна с правами — через Проводник Windows (браузер без прав)", () => {
-  assert.deepEqual(unelevatedOpenCommand("https://example.org/a", { SystemRoot: "C:\\Windows" }), ["C:\\Windows\\explorer.exe", ["https://example.org/a"]]);
 });
 
 test("решение запуска: через задачу — только когда права нужны другие, задача наша и даёт их; запуск задачей — никогда", () => {
