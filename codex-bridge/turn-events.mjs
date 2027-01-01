@@ -13,8 +13,8 @@ import { writeTurnOrigin } from "./turn-origin.mjs";
 export function createTurnEvents(bridge) {
   const { busyNotice, chatStatus, localModel, perChat, slots, state, stateDir, streamedItemsEver } = bridge;
   const {
-    afterChatTurn, anyActiveTurn, applyLimit, endConsoleStream, handleCompletedItem, pumpInputs, saveState,
-    slotNotSaved, stateNotSaved, streamConsole, trackTurnFinalization,
+    afterChatTurn, anyActiveTurn, applyLimit, endConsoleStream, handleCompletedItem, loginAccepted, pumpInputs,
+    saveState, slotNotSaved, stateNotSaved, streamConsole, trackTurnFinalization,
   } = late(bridge, "мост Codex");
 
   // Помощники (helper-threads.mjs): пока они работают, агент не свободен и со своим законченным ходом.
@@ -96,14 +96,12 @@ export function createTurnEvents(bridge) {
     // Общий слот записывается с состоянием моста ниже, слот чата — своим файлом.
     if (slot.key !== SHARED_SLOT) void slots.save(slot).catch(slotNotSaved);
     state.finalizingTurnIds = [...new Set([...state.finalizingTurnIds, turn.id])];
-    // Ход прошёл — значит авторизация рабочая. Признак снимаем здесь, по ФАКТУ успеха,
-    // а не по перезапуску моста: перезапуск разлогин не чинит и снимать метку не вправе.
-    if (state.authFailure) {
-      state.authFailure = null;
-      console.log("[auth] Авторизация восстановлена.");
+    // Ход прошёл — значит вход рабочий и лимита подписки нет. Метки снимаются по ФАКТУ успеха, а не по
+    // перезапуску моста: тот разлогин не чинит. У неудачного хода о них решает finalizeTurn.
+    if (turn.status === "completed") {
+      loginAccepted();
+      if (clearUsageLimit(state)) console.log("[лимит] Лимит ChatGPT восстановился.");
     }
-    // Лимит подписки снимается так же — по успешному ходу (у неудачного его ставит finalizeTurn).
-    if (turn.status === "completed" && clearUsageLimit(state)) console.log("[лимит] Лимит ChatGPT восстановился.");
     stopTurnTimers(context);
     trackTurnFinalization(context, turn);
     pumpInputs();

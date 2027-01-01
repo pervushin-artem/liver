@@ -25,8 +25,8 @@ export function composeInput(input, message, { ownerUserId, reactions = "", head
 export function createAgentInput(bridge) {
   const { accessGate, inputQueue, ownerUserId, restart, restartPlan, runtime, slots, state } = bridge;
   const {
-    errorForOwner, limitForOwner, noteAuthFailure, pumpInputs, reportTrouble, saveState,
-    scheduleRestart, sendText, slotKeyFor, stateNotSaved, submitToCodex,
+    errorForOwner, limitForOwner, loginAccepted, noteAuthFailure, pumpInputs, reportTrouble,
+    saveState, scheduleRestart, sendText, slotKeyFor, stateNotSaved, submitToCodex,
   } = late(bridge, "мост Codex");
 
   let submitChain = Promise.resolve();
@@ -50,9 +50,9 @@ export function createAgentInput(bridge) {
 
   async function reportSubmitFailure(chatId, messageId, error) {
     console.error(`[submit] ${formatError(error)}`);
-    if (noteAuthFailure(error)) await saveState().catch(stateNotSaved);
     const limit = noteUsageLimit(state, formatError(error));
-    if (limit) await saveState().catch(stateNotSaved);
+    if (limit) loginAccepted();
+    if (limit || noteAuthFailure(error)) await saveState().catch(stateNotSaved);
     await reportTrouble(chatId, messageId, limit ? limitForOwner(limit) : errorForOwner(error)).catch(() => { /* сам сбой уже в журнале строкой выше */ });
   }
 

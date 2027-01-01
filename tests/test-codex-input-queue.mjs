@@ -20,6 +20,7 @@ import { createOwnerErrors } from "../codex-bridge/owner-errors.mjs";
 import { createStreamedItems } from "../codex-bridge/streamed-items.mjs";
 import { createTurnConsole } from "../codex-bridge/turn-console.mjs";
 import { createTurnEvents } from "../codex-bridge/turn-events.mjs";
+import { createTurnFinalization } from "../codex-bridge/turn-finalization.mjs";
 import { createTurnItems } from "../codex-bridge/turn-items.mjs";
 import { TURN_ORIGIN_FILE } from "../codex-bridge/turn-origin.mjs";
 import { createTurns } from "../codex-bridge/turns.mjs";
@@ -30,7 +31,8 @@ mock.timers.enable({ apis: ["setInterval"] });
 const stateDir = mkdtempSync(join(tmpdir(), "codex-input-queue-"));
 after(() => { mock.timers.reset(); removeTestDir(stateDir); });
 
-function bridge({ denied = new Set() } = {}) {
+/** finalization — конец хода настоящий (turn-finalization.mjs), иначе — запись, что он начат. */
+function bridge({ denied = new Set(), finalization = false } = {}) {
   const t = { calls: [], sent: [], finalized: [], answers: [], disk: null, steer: async () => ({}), denied };
   let turns = 0;
   const state = { queuedInputs: [], startingInput: null, activeTurnId: null, finalizingTurnIds: [], authFailure: null };
@@ -62,6 +64,10 @@ function bridge({ denied = new Set() } = {}) {
   // Значения и подставное — из b, модули — настоящие, функции модулей моста — при вызове (как late).
   Object.assign(b, { perChat: false, turnLimit: 1, streamedItemsEver: createStreamedItems(), finalizationTasks: new Set(), chatStatus: null });
   for (const create of [createChatQueue, createAppServerLifecycle, createTurns, createTurnEvents, createTurnItems, createTurnConsole, createAgentInput, createShutdown, createOwnerErrors]) Object.assign(b, create(b));
+  if (finalization) Object.assign(b, {
+    groupSendVerdict: () => ({ ok: true }), groupSent() {}, sendLongText: b.sendText,
+    deliverFiles: async () => ({ sent: 0, skipped: 0, errors: [] }),
+  }, createTurnFinalization(b));
   b.slots.ensure(SHARED_SLOT).threadId = "th";
   const quiet = { log: console.log, warn: console.warn, error: console.error };
   const silent = (fn) => async (...args) => {
@@ -69,6 +75,7 @@ function bridge({ denied = new Set() } = {}) {
     try { return await fn(...args); } finally { Object.assign(console, quiet); }
   };
   t.accept = silent((chatId, messageId, text, options) => b.runLifecycleTransition(() => b.acceptInput(chatId, messageId, [{ type: "text", text }], options)));
+  t.submitFailed = silent((error) => b.reportSubmitFailure("A", 99, error));
   t.complete = (id) => {
     for (const name of Object.keys(quiet)) console[name] = () => {};
     try { b.handleCodexNotification({ method: "turn/completed", params: { threadId: "th", turn: { id } } }); } finally { Object.assign(console, quiet); }
@@ -115,6 +122,40 @@ test("отметка «ход не владельца» не записалас�
   t.complete("turn-1");
   assert.ok(!existsSync(mark), "ход кончился — отметка снята");
   await t.settle();
+});
+
+test("метку «нужен вход» ставит разлогин, снимает только принятый сервером вход: завершённый ход или лимит подписки", async () => {
+  const LIMIT = "You've hit your usage limit. Try again in 2 hours 13 minutes.";
+  const t = bridge({ finalization: true });
+  const marked = () => Boolean(t.state().authFailure);
+  let turn = 0;
+  const finish = async (status, message) => {
+    await t.accept("A", ++turn, "сообщение");
+    t.notify("turn/completed", { threadId: "th", turn: { id: `turn-${turn}`, status, ...(message ? { error: { message } } : {}) } });
+    await t.settle();
+  };
+  await finish("failed", "Your refresh token was revoked. Please log out and sign in again.");
+  assert.ok(marked(), "разлогин узнан");
+  await finish("interrupted");
+  assert.ok(marked(), "прерванный ход о входе ничего не говорит");
+  await finish("failed", "stream disconnected before completion");
+  assert.ok(marked(), "сбой сети — тоже");
+  await t.submitFailed(Object.assign(new Error("app-server не ответил"), { appServerKind: "timeout" }));
+  assert.ok(marked(), "и сбой app-server");
+  assert.equal(JSON.parse(t.disk).authFailure.message.includes("revoked"), true, "метка — на диске, причина прежняя");
+
+  // Человек вошёл заново и пишет агенту: метка мешать ходу не должна и снимается его итогом.
+  await finish("completed");
+  assert.ok(!marked() && JSON.parse(t.disk).authFailure === null, "ход прошёл");
+  await finish("failed", "401 Unauthorized");
+  assert.ok(marked());
+  await finish("failed", LIMIT);
+  assert.ok(!marked() && t.state().usageLimit, "вход принят, упёрся в лимит: агент — «лимит», а не «нужен вход»");
+  assert.equal(JSON.parse(t.disk).authFailure, null);
+  await t.submitFailed(new Error("401 Unauthorized"));
+  assert.ok(marked());
+  await t.submitFailed(new Error(LIMIT));
+  assert.ok(!marked() && JSON.parse(t.disk).authFailure === null, "лимит на передаче сообщения — то же");
 });
 
 test("помощник агента: его ответ и конец хода — не ответ агента; пока он работает, агент занят", async () => {

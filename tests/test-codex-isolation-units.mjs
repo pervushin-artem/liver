@@ -183,7 +183,7 @@ test("мост: изоляция проверяется до первого хо
   const dispatch = bridgeFile("telegram-dispatch.mjs");
   const handle = dispatch.slice(dispatch.indexOf("async function handleUpdate"), dispatch.indexOf("async function reportInterruptedDispatches"));
   // Личка и группы — одно правило плагина (gateMessage): список, «только по упоминанию».
-  const gate = handle.search(/if \(accessGate\.gate\(message, runtime\.botUsername\) !== "deliver"\) \{[^}]*\}?[^}]*\$\{chatId\}`\);\s*return;/);
+  const gate = handle.search(/if \(accessGate\.gate\(message, runtime\.botUsername\) !== "deliver"\) \{\s*console\.warn\([^\n]*\);\s*return;/);
   assert.ok(gate > 0, "не допущенный — дальше не идёт");
   for (const next of ["await handleGroupMessage(", "await handlePrivateMessage("]) {
     assert.ok(handle.indexOf(next) > gate, `доступ проверен раньше, чем ${next}`);

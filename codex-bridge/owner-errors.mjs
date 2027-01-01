@@ -18,7 +18,7 @@ const AUTH_FAILURE_PATTERNS = [
   /please (?:run )?(?:codex )?login/i,
   /unauthorized/i,
   /invalid[ _-]?api[ _-]?key/i,
-  /401/,
+  /\b401\b/,
 ];
 
 export function isAuthFailure(error) {
@@ -30,7 +30,10 @@ export function isAuthFailure(error) {
 export function createOwnerErrors(bridge) {
   const { local, localModel, state } = bridge;
 
-  // Отметить/снять разлогин в state. Возвращает true, если состояние изменилось.
+  // Метку «нужен вход» ставит узнанный разлогин, а снимает только доказательство, что сервер принял
+  // вход (loginAccepted): сбой сети, app-server или прерванный ход о входе ничего не говорят.
+
+  /** Отметить разлогин в state. Возвращает true, если состояние изменилось. */
   function noteAuthFailure(error) {
     // Агент на локальной модели входа не имеет: 401 — это отозванный ключ шлюза. Новый ключ мост
     // возьмёт к следующему ходу сам; метки «нужен вход» для панели нет.
@@ -38,16 +41,18 @@ export function createOwnerErrors(bridge) {
       if (isAuthFailure(error)) local.keyStale = true;
       return false;
     }
-    const failed = isAuthFailure(error);
+    if (!isAuthFailure(error)) return false;
     const already = Boolean(state.authFailure);
-    if (failed) {
-      state.authFailure = { at: new Date().toISOString(), message: formatError(error).slice(0, 300) };
-      if (!already) console.error("[auth] Авторизация Codex недействительна — нужен повторный вход оператора.");
-    } else if (already) {
-      state.authFailure = null;
-      console.log("[auth] Авторизация восстановлена.");
-    }
-    return failed !== already;
+    state.authFailure = { at: new Date().toISOString(), message: formatError(error).slice(0, 300) };
+    if (!already) console.error("[auth] Авторизация Codex недействительна — нужен повторный вход оператора.");
+    return !already;
+  }
+
+  /** Сервер принял вход: ход завершён или отказ — лимит подписки (его считают только вошедшему). */
+  function loginAccepted() {
+    if (!state.authFailure) return;
+    state.authFailure = null;
+    console.log("[auth] Авторизация восстановлена.");
   }
 
   let lastLoginHelpAt = 0;
@@ -74,6 +79,6 @@ export function createOwnerErrors(bridge) {
   }
 
   return {
-    errorForOwner, limitForOwner, noteAuthFailure,
+    errorForOwner, limitForOwner, loginAccepted, noteAuthFailure,
   };
 }

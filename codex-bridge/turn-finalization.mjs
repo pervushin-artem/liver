@@ -15,7 +15,7 @@ function claimsAttachment(text) {
 export function createTurnFinalization(bridge) {
   const { engineCaps, finalizationTasks, slots, state } = bridge;
   const {
-    deliverFiles, errorForOwner, groupSendVerdict, groupSent, limitForOwner, noteAuthFailure,
+    deliverFiles, errorForOwner, groupSendVerdict, groupSent, limitForOwner, loginAccepted, noteAuthFailure,
     noteDroppedFinal, ownerChat, reportTrouble, saveState, sendLongText, sendText, slotNotSaved,
     stateNotSaved,
   } = late(bridge, "мост Codex");
@@ -92,9 +92,10 @@ export function createTurnFinalization(bridge) {
 
     if (turn.status === "failed") {
       const failure = turn.error?.message ?? "неизвестная ошибка";
-      if (noteAuthFailure(failure)) await saveState().catch(stateNotSaved);
       const limit = noteUsageLimit(state, failure);
+      if (!limit && noteAuthFailure(failure)) await saveState().catch(stateNotSaved);
       if (limit) {
+        loginAccepted();
         // Чат «сессии на чат» — «ЛИМИТ» до срока (status.json), как у роутера Claude.
         const limited = slots.get(context.slotKey);
         if (limited) limited.limit = limit;

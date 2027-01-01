@@ -33,6 +33,7 @@ check("строка, а не Error", isAuthFailure("unauthorized"));
 
 console.log("Обычные сбои разлогином НЕ считаются:");
 // Иначе панель молча перестанет будить агента там, где пробуждение помогает.
+check("401 внутри другого числа", !isAuthFailure(new Error("connect ECONNREFUSED 127.0.0.1:14010")));
 check("лимит запросов", !isAuthFailure(new Error("429 Too Many Requests")));
 check("перегрузка", !isAuthFailure(new Error("529 Overloaded, please retry")));
 check("обрыв соединения", !isAuthFailure(new Error("socket hang up")));
