@@ -5,7 +5,7 @@
 // очередью (chat-queue.mjs) — собранные, как в корне bridge.mjs, с подставным app-server.
 import test, { after, mock } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,6 +21,7 @@ import { createStreamedItems } from "../codex-bridge/streamed-items.mjs";
 import { createTurnConsole } from "../codex-bridge/turn-console.mjs";
 import { createTurnEvents } from "../codex-bridge/turn-events.mjs";
 import { createTurnItems } from "../codex-bridge/turn-items.mjs";
+import { TURN_ORIGIN_FILE } from "../codex-bridge/turn-origin.mjs";
 import { createTurns } from "../codex-bridge/turns.mjs";
 
 // Настоящий таймер «печатает…» потерянного хода подвесил бы тест вместо провала.
@@ -97,6 +98,23 @@ test("сообщение из другого чата ждёт своего хо
   assert.deepEqual(t.calls.slice(2), [["start", "turn-2", "вопрос Б"], ["steer", "turn-2", "ещё от Б"]]);
   assert.deepEqual(t.finalized, [["turn-1", "A", 3], ["turn-2", "B", 4]]);
   assert.deepEqual([t.state().queuedInputs, t.state().startingInput], [[], null]);
+});
+
+test("отметка «ход не владельца» не записалась: чужое сообщение в ход не попадает — ни первое, ни следующее", async () => {
+  const t = bridge({ denied: new Set(["чужой"]) });
+  const mark = join(stateDir, TURN_ORIGIN_FILE);
+  await t.accept("A", 1, "задача владельца");
+  mkdirSync(mark); // на месте файла — папка: запись отметки не удаётся
+  await assert.rejects(t.accept("A", 2, "первое", { senderId: "чужой" }));
+  await assert.rejects(t.accept("A", 3, "второе", { senderId: "чужой" }));
+  assert.equal(t.calls.length, 1, "без отметки модель чужого не видит");
+  rmSync(mark, { recursive: true });
+  await t.accept("A", 4, "третье", { senderId: "чужой" });
+  assert.deepEqual(t.calls.at(-1), ["steer", "turn-1", "третье"]);
+  assert.ok(existsSync(mark));
+  t.complete("turn-1");
+  assert.ok(!existsSync(mark), "ход кончился — отметка снята");
+  await t.settle();
 });
 
 test("помощник агента: его ответ и конец хода — не ответ агента; пока он работает, агент занят", async () => {

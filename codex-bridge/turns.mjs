@@ -56,8 +56,9 @@ export function createTurns(bridge) {
   /** Сообщение — в идущий ход turn. Пока идёт запрос, ход может завершиться и ход слота — смениться. */
   async function steerTurn(turn, messageId, input, foreign) {
     // Сообщение не владельца в ходе владельца — и весь ход уже не его: отметка до того, как
-    // модель увидит сообщение.
-    if (foreign && !turn.foreign) { turn.foreign = true; markTurnOrigin(turn); }
+    // модель увидит сообщение. Не записалась — ход остаётся владельца, и следующее такое
+    // сообщение запишет её снова, а не пройдёт без отметки.
+    if (foreign && !turn.foreign) { markTurnOrigin({ chatId: turn.chatId, foreign: true }); turn.foreign = true; }
     try {
       await rpc("turn/steer", {
         threadId: turn.threadId,
