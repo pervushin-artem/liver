@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -55,6 +55,16 @@ test("readJsonOrDefault: нет, не читается или испорчен �
   assert.deepEqual(readJsonOrDefault(f.broken, { x: 1 }), { x: 1 });
   assert.equal(readJsonOrDefault(f.folder), null);
   assert.ok(existsSync(f.broken) && !readdirSync(dir).some((n) => n.includes(".corrupt-")), "испорченный не отложен");
+}));
+
+test("readJsonState: испорчен дважды в одну миллисекунду — оба отложенных целы", () => withDir((f) => {
+  const now = () => new Date(Date.UTC(2026, 11, 1));
+  const kept = [];
+  for (const text of ["{первый", "{второй"]) {
+    writeFileSync(f.broken, text);
+    readJsonState(f.broken, { now, onCorrupt: ({ aside }) => kept.push(aside) });
+  }
+  assert.deepEqual(kept.map((path) => readFileSync(path, "utf8")), ["{первый", "{второй"]);
 }));
 
 test("readJsonState: испорченный откладывается рядом, а прочие смыслы — нет", () => withDir((f, dir) => {

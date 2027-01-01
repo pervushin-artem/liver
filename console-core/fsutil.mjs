@@ -8,7 +8,7 @@
 // Кодировка — UTF-8 БЕЗ метки порядка байт: JSON.parse в плагине падает на BOM,
 // а разбор .env видит его частью имени первой переменной.
 
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { randomBytes } from "node:crypto";
 
@@ -98,9 +98,13 @@ export function readJsonOrDefault(path, fallback = null) {
 }
 
 /** Имя, под которое откладывается испорченный файл: <имя>.corrupt-<время UTC без двоеточий>.
- *  Двоеточий нет — на Windows они в имени файла запрещены. */
+ *  Двоеточий нет — на Windows они в имени файла запрещены. Имя уже занято (испорчен дважды за
+ *  миллисекунду) — следующая: отложенный прежде не затирается. */
 export function corruptAsidePath(path, now = new Date()) {
-  return `${path}.corrupt-${now.toISOString().replace(/[:.]/g, "-")}`;
+  for (let at = now.getTime(); ; at++) {
+    const aside = `${path}.corrupt-${new Date(at).toISOString().replace(/[:.]/g, "-")}`;
+    if (!existsSync(aside)) return aside;
+  }
 }
 
 /**
