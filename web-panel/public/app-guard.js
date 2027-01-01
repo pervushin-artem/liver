@@ -96,10 +96,17 @@ function openEnrollDialog() {
   dialog.showModal();
 }
 
-let enrollment = null; // { qr, secret } — пока владелец сканирует QR
+let enrollment = null; // { qr, secret, expiresAt } — пока владелец сканирует QR
+/** Начатое включение; срок секрета на сервере вышел — его больше нет, и QR нужен новый. */
+function enrolling() {
+  if (enrollment && Date.now() >= enrollment.expiresAt) enrollment = null;
+  return enrollment;
+}
+// Новый QR — новый секрет: код из телефона, где отсканирован прежний, не подошёл бы.
+LiverUnfinished.page("enroll", () => Boolean(enrolling()));
 
 function enrollBlock(redraw, onDone = null) {
-  if (!enrollment) {
+  if (!enrolling()) {
     const owner = h("input", { inputmode: "numeric", placeholder: t("onboard.guard.owner_placeholder"), autocomplete: "off" });
     return h("div", { class: "ob-form" },
       field(t("onboard.guard.owner_label"), owner, t("onboard.guard.owner_hint")),

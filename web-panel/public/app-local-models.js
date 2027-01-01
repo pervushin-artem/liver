@@ -6,7 +6,6 @@
 // сама следит за ходом. Первый ответ сервера — до 20 с (узнаёт железо): до него — «Смотрю…».
 // На Windows — предупреждение: песочница там не мешает агенту читать файлы и ходить в сеть.
 let localTimer = null;
-let localRisky = false;   // галочка «всё равно маленькую»: переживает перерисовку карточки
 /** Размер без лишнего «.0»: «16 ГБ», «5.3 ГБ». */
 const sizeText = (n) => bytesText(n).replace(/[.,]0(?= )/, "");
 
@@ -69,6 +68,8 @@ const LOCAL_SOURCES = Object.freeze({ ollama: "Ollama", lmstudio: "LM Studio" })
 
 async function localModelsCard() {
   const card = h("div", { class: "card lm-card", id: "local-models", "data-card": "local-models" });
+  let risky = false;   // галочка «всё равно маленькую»: переживает перерисовку карточки
+  LiverUnfinished.own(card, "local-models", () => risky);
   const call = async (path, body, button) => {
     if (button) button.disabled = true;
     try { const v = await api("POST", path, body); paint(v); follow(v); return v; } catch (error) { toast(error.message, true); if (button) button.disabled = false; return null; }
@@ -114,6 +115,7 @@ async function localModelsCard() {
     }
     const job = v.job;
     const running = job?.running === true;
+    if (running) risky = false;   // установка уже идёт
     const rec = v.recommendation ?? {};
     const byId = (id) => v.models.find((m) => m.id === id);
     const stateOf = (id) => v.installed?.models?.find((m) => m.id === id) ?? null;
@@ -225,8 +227,8 @@ async function localModelsCard() {
     // «Всё равно маленькую»: только за галочкой, с цифрами памяти (PLAN 5.9 — 4B выполнила внедрённую команду).
     if (!running && rec.available && small && stateOf(small.id)?.state !== "installed" && !current && !ext) {
       const offer = offerOf(small.id);
-      const go = h("button", { type: "button", class: "danger", "data-act": "anyway", disabled: !localRisky, onclick: install(small, true) }, t("local.small.button", { model: small.name }));
-      const box = h("input", { type: "checkbox", checked: localRisky, onchange: (e) => { localRisky = e.target.checked; go.disabled = !localRisky; } });
+      const go = h("button", { type: "button", class: "danger", "data-act": "anyway", disabled: !risky, onclick: install(small, true) }, t("local.small.button", { model: small.name }));
+      const box = h("input", { type: "checkbox", checked: risky, onchange: (e) => { risky = e.target.checked; go.disabled = !risky; } });
       parts.push(h("details", { class: "extra lm-small", open: !rec.recommended },
         h("summary", {}, t("local.small.summary")),
         h("p", { class: "wz-warn" }, offer?.budgetBytes > 0

@@ -14,11 +14,13 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 };
 use webview2_com::ProcessFailedEventHandler;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+    AllowSetForegroundWindow, IDOK, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_OKCANCEL,
+    MB_SETFOREGROUND, MB_TASKMODAL, MessageBoxW,
 };
 use windows::core::{HSTRING, w};
 use wry::{MemoryUsageLevel, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
+use crate::log;
 use crate::page::{Hooks, PageEvent};
 
 /// Готовить здесь нечего.
@@ -82,7 +84,7 @@ pub fn set_memory_low(webview: &WebView, low: bool) {
     };
     // Прежние версии WebView2 этого не умеют: память просто останется.
     if let Err(error) = webview.set_memory_usage_level(level) {
-        eprintln!("liver-shell: memory level: {error}");
+        log::line(format_args!("memory level: {error}"));
     }
 }
 
@@ -109,9 +111,18 @@ pub fn alert(text: &str) {
     };
 }
 
-/// Здесь вопросов нет: удаляют через «Приложения», а `confirm()` страницы показывает WebView2.
-pub fn confirm(_title: &str, _detail: &str, _buttons: [&str; 2]) -> bool {
-    false
+/// Кнопки подписывает сама Windows — своих слов это окно не принимает.
+pub fn confirm(title: &str, detail: &str, _buttons: [&str; 2]) -> bool {
+    // SAFETY: обе строки живы до конца вызова, окна-владельца нет.
+    let answer = unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(format!("{title}\n\n{detail}")),
+            w!("Liver"),
+            MB_OKCANCEL | MB_ICONWARNING | MB_SETFOREGROUND | MB_TASKMODAL,
+        )
+    };
+    answer == IDOK
 }
 
 /// Без окна консоли.
@@ -135,4 +146,8 @@ pub fn bundled_node(program: &Path) -> PathBuf {
 /// Папка профиля — в `%LOCALAPPDATA%`: её права уже только для этого человека.
 pub fn create_private_file(path: &Path) -> std::io::Result<File> {
     File::create(path)
+}
+
+pub fn append_private_file(path: &Path) -> std::io::Result<File> {
+    File::options().append(true).create(true).open(path)
 }

@@ -195,6 +195,18 @@ test("DeepSeek: согласие на агента и галочка Windows; с
   assert.deepEqual(problems(pages), [], "ошибки на странице");
 });
 
+test("Настройки: согласие на DeepSeek, пока его не приняли, держит страницу (unfinished.js)", { skip, timeout: 120_000 }, async () => {
+  const pages = await inApp(["/settings"], { deepseek: false, keySaved: true, waitMs: 2000, afterRoute: `(async () => {${PAGE_HELPERS}
+    const box = () => document.querySelector('[data-card="deepseek"] input[name="deepseekConsent"]');
+    if (!await until(box)) { fail("нет согласия"); return; }
+    if (LiverUnfinished.held() !== "") fail("до согласия держит «" + LiverUnfinished.held() + "»");
+    box().click();
+    box().checked = false;   // держать должно согласие, а не поле
+    if (LiverUnfinished.held() !== "deepseek") fail("согласие: держит «" + LiverUnfinished.held() + "»");
+  })()` });
+  assert.deepEqual(problems(pages), [], "ошибки на странице");
+});
+
 test("Linux: без предупреждения Windows; выключенные модель этой машины и DeepSeek — подсказки, где включить; Claude — без галочек", { skip, timeout: 120_000 }, async () => {
   const linux = await inApp(["/agent/coder"], { platform: "linux", waitMs: 2000, afterRoute: `(async () => {${PAGE_HELPERS}
     if (!await until(() => card())) { fail("нет карточки"); return; }

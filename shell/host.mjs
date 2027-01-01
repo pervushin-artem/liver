@@ -50,6 +50,9 @@ export const USER_AGENT_SUFFIX = "LiverShell/1 Electron/0";
 // Окно выбора паузы — на странице панели (web-panel/public/pause.js).
 const PAUSE_SCRIPT = 'window.dispatchEvent(new Event("liver:pause-menu"))';
 
+/** Строка в журнал окна: stderr этого запуска оболочка направляет в window.log (src/log.rs). */
+const journal = (text) => console.error(`${new Date().toISOString()} host: ${text}`);
+
 const shownTitle = (pageTitle) => windowTitle(pageTitle, formatVersion(currentVersion(program)));
 
 // Пункты меню для оболочки: своё действие — id, правка — role (её исполняет система).
@@ -87,6 +90,7 @@ export function shellUi({ t = panelTranslator(), uninstall = Boolean(uninstallCo
       .map(([isEditable, selected]) => menuItems(contextTemplate({ isEditable, selectionText: selected ? "x" : "" }, t))),
     dialog: { ok: t("desktop.dialog.ok"), cancel: t("desktop.dialog.cancel") },
     uninstall: { title: t("desktop.uninstall.title"), detail: t("desktop.uninstall.detail"), ok: t("desktop.uninstall.confirm"), cancel: t("desktop.uninstall.cancel") },
+    reload: { title: t("desktop.reload.title"), detail: t("desktop.reload.detail"), ok: t("desktop.reload.confirm"), cancel: t("desktop.dialog.cancel") },
   };
 }
 
@@ -101,7 +105,7 @@ export function start({ hidden = false, viaTask = false }, { env = process.env, 
   // Проверочная копия (LIVER_TEST_REPORT) задач Планировщика не трогает.
   if (!testReport) {
     if (viaTask) noteStartedByTask({ appDir: here, hidden });
-    if (relaunchThroughTask({ appDir: here, viaTask, hidden, log: (line) => console.error(line) })) return { do: "exit" };
+    if (relaunchThroughTask({ appDir: here, viaTask, hidden, log: journal })) return { do: "exit" };
   }
   const profile = testReport ? join(dirname(testReport), "liver-profile") : shellProfileDir({ env, platform });
   // Здесь лежат хранилище страницы и файл связи второго запуска с первым (shell/src/instance.rs).
@@ -135,7 +139,7 @@ export async function navigate({ url, origin = null, sinceLoginMs = null }, { op
     case "relogin": return sinceLoginMs !== null && sinceLoginMs < RELOGIN_MIN_MS ? page(panelTranslator()("desktop.error.login_rejected")) : { do: "login" };
     case "restarted": case "retry": return { do: "login" };
     case "external":
-      if (await open(externalUrl(url)) === false) console.error("open: no program for web addresses");
+      if (await open(externalUrl(url)) === false) journal("open: no program for web addresses");
       return { do: "none" };
     default: return { do: "none" };
   }
@@ -196,5 +200,5 @@ async function main() {
 }
 
 if (isMain(import.meta.url)) {
-  try { await main(); process.exit(0); } catch (error) { console.error(`host: ${error.stack ?? error}`); process.exit(1); }
+  try { await main(); process.exit(0); } catch (error) { journal(error.stack ?? error); process.exit(1); }
 }

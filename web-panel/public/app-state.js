@@ -237,6 +237,7 @@ function sinceTitle(entry) {
 // Команды не блокируют друг друга: супервизор исполняет их по очереди сам.
 // Блокируется только нажатая кнопка — от двойного клика.
 async function runAction(action, target, value, button) {
+  const finish = LiverUnfinished.begin();   // между вопросами об итоге запросов нет, а ждать его некому, кроме страницы
   if (button) button.disabled = true;
   try {
     let result = await api("POST", "/api/actions", { action, target, value });
@@ -254,6 +255,7 @@ async function runAction(action, target, value, button) {
   } catch (error) {
     toast(error.message, true);
   } finally {
+    finish();
     if (button) button.disabled = false;
     await refreshFleet().catch(() => {});
     rerenderLive();

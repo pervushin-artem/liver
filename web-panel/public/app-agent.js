@@ -282,6 +282,7 @@ function engineDefaultModel(id) {
 function engineSwitchCard(agent) {
   const card = h("div", { class: "card", id: "agent-engine", "data-card": "engine" });
   const pick = { engine: "", model: "", localRisk: false, cloudConsent: false, error: "", busy: false };
+  LiverUnfinished.own(card, "engine", () => Boolean(pick.engine));
   const windows = state.localModels?.platform === "win32";
   const settings = () => h("a", { href: "#/settings" }, t("nav.settings"));
   const choose = (id) => {
@@ -443,8 +444,11 @@ function agentPromptCard(agent, prompt) {
   box.value = prompt;
   const save = async (restart, button) => {
     button.disabled = true;
+    const accepted = LiverUnfinished.sent(box);   // страница после сохранения остаётся та же
+    const prompt = box.value;
     try {
-      await withCode(() => api("PUT", `/api/agents/${agent.id}/prompt`, { prompt: box.value }), "guard.instruct_code_prompt");
+      await withCode(() => api("PUT", `/api/agents/${agent.id}/prompt`, { prompt }), "guard.instruct_code_prompt");
+      accepted();
       // Перезапуск — только живому: остановленного «Сохранить и перезапустить» не поднимает.
       // Не перезапустили — сказать почему: служба не работает или агент и так не запущен.
       const alive = isAlive(fleetAgent(agent.key));

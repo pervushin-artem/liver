@@ -306,7 +306,7 @@ const ONBOARDING = {
 };
 
 function onboardingCard(plan) {
-  const sig = JSON.stringify([plan.steps.map((s) => s.done), Boolean(enrollment), Boolean(fleet?.supervisor.starting)]);
+  const sig = JSON.stringify([plan.steps.map((s) => s.done), Boolean(enrolling()), Boolean(fleet?.supervisor.starting)]);
   if (onboardingEl && sig === onboardingSig) return onboardingEl;
   onboardingSig = sig;
   const redraw = () => { onboardingSig = ""; updateDashboard(); };
@@ -374,7 +374,7 @@ function awakeToggle(rows) {
 function viewDashboard() {
   const search = h("input", { type: "search", placeholder: t("dash.search_placeholder"), "aria-label": t("dash.search"), value: dash.q,
     oninput: (e) => { dash.q = e.target.value; updateDashboard(); } });
-  const projectSel = h("select", { class: "sel", id: "dash-project", "aria-label": t("dash.col.project"), onchange: (e) => { dash.project = e.target.value; updateDashboard(); } });
+  const projectSel = h("select", { class: "sel", id: "dash-project", "data-instant": true, "aria-label": t("dash.col.project"), onchange: (e) => { dash.project = e.target.value; updateDashboard(); } });
   const collapseAll = h("button", { class: "btn ghost", type: "button", id: "dash-collapse", onclick: () => {
     const groups = dashGroups(dashRows());
     const allCollapsed = groups.every((g) => dash.collapsed.has(g.id));

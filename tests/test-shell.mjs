@@ -48,6 +48,7 @@ test("вход: ссылка и её источник; отказ — стран
   const ok = await login({}, { link: async () => `${ORIGIN}/login?code=abc` });
   assert.deepEqual([ok.do, ok.url, ok.origin], ["load", `${ORIGIN}/login?code=abc`, ORIGIN]);
   assert.ok(ok.ui.tray.length);
+  for (const question of [ok.ui.uninstall, ok.ui.reload]) assert.ok([question.title, question.detail, question.ok, question.cancel].every((text) => text && !text.startsWith("desktop.")), "вопрос — словами");
   const bad = await login({}, { link: async () => { throw new Error("<порт занят>"); } });
   assert.equal(bad.do, "page");
   assert.equal(bad.message, "<порт занят>");

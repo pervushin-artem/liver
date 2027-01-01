@@ -328,8 +328,12 @@ test("Настройки: слабый компьютер — маленькая
     hasNot(/На Windows/, "предупреждение Windows на Linux");
     const go = card().querySelector('[data-act="anyway"]');
     if (!go.disabled) fail("«Всё равно поставить» без галочки");
+    const held = (want, what) => { if (LiverUnfinished.held() !== want) fail(what + ": держит «" + LiverUnfinished.held() + "»"); };
+    held("", "до галочки");
     card().querySelector(".lm-small input[type=checkbox]").click();
     if (go.disabled) fail("галочка не открыла кнопку");
+    for (const field of card().querySelectorAll("input")) field.checked = false;   // держать должно согласие, а не поле
+    held("local-models", "согласие дано");
     go.click();
     await pause(600);
   })()`;

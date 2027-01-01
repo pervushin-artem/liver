@@ -49,7 +49,7 @@ function rowPerState(states) {
 test("страница грузит вычисления до своего кода", () => {
   const html = read("web-panel/public/index.html");
   const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(scripts, ["xterm.js", "xterm-addon-fit.js", "polls.js", "i18n.js", "dash.js", "dash-agent.js", "memory.js", "welcome.js", "app-api.js", "app-i18n.js", "app-dom.js", "app-guard.js", "app-state.js", "app-overview.js", "app-lifecycle.js", "app-agent.js", "app-wizard.js", "app-settings.js", "app-local-models.js", "app-elevation.js", "app-disk.js", "app.js", "pause.js", "timers.js", "chatview.js", "activity.js", "card.js", "terminals.js"],
+  assert.deepEqual(scripts, ["xterm.js", "xterm-addon-fit.js", "polls.js", "unfinished.js", "i18n.js", "dash.js", "dash-agent.js", "memory.js", "welcome.js", "app-api.js", "app-i18n.js", "app-dom.js", "app-guard.js", "app-state.js", "app-overview.js", "app-lifecycle.js", "app-agent.js", "app-wizard.js", "app-settings.js", "app-local-models.js", "app-elevation.js", "app-disk.js", "app.js", "pause.js", "timers.js", "chatview.js", "activity.js", "card.js", "terminals.js"],
     "терминал, опросы страницы и словарь, вычисления — до кода страницы; пауза агентов, таймеры, разговоры, лента, карточка агента и ящик «Работа агента» — после кода страницы (app-*.js, корень app.js — последним), на чьих api/h/t они стоят; части кода страницы — по порядку: имя, нужное при загрузке, объявлено раньше");
   const page = appCode() + read("web-panel/public/timers.js");
   for (const name of ["attentionItems", "shortWhen", "timerChips", "scheduleByHour", "scheduleSummary", "RUN_NOTES", "relWhen", "timerActions", "lastRunLine", "timerFormOf", "timerBodyOf"]) {
@@ -724,7 +724,7 @@ test("страница агента: блок «Сейчас» не дёргае
   // Файл страницы агента целиком — в отдельном контексте: при загрузке он только объявляет
   // (docs/АРХИТЕКТУРА.md, «Код страницы»), а нужный DOM — подставной.
   const document = { activeElement: null, body: {} };
-  const page = { document, ResizeObserver: class { observe() {} disconnect() {} } };
+  const page = { document, LiverUnfinished: {}, ResizeObserver: class { observe() {} disconnect() {} } };
   runInNewContext(read("web-panel/public/app-agent.js"), page, { filename: "app-agent.js" });
   const { replaceLiveBlock } = page;
   const el = (html, height = 0) => {

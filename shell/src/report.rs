@@ -10,6 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+use crate::log;
+
 #[derive(Debug, Clone)]
 pub struct Report {
     file: Option<PathBuf>,
@@ -44,7 +46,7 @@ impl Report {
             .and_then(|_| std::env::var("LIVER_TEST_COMMAND").ok())
     }
 
-    /// Дописать событие; сбой записи — строкой в stderr, окну он не мешает.
+    /// Дописать событие; сбой записи — строкой в журнал, окну он не мешает.
     pub fn note(&self, event: &Value) {
         let Some(file) = &self.file else { return };
         let mut event = event.clone();
@@ -60,7 +62,7 @@ impl Report {
             .open(file)
             .and_then(|mut out| out.write_all(format!("{event}\n").as_bytes()));
         if let Err(error) = written {
-            eprintln!("liver-shell: report: {error}");
+            log::line(format_args!("report: {error}"));
         }
     }
 }

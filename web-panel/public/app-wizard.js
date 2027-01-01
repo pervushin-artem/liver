@@ -14,20 +14,18 @@ const WIZARD_TITLES = {
 };
 const wizardTitle = (step) => (WIZARD_TITLES[step] ? t(WIZARD_TITLES[step]) : step);
 let wizard = null;
-// Черновик живёт в памяти страницы и переживает переход в другой раздел. Программа Liver не
-// отпускает страницу окна в трее, пока он не закончен (docs/АРХИТЕКТУРА.md, «Своя оболочка окна»).
-window.LiverUnfinished = () => Boolean(wizard && !wizard.created && wizard.step !== "engine");
+// Черновик живёт в памяти страницы и переживает переход в другой раздел. Начат ли он, говорит его
+// содержимое, а не шаг: с любого шага можно вернуться на первый.
+LiverUnfinished.page("wizard", () => Boolean(wizard && !wizard.created && JSON.stringify(wizard.draft) !== wizard.blank));
 
 function newWizard(params) {
   const firstProject = params.get("project") || state.projects[0]?.id || "";
-  return {
-    step: "engine", created: null, busy: false, promptTouched: false,
-    draft: {
-      engine: params.get("engine") === "codex" ? "codex" : "", purpose: "", role: "",
-      project: firstProject, newProject: state.projects.length === 0, newProjectName: "",
-      token: "", tokenCheck: null, users: state.guard?.ownerUserId ?? "", model: "", prompt: "", id: "", codex: {},
-    },
+  const draft = {
+    engine: params.get("engine") === "codex" ? "codex" : "", purpose: "", role: "",
+    project: firstProject, newProject: state.projects.length === 0, newProjectName: "",
+    token: "", tokenCheck: null, users: state.guard?.ownerUserId ?? "", model: "", prompt: "", id: "", codex: {},
   };
+  return { step: "engine", created: null, busy: false, promptTouched: false, draft, blank: JSON.stringify(draft) };
 }
 
 function wizardCtx() {
@@ -72,7 +70,7 @@ function wizardScreen(draw) {
     h("section", { class: "wz-card" }, ...body,
       wizard.error ? h("p", { class: "wz-error", role: "alert" }, wizard.error) : null,
       h("div", { class: "wz-foot" },
-        index > 0 ? h("button", { type: "button", class: "ghost", onclick: () => go(steps[index - 1]) }, `← ${t("wizard.back")}`) : h("a", { class: "wz-cancel", href: "#/" }, t("common.cancel")),
+        index > 0 ? h("button", { type: "button", class: "ghost", onclick: () => go(steps[index - 1]) }, `← ${t("wizard.back")}`) : h("a", { class: "wz-cancel", href: "#/", onclick: () => { wizard = null; } }, t("common.cancel")),
         h("div", { class: "grow" }),
         last
           ? h("button", { type: "button", class: "primary big", disabled: wizard.busy, onclick: () => createFromWizard(draw) }, wizard.busy ? t("wizard.creating") : t("wizard.create"))

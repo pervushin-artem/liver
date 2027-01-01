@@ -7,6 +7,7 @@ use tao::window::Window;
 use wry::{NewWindowResponse, PermissionResponse, WebContext, WebView, WebViewBuilder};
 
 use crate::access::Access;
+use crate::log;
 use crate::platform;
 use crate::reply::Start;
 
@@ -28,8 +29,10 @@ pub enum PageEvent {
     Refused {
         url: String,
     },
-    /// Ответ на `Page::ask_rest`: можно ли отпустить страницу и где на ней был человек.
-    Rest {
+    /// Ответ на `Page::ask_held`: что на странице не закончено и где на ней был человек.
+    Held {
+        /// Номер вопроса.
+        number: u64,
         /// Что потерялось бы вместе со страницей; пусто — ничего.
         held: String,
         place: Option<Place>,
@@ -73,7 +76,8 @@ enum Message {
         editable: bool,
         selected: bool,
     },
-    Rest {
+    Held {
+        number: u64,
         held: String,
         hash: String,
         scroll: u32,
@@ -133,11 +137,17 @@ impl Page {
                         Ok(Message::Menu { editable, selected }) => {
                             event(PageEvent::Menu { editable, selected })
                         }
-                        Ok(Message::Rest { held, hash, scroll }) => event(PageEvent::Rest {
+                        Ok(Message::Held {
+                            number,
+                            held,
+                            hash,
+                            scroll,
+                        }) => event(PageEvent::Held {
+                            number,
                             held,
                             place: Place::new(hash, scroll),
                         }),
-                        Err(error) => eprintln!("liver-shell: page message: {error}"),
+                        Err(error) => log::line(format_args!("page message: {error}")),
                     }
                 }
             })
@@ -192,9 +202,11 @@ impl Page {
         Ok(())
     }
 
-    /// Спросить, можно ли отпустить страницу; ответ — `PageEvent::Rest`.
-    pub fn ask_rest(&self) -> Result<(), String> {
-        self.run(r#"window.dispatchEvent(new Event("liver:rest"))"#)
+    /// Спросить, что на странице не закончено; ответ — `PageEvent::Held` с тем же номером.
+    pub fn ask_held(&self, number: u64) -> Result<(), String> {
+        self.run(&format!(
+            r#"window.dispatchEvent(new CustomEvent("liver:held", {{ detail: {number} }}))"#
+        ))
     }
 
     pub fn run(&self, script: &str) -> Result<(), String> {
@@ -228,11 +240,11 @@ mod tests {
 
     #[test]
     fn bridge_gets_the_place_as_data() {
-        assert!(bridge("x", None).unwrap().contains("const place = null;"));
+        assert!(bridge("x", None).unwrap().contains("const left = null;"));
         let place = Place::new("#/agent/\"+alert(1)+\"".into(), 7).unwrap();
         let script = bridge("x", Some(&place)).unwrap();
         assert!(
-            script.contains(r##"const place = {"hash":"#/agent/\"+alert(1)+\"","scroll":7};"##),
+            script.contains(r##"const left = {"hash":"#/agent/\"+alert(1)+\"","scroll":7};"##),
             "{script}"
         );
         for hash in ["", "#k=secret", "https://example.com/"] {
@@ -252,6 +264,10 @@ mod tests {
                 selected: false
             }
         );
+        assert!(matches!(
+            parse(r##"{"type":"held","number":3,"held":"","hash":"#/","scroll":0}"##).unwrap(),
+            Message::Held { number: 3, .. }
+        ));
         assert!(parse(r#"{"type":"run","command":"x"}"#).is_err());
         assert!(parse(r#""ready""#).is_err());
     }

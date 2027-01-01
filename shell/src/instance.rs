@@ -3,7 +3,7 @@
 //! же папки, доступной только этому человеку. Вторая передаёт по ним команду и выходит.
 
 use std::fs::{self, File, TryLockError};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver};
@@ -12,12 +12,14 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::platform;
+use crate::{log, platform};
 
 /// Сколько вторая копия ждёт, пока первая допишет файл связи и ответит.
 const ANSWER_WAIT: Duration = Duration::from_secs(10);
-/// Срок одного обмена: молчащее соединение не держит очередь остальных.
+/// Срок всего обмена: соединение, которое молчит или цедит по байту, не держит очередь остальных.
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Передышка, когда система не даёт принять соединение (кончились дескрипторы).
+const ACCEPT_PAUSE: Duration = Duration::from_secs(1);
 /// Просьба длиннее этого — не наша.
 const MAX_REQUEST: u64 = 512;
 const ACCEPTED: &str = "ok";
@@ -90,27 +92,66 @@ fn listen(contact: &Path, secret: &str) -> std::io::Result<Receiver<String>> {
     let (sender, commands) = mpsc::channel();
     thread::spawn(move || {
         for stream in listener.incoming() {
-            match stream.and_then(|stream| receive(stream, &secret)) {
+            let stream = match stream {
+                Ok(stream) => stream,
+                Err(error) => {
+                    log::line(format_args!("second start: {error}"));
+                    thread::sleep(ACCEPT_PAUSE);
+                    continue;
+                }
+            };
+            match receive(stream, &secret) {
                 // Читателя нет, только когда программа уже закрывается.
                 Ok(command) => drop(sender.send(command)),
-                Err(error) => eprintln!("liver-shell: second start: {error}"),
+                Err(error) => log::line(format_args!("second start: {error}")),
             }
         }
     });
     Ok(commands)
 }
 
-fn receive(mut stream: TcpStream, secret: &str) -> std::io::Result<String> {
-    stream.set_read_timeout(Some(EXCHANGE_TIMEOUT))?;
-    stream.set_write_timeout(Some(EXCHANGE_TIMEOUT))?;
-    let mut line = String::new();
-    BufReader::new((&stream).take(MAX_REQUEST)).read_line(&mut line)?;
+/// Соединение с одним сроком на весь обмен.
+struct Exchange {
+    stream: TcpStream,
+    until: Instant,
+}
+
+impl Exchange {
+    fn new(stream: TcpStream) -> io::Result<Self> {
+        stream.set_write_timeout(Some(EXCHANGE_TIMEOUT))?;
+        Ok(Self {
+            stream,
+            until: Instant::now() + EXCHANGE_TIMEOUT,
+        })
+    }
+
+    fn read_line(&mut self) -> io::Result<String> {
+        let mut line = String::new();
+        BufReader::new(self.take(MAX_REQUEST)).read_line(&mut line)?;
+        Ok(line)
+    }
+}
+
+impl Read for Exchange {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buffer)
+    }
+}
+
+fn receive(stream: TcpStream, secret: &str) -> io::Result<String> {
+    let mut exchange = Exchange::new(stream)?;
+    let line = exchange.read_line()?;
     let refused = || std::io::Error::other("refused");
     let (given, command) = line.trim_end().split_once(' ').ok_or_else(refused)?;
     if !same_secret(given, secret) {
         return Err(refused());
     }
-    writeln!(stream, "{ACCEPTED}")?;
+    writeln!(exchange.stream, "{ACCEPTED}")?;
     Ok(command.to_owned())
 }
 
@@ -126,17 +167,13 @@ fn same_secret(given: &str, expected: &str) -> bool {
 
 fn pass(contact: &Path, command: &str) -> std::io::Result<()> {
     let Contact { port, pid, secret } = serde_json::from_str(&fs::read_to_string(contact)?)?;
-    let mut stream = TcpStream::connect_timeout(
+    let mut exchange = Exchange::new(TcpStream::connect_timeout(
         &SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
         EXCHANGE_TIMEOUT,
-    )?;
-    stream.set_read_timeout(Some(EXCHANGE_TIMEOUT))?;
-    stream.set_write_timeout(Some(EXCHANGE_TIMEOUT))?;
+    )?)?;
     platform::let_come_forward(pid);
-    writeln!(stream, "{secret} {command}")?;
-    let mut answer = String::new();
-    BufReader::new(stream.take(MAX_REQUEST)).read_line(&mut answer)?;
-    if answer.trim_end() == ACCEPTED {
+    writeln!(exchange.stream, "{secret} {command}")?;
+    if exchange.read_line()?.trim_end() == ACCEPTED {
         Ok(())
     } else {
         Err(std::io::Error::other("no answer"))
@@ -192,6 +229,20 @@ mod tests {
         .unwrap();
         assert!(pass(&contact, "quit").is_err(), "a wrong secret is refused");
         assert!(commands.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn a_connection_that_drips_bytes_is_dropped_in_time() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut slow = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        thread::spawn(move || {
+            while slow.write_all(b"x").is_ok() {
+                thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let started = Instant::now();
+        assert!(receive(listener.accept().unwrap().0, "secret").is_err());
+        assert!(started.elapsed() < EXCHANGE_TIMEOUT * 3);
     }
 
     #[test]

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::log;
 use crate::options::HOST_FILE;
 use crate::platform;
 use crate::reply::Reply;
@@ -123,14 +124,28 @@ impl Host {
             .arg(question)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
+            .stderr(log::child_stderr());
         platform::prepare_child(&mut command);
         let mut child = command
             .spawn()
             .map_err(|error| format!("{}: {error}", self.node.to_string_lossy()))?;
-        let mut stdin = child.stdin.take().ok_or("no stdin")?;
-        writeln!(stdin, "{input}").map_err(|error| error.to_string())?;
-        Ok((child, stdin))
+        let asked = child
+            .stdin
+            .take()
+            .ok_or_else(|| "no stdin".to_owned())
+            .and_then(|mut stdin| match writeln!(stdin, "{input}") {
+                Ok(()) => Ok(stdin),
+                Err(error) => Err(error.to_string()),
+            });
+        match asked {
+            Ok(stdin) => Ok((child, stdin)),
+            Err(error) => {
+                // Без вопроса ему делать нечего; снят ли он уже сам — неважно.
+                drop(child.kill());
+                drop(child.wait());
+                Err(error)
+            }
+        }
     }
 }
 

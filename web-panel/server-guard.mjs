@@ -7,7 +7,7 @@ import { seenGroupsDirOf, unallowedSeenGroups } from "../console-core/seen-group
 import { accessRisks, accessWarnings, readAccess } from "../console-core/index.mjs";
 import { guardKindOf } from "../console-core/engines.mjs";
 import {
-  ELEVATION_MS, accessStatus, approvalStore, beginEnrollment, confirmEnrollment, approvalTarget, codeProblem, isEnrolled, readTotpConfig, verifyCode,
+  ENROLL_TTL_MS, ELEVATION_MS, accessStatus, approvalStore, beginEnrollment, confirmEnrollment, approvalTarget, codeProblem, isEnrolled, readTotpConfig, verifyCode,
 } from "../console-core/guard.mjs";
 import { messageOf, panelTranslator } from "../console-core/i18n.mjs";
 import { HttpError } from "./server-errors.mjs";
@@ -149,7 +149,7 @@ export function createGuard({ env, clock, tr }, { state }) {
     ["POST", /^\/api\/guard\/enroll$/, (body) => {
       if (isEnrolled(env)) throw new HttpError(409, tr("server.2fa_already_reset"));
       const started = beginEnrollment(env, { ownerUserId: String(body?.ownerUserId ?? "").trim(), account: "owner", now: clock() });
-      return { secret: started.secret.replace(/(.{4})/g, "$1 ").trim(), uri: started.uri, qr: qrSvg(started.uri) };
+      return { secret: started.secret.replace(/(.{4})/g, "$1 ").trim(), uri: started.uri, qr: qrSvg(started.uri), expiresAt: clock() + ENROLL_TTL_MS };
     }],
     ["POST", /^\/api\/guard\/enroll\/confirm$/, (body, _, session) => {
       if (isEnrolled(env)) throw new HttpError(409, tr("server.2fa_already"));

@@ -173,6 +173,9 @@
     pendingHuman ||= human;
     if (!sending) flush();
   }
+  // Ввод, который ещё не у агента, и консоль входа в аккаунт: её выбор — только здесь, а код входа
+  // человек несёт из браузера, пока окно Liver убрано.
+  window.LiverUnfinished.page("console", () => sending || Boolean(special && list.terminals.some((item) => item.id === special)));
   async function flush() {
     sending = true;
     // Консоль — та, в которую печатали: поток мог закрыться посреди отправки (окно скрыли).

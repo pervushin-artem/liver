@@ -116,6 +116,7 @@ const money = (usd) => `$${(Number(usd) || 0).toFixed(usd > 0 && usd < 0.01 ? 4 
 function deepseekCard() {
   const card = h("div", { class: "card ds-card", id: "deepseek", "data-card": "deepseek" });
   let consent = false;
+  LiverUnfinished.own(card, "deepseek", () => consent);
   const call = async (method, path, body, button) => {
     if (button) button.disabled = true;
     try { const v = await withCode(() => api(method, path, body)); paint(v); return v; } catch (error) { toast(error.message, true); if (button) button.disabled = false; return null; }
@@ -143,6 +144,7 @@ function deepseekCard() {
     } }, keyInput, h("button", {}, v.keySaved ? t("deepseek.key.replace") : t("deepseek.key.save"))));
     parts.push(h("p", { class: "muted" }, v.keySaved ? t("deepseek.key.is_saved") : t("deepseek.key.none")));
 
+    if (v.enabled) consent = false;   // дано и принято сервером
     if (v.keySaved && !v.enabled) {
       if (v.consentOutdated) parts.push(h("p", { class: "callout", "data-ds": "consent-outdated" }, t("deepseek.consent.outdated")));
       const go = h("button", { type: "button", class: "primary", "data-act": "enable", disabled: !consent, onclick: (e) => call("POST", "/api/deepseek/enable", { consent: true }, e.currentTarget) }, t("deepseek.enable"));

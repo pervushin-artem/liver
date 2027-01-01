@@ -17,6 +17,7 @@ import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { createProcessSnapshots } from "../console-core/platform/process-memory.mjs";
 import { ownMemory } from "../console-core/platform/process-usage.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
+import { launchAuthorization } from "../web-panel/auth.mjs";
 import { panelSettingsPath } from "../web-panel/settings.mjs";
 import { startServer } from "../web-panel/server.mjs";
 import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
@@ -57,18 +58,23 @@ function openWindow(folder, env, args = []) {
     stop: async () => {
       first.child.kill();
       await first.exited;
+      const log = logOf(report);
+      if (existsSync(log)) console.log(`window.log:\n${readFileSync(log, "utf8")}`);
       const all = events();
       console.log(all.map(({ at, event, ...rest }) => `+${((at - all[0].at) / 1000).toFixed(1)} ${event} ${JSON.stringify(rest)}`).join("\n"));
     },
   };
 }
 
+/** Журнал проверочного окна: профиль лежит рядом с отчётом (shell/host.mjs). */
+const logOf = (report) => join(dirname(report), "liver-profile", "window.log");
 const opened = (origin) => (event) => event.event === "load" && event.url.startsWith(origin);
 const showing = (env, home) => ({ ...env, LIVER_TEST_REPORT: join(home, "report.jsonl"), LIVER_TEST_SHOW: "1", LIVER_NODE: process.execPath });
 /** Проба сервера самой оболочкой (shell/src/watch.rs) — не запрос страницы. */
 const isProbe = (url) => url.startsWith("/api/health?nonce=liver-shell-server-watch");
 
-test("настоящая панель: вход, заголовок с версией, скрытое и свёрнутое окно без запросов, обновление", { skip, timeout: 170_000 }, async () => {
+/** Настоящая панель на временных данных; stop() — закрыть её и убрать папку. */
+async function realPanel() {
   const home = mkdtempSync(join(tmpdir(), "ac-shell-"));
   const env = showing(cleanEnv(home), home);
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
@@ -79,12 +85,25 @@ test("настоящая панель: вход, заголовок с верс�
   const secret = "shell-window-secret-0123456789abcdef";
   const server = await startServer({ env, port: 0, secret, ...cleanPanelOptions(), startSupervisor: async () => {}, accounts: fakeAccounts() });
   writeFileSync(panelSettingsPath(env), JSON.stringify({ port: server.port, secret }));
+  return {
+    home, env, secret, server: server.server, origin: `http://127.0.0.1:${server.port}`,
+    stop: async () => {
+      clearInterval(service);
+      server.server.closeAllConnections?.();
+      await new Promise((done) => server.server.close(done));
+      removeTestDir(home);
+    },
+  };
+}
+
+test("настоящая панель: вход, заголовок с версией, скрытое и свёрнутое окно без запросов, обновление", { skip, timeout: 170_000 }, async () => {
+  const panel = await realPanel();
+  const { env, origin } = panel;
   let requests = [];
-  server.server.on("request", ({ url }) => { if (url.startsWith("/api/") && !isProbe(url)) requests.push(url); });
+  panel.server.on("request", ({ url }) => { if (url.startsWith("/api/") && !isProbe(url)) requests.push(url); });
   const during = async (ms) => { requests = []; await wait(ms); return requests; };
   const window = openWindow(join(ROOT, "shell"), env);
   try {
-    const origin = `http://127.0.0.1:${server.port}`;
     await window.seen(opened(origin), { ms: 90_000 });
     assert.match((await window.seen((event) => event.event === "title")).title, /Liver \d+\.\d{4}/, "заголовок — с версией");
     await wait(4000);   // загрузка страницы — разовые запросы
@@ -100,7 +119,7 @@ test("настоящая панель: вход, заголовок с верс�
     await wait(1500);
     assert.deepEqual(await during(8000), [], "свёрнутое окно — ни одного запроса");
     const before = window.events().length;
-    await window.send("reload");
+    await window.send("start");
     await window.seen(opened(origin), { from: before });
     await wait(2000);
     assert.ok((await during(8000)).length > 0, "второй запуск показал окно и вошёл заново");
@@ -109,10 +128,99 @@ test("настоящая панель: вход, заголовок с верс�
     assert.equal(await window.exited, 0);
   } finally {
     await window.stop();
-    clearInterval(service);
-    server.server.closeAllConnections?.();
-    await new Promise((done) => server.server.close(done));
-    removeTestDir(home);
+    await panel.stop();
+  }
+});
+
+/** Код теста на настоящей странице: её CSP не пускает eval, но пускает скрипт своего сервера —
+ *  к unfinished.js дописан загрузчик, который просит их один за другим. */
+function probePage(panel) {
+  const scripts = [], answers = [];
+  let waiting = null, number = 0;
+  const give = () => { if (waiting && scripts.length) { waiting.end(scripts.shift()); waiting = null; } };
+  const [handle] = panel.server.listeners("request");
+  panel.server.removeListener("request", handle);
+  panel.server.on("request", (request, response) => {
+    const { pathname, searchParams } = new URL(request.url, panel.origin);
+    if (pathname === "/test-script.js") {
+      response.writeHead(200, { "content-type": "text/javascript; charset=utf-8" });
+      waiting = response;
+      response.on("close", () => { if (waiting === response) waiting = null; });
+      give();
+    } else if (pathname === "/test-answer") { answers[searchParams.get("number")] = JSON.parse(searchParams.get("value")); response.end(); }
+    else if (pathname === "/unfinished.js") {
+      response.writeHead(200, { "content-type": "text/javascript; charset=utf-8" });
+      response.end(`${UNFINISHED}
+;(() => {
+  const next = () => { const script = document.createElement("script"); script.src = "/test-script.js?" + Math.random(); script.onload = script.onerror = () => { script.remove(); setTimeout(next, 50); }; document.head.append(script); };
+  addEventListener("load", next);
+})();`);
+    } else handle(request, response);
+  });
+  return async (expression) => {
+    const mine = number++;
+    scripts.push(`(async () => { let value; try { value = await (${expression}); } catch (error) { value = "error: " + error; } fetch("/test-answer?number=${mine}&value=" + encodeURIComponent(JSON.stringify(value ?? null))); })();`);
+    give();
+    for (const until = Date.now() + 20_000; Date.now() < until; await wait(50)) if (mine in answers) return answers[mine];
+    throw new Error(`страница не ответила: ${expression}`);
+  };
+}
+
+test("настоящая панель: начатое держит страницу; отпущенная возвращается на то же место и открывает паузу", { skip, timeout: 170_000 }, async () => {
+  const panel = await realPanel();
+  const link = join(panel.home, "link");
+  const env = { ...panel.env, SHELL_TEST_LINK: link, SHELL_TEST_OPENED: join(panel.home, "opened") };
+  // Ссылка входа одноразовая: к каждому входу — своя.
+  const freshLink = async () => {
+    const response = await fetch(`${panel.origin}/api/launch-code`, { method: "POST", headers: { Authorization: launchAuthorization(panel.secret).header } });
+    writeFileSync(link, (await response.json()).url);
+  };
+  const ask = probePage(panel);
+  const shown = (selector) => ask(`new Promise((done) => { const until = Date.now() + 15000; const look = () => (document.querySelector(${JSON.stringify(selector)}) ? done(true) : Date.now() > until ? done(false) : setTimeout(look, 100)); look(); })`);
+  await freshLink();
+  const window = openWindow(join(ROOT, "tests", "fixtures", "shell"), env);
+  const close = async (match) => {
+    const from = window.events().length;
+    await window.send("close");
+    return window.seen(match, { from });
+  };
+  const released = ({ event }) => event === "released";
+  try {
+    await window.seen(opened(panel.origin), { ms: 90_000 });
+    await ask('location.hash = "#/new-agent"');
+    assert.equal(await shown('.choice[data-engine="claude"]'), true, "мастер");
+    await ask("document.querySelector('.choice[data-engine=\"claude\"]').click()");
+    await close(({ event, by }) => event === "held" && by === "wizard");
+    const from = window.events().length;
+    await window.send("start");
+    await window.seen(({ event }) => event === "held", { from });
+    assert.equal(await ask("wizard.draft.engine"), "claude", "повторный запуск черновика не тронул");
+    await ask('document.querySelector(".wz-cancel").click()');
+    await ask('location.hash = "#/settings"');
+    assert.equal(await shown('[data-card="deepseek"]'), true, "настройки");
+    await wait(2000);   // карточки получают данные, и страница вырастает
+    assert.equal(await ask("(scrollTo(0, 300), new Promise((done) => setTimeout(() => done(Math.round(scrollY)), 200)))"), 300);
+
+    await close(released);
+    await freshLink();
+    let back = window.events().length;
+    await window.send("open");
+    await window.seen(opened(panel.origin), { from: back });
+    if (!await shown('[data-card="deepseek"]')) assert.fail(`настройки не вернулись: ${JSON.stringify(await ask("[location.hash, document.visibilityState, routePath, Boolean(state), document.body.innerText.slice(0, 400)]"))}`);
+    await wait(3000);
+    assert.deepEqual(await ask("[location.hash, Math.round(scrollY)]"), ["#/settings", 300]);
+
+    // «Пауза агентов…» из трея, когда страницы нет: окно выбора открывает сама страница.
+    await close(released);
+    await freshLink();
+    back = window.events().length;
+    await window.send("pause");
+    await window.seen(opened(panel.origin), { from: back });
+    assert.equal(await shown("dialog[open]"), true, "окно паузы");
+    await close(({ event, by }) => event === "held" && by === "dialog");
+  } finally {
+    await window.stop();
+    await panel.stop();
   }
 });
 
@@ -120,7 +228,9 @@ test("настоящая панель: вход, заголовок с верс�
 const PAGE = `<!doctype html><title>Probe</title>
 <textarea id="field">some text</textarea><p id="text">plain</p><a id="blank" href="https://example.com/?blank=1&x=2" target="_blank">link</a>
 <button id="copy">copy</button>
+<script src="/unfinished.js"></script>
 <script>
+if (window.LiverPlace) history.replaceState(null, "", LiverPlace);   // как app-api.js
 const tell = (name, value) => fetch("/tell", { method: "POST", body: JSON.stringify({ name, value }) });
 const attempt = async (name, what) => { try { tell(name, await what()); } catch (error) { tell(name, "refused: " + (error.name || error)); } };
 tell("agent", navigator.userAgent);
@@ -133,19 +243,23 @@ addEventListener("liver:pause-menu", () => { tell("pause", true); gesture(); });
 (async () => { for (;;) { try { const script = await (await fetch("/next")).text(); if (script) await attempt("ran", () => eval(script)); } catch { await new Promise((done) => setTimeout(done, 100)); } } })();
 </script>`;
 
+const UNFINISHED = readFileSync(join(ROOT, "web-panel", "public", "unfinished.js"), "utf8");
+
 /** Сервер страницы теста: do(код) — исполнить на странице, told(имя) — что она рассказала. */
 async function pageServer() {
   const told = [], scripts = [], downloads = [], hung = [];
-  let next = null;
+  let next = null, deaf = false;
   const give = () => { if (next && scripts.length) { next.end(scripts.shift()); next = null; } };
   const handler = (request, response) => {
-    if (request.url === "/tell") {
+    if (deaf && request.url.startsWith("/api/health")) request.socket.destroy();
+    else if (request.url === "/unfinished.js") { response.writeHead(200, { "content-type": "text/javascript; charset=utf-8" }); response.end(UNFINISHED); }
+    else if (request.url === "/tell") {
       let body = "";
       request.on("data", (chunk) => { body += chunk; });
       request.on("end", () => { told.push(JSON.parse(body)); response.end(); });
     } else if (request.url === "/next") { next = response; response.on("close", () => { if (next === response) next = null; }); give(); }
     else if (request.url === "/file") { downloads.push(request.url); response.writeHead(200, { "content-disposition": "attachment; filename=liver-shell-download.bin", "content-type": "application/octet-stream" }); response.end("data"); }
-    else if (request.url === "/hang") hung.push(response);
+    else if (request.url === "/hang") { response.setHeader("content-type", "text/html"); hung.push(response); }
     else if (request.url === "/away") { response.writeHead(302, { location: "https://example.net/redirected" }); response.end(); }
     else if (request.url.startsWith("/login")) { response.writeHead(302, { location: "/" }); response.end(); }
     else { response.writeHead(200, { "content-type": "text/html" }); response.end(request.url === "/" ? PAGE : ""); }
@@ -165,6 +279,8 @@ async function pageServer() {
     do: (script) => { scripts.push(script); give(); },
     /** Исполнить на странице выражение (можно с await) и получить его значение или «refused: …». */
     ask: async (expression) => { const from = told.length; scripts.push(`attempt("answer", async () => ${expression.startsWith("{") ? expression : `(${expression})`})`); give(); return heard("answer", { from }); },
+    /** Сервер молчит сторожам — и в оболочке, и в Node, — а странице отвечает. */
+    ignoreProbes: () => { deaf = true; },
     unhang: () => { for (const response of hung.splice(0)) response.end(); },
     stop: () => { server.closeAllConnections(); return new Promise((done) => server.close(done)); },
     again: () => { next = null; server = createServer(handler); return new Promise((done) => server.listen(port, "127.0.0.1", done)); },
@@ -249,6 +365,7 @@ test("страница: чужие адреса, разрешения, загр�
     await menu(`getSelection().removeAllRanges(); ${click("field")}`, true, false);
     await menu(`document.getElementById("field").select(); ${click("field")}`, true, true);
 
+    await window.send("nonsense");
     let from = page.told.length;
     await window.send("pause");
     assert.equal(await page.heard("pause", { from }), true);
@@ -290,11 +407,41 @@ test("страница: чужие адреса, разрешения, загр�
 
     page.do('location.href = "/liver-quit"');
     assert.equal(await Promise.race([window.exited, wait(20_000)]), 0, "страница попросила закрыть программу");
+    assert.match(readFileSync(logOf(env.LIVER_TEST_REPORT), "utf8"), /^\d{4}-\d\d-\d\dT[\d:]{8}Z liver-shell: unknown command "nonsense"$/m, "сбой виден в журнале окна");
   } finally {
     await window.stop();
     await page.stop();
     rmSync(outside, { force: true });
     removeTestDir(home);
+  }
+});
+
+test("сторож сервера: пропал сразу после первого входа — видно через секунды; пропал, пока страница открывалась, — после неё", { skip, timeout: 170_000 }, async () => {
+  const gone = ({ event }) => event === "server-gone";
+  for (const loading of [false, true]) {
+    const home = mkdtempSync(join(tmpdir(), "ac-shell-"));
+    const link = join(home, "link");
+    const env = { ...showing(cleanEnv(home), home), SHELL_TEST_LINK: link, SHELL_TEST_OPENED: join(home, "opened") };
+    const page = await pageServer();
+    writeFileSync(link, `${page.origin}${loading ? "/hang" : "/login?code=x"}`);
+    if (loading) page.ignoreProbes();
+    const window = openWindow(join(ROOT, "tests", "fixtures", "shell"), env);
+    try {
+      if (loading) {
+        await window.seen(({ event }) => event === "login");
+        await wait(8000);   // больше одной пробы видимого окна
+        assert.equal(window.events().some(gone), false, "пока страница открывается, заново не входит");
+        page.unhang();
+      }
+      await window.seen(opened(page.origin));
+      const from = window.events().length;
+      if (!loading) page.ignoreProbes();
+      await window.seen(gone, { from, ms: 25_000 });
+    } finally {
+      await window.stop();
+      await page.stop();
+      removeTestDir(home);
+    }
   }
 });
 
@@ -358,15 +505,31 @@ test("окно в трее отпускает страницу, если нич�
     await page.ask('{ document.getElementById("field").value = "some text"; const dialog = document.createElement("dialog"); document.body.append(dialog); dialog.showModal(); return true; }');
     await close(held("dialog"));
     await open();
-    await page.ask('{ document.querySelector("dialog").remove(); fetch("/hang", { method: "POST" }); return true; }');
-    await close(held("request"));
+    await page.ask('{ document.querySelector("dialog").remove(); LiverUnfinished.during(fetch("/hang", { method: "POST" })); return true; }');
+    await close(held("work"));
     await open();
     page.unhang();
-    await page.ask("{ window.LiverUnfinished = () => true; return true; }");
-    await close(held("page"));
+    await page.ask("{ window.known = window.LiverUnfinished; window.LiverUnfinished = undefined; return true; }");
+    await close(held("unknown"));
     await open();
+    await page.ask('{ window.LiverUnfinished = window.known; window.draft = true; LiverUnfinished.page("draft", () => window.draft); return true; }');
+    await close(held("draft"));
 
-    await page.ask("{ window.LiverUnfinished = undefined; scrollTo(0, 700); return true; }");
+    // Второй запуск начатого не трогает; «Обновить окно» спрашивает человека (проверочной копии
+    // ответить некому — она согласна) и входит заново.
+    let asked = window.events().length;
+    await window.send("start");
+    await window.seen(held("draft"), { from: asked });
+    await wait(1000);
+    assert.equal(window.events().slice(asked).some(({ event }) => event === "login"), false);
+    assert.equal(await page.ask("window.draft"), true, "страница та же");
+    asked = window.events().length;
+    await window.send("reload");
+    await window.seen(held("draft"), { from: asked });
+    await window.seen(opened(page.origin), { from: asked });
+    assert.equal(await page.ask("String(window.draft)"), "undefined", "страница новая");
+
+    await page.ask('{ document.body.style.height = "4000px"; history.replaceState(null, "", "#/agent/probe?x=1"); scrollTo(0, 700); return true; }');
     const events = window.events().length;
     await window.send("minimize");
     await wait(6000);

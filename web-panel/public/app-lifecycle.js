@@ -37,7 +37,7 @@ async function restartPanel() {
 // и в скрытом окне оно доводит вход до конца, иначе окно вернулось бы без сервера.
 let restartWatch = null;
 function watchRestart(oldBoot) {
-  restartWatch ??= globalThis.AgentDash.waitForRestart({
+  restartWatch ??= LiverUnfinished.during(globalThis.AgentDash.waitForRestart({
     oldBoot, probe: healthAnswer, sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   }).then((result) => {
     restartWatch = null;
@@ -47,7 +47,7 @@ function watchRestart(oldBoot) {
       return;
     }
     showRestartFailed();
-  });
+  }));
 }
 function showRestartFailed() {
   const seconds = Math.round(globalThis.AgentDash.RESTART_WAIT_MS / 1000);

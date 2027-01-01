@@ -9,6 +9,7 @@ use tray_icon::menu::{ContextMenu, Menu};
 use webkit2gtk::{CacheModel, WebContextExt, WebProcessTerminationReason, WebViewExt};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix, WebViewExtUnix};
 
+use crate::log;
 use crate::page::{Hooks, PageEvent};
 
 /// Переменная WebKitGTK: страницу рисует процессор.
@@ -84,7 +85,7 @@ pub fn set_app_menu(_bar: &Menu) {}
 
 pub fn alert(text: &str) {
     if let Err(error) = gtk::init() {
-        eprintln!("liver-shell: {text}\n{error}");
+        log::line(format_args!("{text}\n{error}"));
         return;
     }
     let dialog = gtk::MessageDialog::new(
@@ -99,7 +100,19 @@ pub fn alert(text: &str) {
     dialog.close();
 }
 
-/// Здесь вопросов нет: удаляют пакетом, а `confirm()` страницы показывает WebKitGTK.
-pub fn confirm(_title: &str, _detail: &str, _buttons: [&str; 2]) -> bool {
-    false
+pub fn confirm(title: &str, detail: &str, [ok, cancel]: [&str; 2]) -> bool {
+    let dialog = gtk::MessageDialog::new(
+        None::<&gtk::Window>,
+        gtk::DialogFlags::MODAL,
+        gtk::MessageType::Warning,
+        gtk::ButtonsType::None,
+        title,
+    );
+    dialog.set_title("Liver");
+    dialog.set_secondary_text(Some(detail));
+    dialog.add_button(cancel, gtk::ResponseType::Cancel);
+    dialog.add_button(ok, gtk::ResponseType::Ok);
+    let answer = dialog.run();
+    dialog.close();
+    answer == gtk::ResponseType::Ok
 }

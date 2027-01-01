@@ -5,7 +5,8 @@
 //! - `options` — командная строка, `reply` — ответы Node, `host` — вопросы к нему;
 //! - `app` — состояние окна и обработка событий, `page` — страница в WebView и мост к ней;
 //! - `access` — что страница может без спроса; `instance` — одна копия программы;
-//! - `watch` — отвечает ли сервер панели; `report` — строки для проверок;
+//! - `inquiry` — вопрос странице, что на ней не закончено; `sentry` — присмотр за сервером панели,
+//!   `watch` — отвечает ли он; `log` — журнал окна; `report` — строки для проверок;
 //! - `platform` — всё, чем отличаются системы. Вне его сравнений с именем системы нет.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -13,13 +14,16 @@
 mod access;
 mod app;
 mod host;
+mod inquiry;
 mod instance;
+mod log;
 mod menus;
 mod options;
 mod page;
 mod platform;
 mod reply;
 mod report;
+mod sentry;
 mod watch;
 
 use std::process::ExitCode;
@@ -41,7 +45,7 @@ fn main() -> ExitCode {
     match run(&report) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("liver-shell: {message}");
+            log::line(&message);
             report.note(&json!({ "event": "error", "message": message }));
             if !report.active() {
                 platform::alert(&host::broken_text(&message));
@@ -66,11 +70,12 @@ fn run(report: &Report) -> Result<(), String> {
     };
     let command = report
         .command()
-        .unwrap_or_else(|| if options.hidden { "login" } else { "reload" }.to_owned());
+        .unwrap_or_else(|| if options.hidden { "login" } else { "start" }.to_owned());
     let Instance::First(mut first) = instance::claim(&start.profile, &start.secret, &command)?
     else {
         return Ok(());
     };
+    log::open(&start.profile);
     let event_loop = EventLoopBuilder::<Event>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     if let Some(commands) = first.commands.take() {

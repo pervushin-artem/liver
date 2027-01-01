@@ -80,6 +80,8 @@ pub struct Ui {
     pub context: [Vec<Item>; 4],
     pub dialog: DialogLabels,
     pub uninstall: Question,
+    /// «Обновить окно», когда на странице есть незаконченное.
+    pub reload: Question,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -9,7 +9,8 @@ const CSRF_KEY = "ac_csrf";
 const handoff = /^#k=([A-Za-z0-9_-]+)$/.exec(location.hash);
 if (handoff) {
   sessionStorage.setItem(CSRF_KEY, handoff[1]);
-  history.replaceState(null, "", "/#/");
+  // LiverPlace — раздел, где человек был, когда окно отпустило страницу (shell/src/bridge.js).
+  history.replaceState(null, "", `/${window.LiverPlace ?? "#/"}`);
 }
 let csrf = sessionStorage.getItem(CSRF_KEY) || "";
 let state = null;
@@ -29,7 +30,13 @@ function relogin() {
   else location.assign("/signin");
 }
 
-async function api(method, path, body) {
+/** Запрос к серверу. Изменение без ответа держит страницу (unfinished.js). */
+function api(method, path, body) {
+  const answer = request(method, path, body);
+  return method === "GET" ? answer : LiverUnfinished.during(answer);
+}
+
+async function request(method, path, body) {
   const response = await fetch(path, {
     method,
     headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },

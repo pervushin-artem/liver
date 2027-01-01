@@ -223,6 +223,7 @@ async function viewTimers() {
         onclick: () => { timerFilter.group = g; draw(); },
       }, t(`timer.filter.${g}`), h("b", {}, String(counts[g])))));
     const picker = agentPicker({ value: timerFilter.agent, first: t("timer.filter.agent_all"), name: "timer-agent" });
+    picker.setAttribute("data-instant", "");
     picker.addEventListener("change", () => { timerFilter.agent = picker.value; draw(); });
     const list = shown.length ? h("div", { class: "card tmr-card" }, timerList(shown, { showAgent: true, daemonAlive: data.daemon.alive, redraw: draw }))
       : h("div", { class: "card empty" }, h("p", {}, t("timer.empty_filtered")),

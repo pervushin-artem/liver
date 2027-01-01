@@ -10,7 +10,8 @@
 //! - `prepare_child` — дочерняя программа: без окна консоли и без того, что поставил `prepare`;
 //! - `bundled_node` — Node, принесённый с Liver, в папке программы (console-core/platform/bundled.mjs);
 //! - `let_come_forward` — разрешить процессу вывести своё окно вперёд (второй запуск — первому);
-//! - `create_private_file` — файл, который прочтёт только этот человек.
+//! - `create_private_file`, `append_private_file` — файл, который прочтёт только этот человек: новый
+//!   или с дописыванием.
 
 #[cfg(target_os = "linux")]
 mod linux;

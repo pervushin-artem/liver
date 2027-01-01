@@ -801,6 +801,7 @@ test("первые шаги: 2FA включается из панели по QR,
     const s = await login(port);
     const started = await s.send("POST", "/api/guard/enroll", { ownerUserId: "42" });
     assert.equal(started.status, 200);
+    assert.equal(typeof started.json.expiresAt, "number", "срок секрета — странице");
     assert.match(started.json.qr, /^<svg [^>]*><rect [^>]*\/><path d="(M\d+ \d+h1v1h-1z)+" fill="#000"\/><\/svg>$/, "QR — одни квадраты, без текста и скриптов");
     assert.match(started.json.uri, /^otpauth:\/\/totp\/Liver:owner\?/);
     const key = base32Decode(started.json.secret.replace(/\s+/g, ""));
