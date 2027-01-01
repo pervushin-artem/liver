@@ -9,12 +9,11 @@
 import "./fixtures/clean-agent-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 import { createAccessGate } from "../codex-bridge/telegram-access.mjs";
 import {
@@ -31,29 +30,15 @@ import { neutralizeHeaders } from "../codex-bridge/group-chat.mjs";
 import { quotedName } from "../console-core/telegram-gate.mjs";
 import { readSeenGroups } from "../console-core/seen-groups.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
+import { bridgeUp, readLive, readLog, startBridge as launchBridge, textsTo, turnText, until } from "./helpers/codex-bridge.mjs";
 import { bridgeSource as BRIDGE_SOURCE } from "./helpers/bridge-source.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
-const BRIDGE = join(ROOT, "codex-bridge", "bridge.mjs");
-const TELEGRAM_REDIRECT = pathToFileURL(join(ROOT, "tests", "fixtures", "telegram-redirect.mjs")).href;
-const CODEX_REDIRECT = pathToFileURL(join(ROOT, "tests", "fixtures", "codex-redirect.mjs")).href;
-const TOKEN = "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const OWNER = "111";
 const GUEST = "222";
 const STRANGER = "333";
 const ME = "agent_one_bot";
 const OTHER = "other_helper_bot";
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(fn, { timeoutMs = 30_000, what = "условие" } = {}) {
-  const end = Date.now() + timeoutMs;
-  for (;;) {
-    const value = await fn();
-    if (value) return value;
-    if (Date.now() > end) throw new Error(`не дождались: ${what}`);
-    await sleep(50);
-  }
-}
 
 // --- правило доступа ---------------------------------------------------------------------------
 
@@ -211,35 +196,12 @@ function setup(t) {
 }
 
 function startBridge(s, bot, script, { botLoop = { maxConsecutive: 1, debounceMs: 0 } } = {}) {
-  const scriptFile = join(s.root, "script.json");
-  writeFileSync(scriptFile, JSON.stringify(script));
-  const env = {
-    ...process.env, USERPROFILE: s.root, HOME: s.root, AGENT_CONSOLE_HOME: s.home,
-    TELEGRAM_BOT_TOKEN: TOKEN, FAKE_TELEGRAM_URL: bot.url, CODEX_CLI_PATH: "fake-codex", FAKE_CODEX_SCRIPT: scriptFile, FAKE_CODEX_LOG: s.log,
-    CODEX_TELEGRAM_ENGINE: "codex", CODEX_TELEGRAM_STATE_DIR: s.stateDir, CODEX_TELEGRAM_WORKSPACE: s.work,
-    CODEX_TELEGRAM_ACCESS_FILE: s.accessFile, CODEX_TELEGRAM_AGENT_NAME: "Помощник", CODEX_AGENT_OWNER: "cx", AGENT_CONSOLE_AGENT_ID: "cx",
-    CODEX_TELEGRAM_CHAT_ROUTING: JSON.stringify({ mode: "shared", unaddressed: "all", groups: { "-200": { unaddressed: "first-responder" } }, botLoop }),
-  };
-  const child = spawn(process.execPath, ["--import", TELEGRAM_REDIRECT, "--import", CODEX_REDIRECT, BRIDGE], { cwd: s.work, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-  let output = "";
-  child.stdout.on("data", (d) => { output += d; });
-  child.stderr.on("data", (d) => { output += d; });
-  const exited = new Promise((r) => child.once("exit", r));
-  // Остановка, как у панели: stop.request — мост сам закрывает app-server и выходит.
-  s.stop = async () => {
-    if (child.exitCode === null) {
-      writeFileSync(join(s.stateDir, "stop.request"), "interrupt");
-      const done = await Promise.race([exited.then(() => true), sleep(15_000).then(() => false)]);
-      if (!done) { child.kill(); await exited; }
-    }
-    await bot.close();
-  };
-  return { child, exited, output: () => output };
+  const bridge = launchBridge(s, bot, script, { routing: { mode: "shared", unaddressed: "all", groups: { "-200": { unaddressed: "first-responder" } }, botLoop } });
+  s.stop = async () => { await bridge.stop(); await bot.close(); };
+  return bridge;
 }
 
-const readLog = (s) => (existsSync(s.log) ? readFileSync(s.log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
-const turnInputs = (s) => readLog(s).filter((e) => e.request === "turn/start").map((e) => e.params.input.filter((i) => i.type === "text").map((i) => i.text).join("\n"));
-const textsTo = (bot, chat) => bot.sent("sendMessage").filter((b) => String(b.chat_id) === String(chat)).map((b) => String(b.text ?? ""));
+const turnInputs = (s) => readLog(s).filter((e) => e.request === "turn/start").map((e) => turnText(e.params));
 const mention = (name, text) => ({ text: `@${name} ${text}`, entities: [{ type: "mention", offset: 0, length: name.length + 1 }] });
 
 // Сбой записи состояния моста и отметок квитанций файлов — строка в журнале, а не тишина.
@@ -270,14 +232,17 @@ test("мост: app-server упал посреди инструмента — м
   const bridge = startBridge(s, bot, [
     { match: "СБОЙ-ПОД-ИНСТРУМЕНТОМ", steps: [{ tool: "TelegramReact", args: { emoji: "👍" }, noWait: true }, { exit: 1 }] },
   ]);
-  await until(() => existsSync(join(s.stateDir, "bridge.pid")) || bridge.child.exitCode !== null, { what: "мост поднялся" });
+  await bridgeUp(s, bridge);
   const release = bot.holdMethod("setMessageReaction");
   bot.push({ message: { message_id: 1, date: 1, chat: { id: Number(OWNER), type: "private" }, from: { id: Number(OWNER), username: "owner" }, text: "СБОЙ-ПОД-ИНСТРУМЕНТОМ" } });
   await until(() => bot.sent("setMessageReaction").length === 1, { what: `инструмент начался\n${bridge.output()}` });
   await until(() => /завершился посреди работы/.test(bridge.output()), { what: `app-server завершился\n${bridge.output()}` });
   release();
   await until(() => /ответ инструмента TelegramReact не отдан/.test(bridge.output()), { what: `ответ некому — в журнал\n${bridge.output()}` });
-  await sleep(300);
+  // Жив — отвечает на следующее сообщение: необработанный отказ завершил бы его раньше.
+  const before = textsTo(bot, OWNER).length;
+  bot.push({ message: { message_id: 2, date: 1, chat: { id: Number(OWNER), type: "private" }, from: { id: Number(OWNER), username: "owner" }, text: "/help" } });
+  await until(() => textsTo(bot, OWNER).slice(before).some((text) => text.includes("/status")), { what: () => `мост отвечает\n${bridge.output()}` });
   assert.equal(bridge.child.exitCode, null, `мост жив\n${bridge.output()}`);
   assert.doesNotMatch(bridge.output(), /Unhandled|unhandled/);
 });
@@ -294,8 +259,7 @@ test("мост: группа в общем режиме — адресат, ко
       { match: "ЖДИ", steps: [{ waitFile: s.release }, { final: { message: "поздно" } }] },
       { match: "ПРИВЕТ-ЛИЧКА", steps: [{ final: { message: "ответ в личку" } }] },
     ]);
-    await until(() => existsSync(join(s.stateDir, "bridge.pid")) || bridge.child.exitCode !== null, { what: "мост поднялся" });
-    assert.equal(bridge.child.exitCode, null, bridge.output());
+    await bridgeUp(s, bridge);
     let nextUpdateId = 0;
     const group = (from, body, { id, chat = -100, bot: isBot = false, username } = {}) => bot.push({ message: {
       message_id: id ?? ++nextUpdateId + 500, date: Math.floor(Date.now() / 1000), chat: { id: chat, type: "supergroup", title: chat === -100 ? "Team" : "Second" },
@@ -307,7 +271,7 @@ test("мост: группа в общем режиме — адресат, ко
     bot.push({ message: { message_id: 2, date: 1, chat: { id: Number(OWNER), type: "private" }, from: { id: Number(OWNER), username: "owner" }, text: "ПРИВЕТ-ЛИЧКА" } });
     await until(() => textsTo(bot, OWNER).includes("ответ в личку"), { what: `ответ в личку\n${bridge.output()}` });
     assert.equal(turnInputs(s).length, 1, "гость в личке хода не начал");
-    assert.equal(JSON.parse(readFileSync(join(s.stateDir, "state.json"), "utf8")).botPrivacy, true, "режим приватности бота виден панели");
+    assert.equal(readLive(join(s.stateDir, "state.json")).botPrivacy, true, "режим приватности бота виден панели");
 
     // 1. Ответ человеку на сообщение другого бота — контекст; упоминание агента — ход с этим контекстом.
     group(GUEST, { text: "СЕКРЕТ-КОНТЕКСТ скажи что-нибудь", reply_to_message: { message_id: 3, from: { id: 77, is_bot: true, username: OTHER }, text: "я другой бот" } }, { id: 11 });
@@ -374,7 +338,9 @@ test("мост: группа в общем режиме — адресат, ко
     s.writeAccess({ "-200": { requireMention: false, allowFrom: [OWNER, GUEST] } });
     writeFileSync(s.release, "1");
     await until(() => /не допущен/.test(bridge.output()), { what: `отказ отправки\n${bridge.output()}` });
-    await sleep(300);
+    // Ход один на всех чатах: ответ в личку после него — значит, отправка в группу уже позади.
+    bot.push({ message: { message_id: 3, date: 1, chat: { id: Number(OWNER), type: "private" }, from: { id: Number(OWNER), username: "owner" }, text: "ПРИВЕТ-ЛИЧКА ещё раз" } });
+    await until(() => textsTo(bot, OWNER).filter((text) => text === "ответ в личку").length >= 2, { what: () => `следующий ход\n${bridge.output()}` });
     assert.ok(!textsTo(bot, -100).includes("поздно"), "в убранную группу ничего не ушло");
     assert.equal(bridge.child.exitCode, null, bridge.output());
   });
@@ -425,8 +391,7 @@ test("мост: финальный ответ в группе доходит, с
       { match: "БОЛТУН-3", steps: [{ say: "сверх-предела" }, { final: { message: "ИТОГ-3" } }] },
       { match: "ЖДИ-ПАУЗУ", steps: [{ waitFile: s.release }, { final: { message: "НЕ-ДОЙДЁТ" } }] },
     ], { botLoop: { maxConsecutive: 1, debounceMs: 0, replyBurst: 2, replyPer10Min: 20 } });
-    await until(() => existsSync(join(s.stateDir, "bridge.pid")) || bridge.child.exitCode !== null, { what: "мост поднялся" });
-    assert.equal(bridge.child.exitCode, null, bridge.output());
+    await bridgeUp(s, bridge);
     let id = 600;
     const say = (text, from = GUEST, extra = {}) => bot.push({ message: {
       message_id: ++id, date: Math.floor(Date.now() / 1000), chat: { id: -100, type: "supergroup", title: "Team" },
@@ -461,7 +426,7 @@ test("мост: финальный ответ в группе доходит, с
     writeFileSync(s.release, "1");
     await until(() => /финальный ответ хода \S+ не отправлен — группа на паузе петли ботов/.test(bridge.output()), { what: `журнал о пропущенном финале\n${bridge.output()}` });
     assert.ok(!textsTo(bot, -100).includes("НЕ-ДОЙДЁТ"));
-    const loops = JSON.parse(readFileSync(join(s.stateDir, "state.json"), "utf8")).groupLoops["grp-100"];
+    const loops = readLive(join(s.stateDir, "state.json")).groupLoops["grp-100"];
     assert.equal(loops.loopPaused, true);
     assert.ok(Date.parse(loops.droppedAt) > 0, "когда ответ не ушёл — для панели");
     assert.equal(bridge.child.exitCode, null, bridge.output());
@@ -482,8 +447,7 @@ test("мост: сбой в группе — участникам коротко
       { match: "ТАЙМЕРЫ-ВЛАДЕЛЬЦА", steps: [{ tool: "PanelTimers", args: { action: "list" } }, { final: { message: "список" } }] },
       { match: "ПОДДЕЛКА", steps: [{ final: { message: "" } }] },
     ]);
-    await until(() => existsSync(join(s.stateDir, "bridge.pid")) || bridge.child.exitCode !== null, { what: "мост поднялся" });
-    assert.equal(bridge.child.exitCode, null, bridge.output());
+    await bridgeUp(s, bridge);
     let id = 700;
     const push = (chat, from, body, extraFrom = {}) => bot.push({ message: {
       message_id: ++id, date: Math.floor(Date.now() / 1000), chat: chat < 0 ? { id: chat, type: "supergroup", title: "Team" } : { id: chat, type: "private" },
@@ -534,8 +498,7 @@ test("мост: агент только для групп (личка пуста
     { match: "ТОЛЬКО-ГРУППА", steps: [{ final: { message: "ответ группе" } }] },
     { match: "ГРУППА-ПАДАЙ", steps: [{ fail: "СЕКРЕТ-СБОЯ" }] },
   ]);
-  await until(() => existsSync(join(s.stateDir, "bridge.pid")) || bridge.child.exitCode !== null, { what: "мост поднялся" });
-  assert.equal(bridge.child.exitCode, null, bridge.output());
+  await bridgeUp(s, bridge);
   const push = (id, text) => bot.push({ message: { message_id: id, date: Math.floor(Date.now() / 1000), chat: { id: -100, type: "supergroup", title: "Team" }, from: { id: Number(GUEST), is_bot: false, username: "guest" }, ...mention(ME, text) } });
   push(801, "ТОЛЬКО-ГРУППА");
   await until(() => textsTo(bot, -100).includes("ответ группе"), { what: `ответ группе\n${bridge.output()}` });
@@ -559,8 +522,7 @@ test("мост, общий режим: данных агента для влад
       { match: "ГРУППА-СПРОСИ", steps: [{ tool: "owner_chats" }, { tool: "owner_history", args: { chat: `dm-${OWNER}` } }, { final: { message: "ответ группе" } }] },
       { match: "ВЛАДЕЛЕЦ-СПРОСИ", steps: [{ tool: "owner_chats" }, { tool: "owner_history", args: { chat: "grp-100" } }, { tool: "owner_history", args: { chat: "shared" } }, { tool: "owner_history", args: { chat: "grp-300" } }, { final: { message: "ответ владельцу" } }] },
     ]);
-    await until(() => existsSync(join(s.stateDir, "bridge.pid")) || bridge.child.exitCode !== null, { what: "мост поднялся" });
-    assert.equal(bridge.child.exitCode, null, bridge.output());
+    await bridgeUp(s, bridge);
     const group = (id, chat, title, extra) => bot.push({ message: { message_id: id, date: Math.floor(Date.now() / 1000), chat: { id: chat, type: "supergroup", title }, from: { id: Number(GUEST), is_bot: false, username: "guest" }, ...extra } });
 
     // Бота добавили в группу без записи в списке, потом в ней его позвали: хода нет, группа отмечена.
@@ -569,7 +531,7 @@ test("мост, общий режим: данных агента для влад
     group(903, -100, "Team", mention(ME, "ГРУППА-СПРОСИ секрет группы"));
     await until(() => textsTo(bot, -100).includes("ответ группе"), { what: `ответ группе\n${bridge.output()}` });
     assert.ok(!turnInputs(s).some((text) => text.includes("НЕ-ДОЛЖНО-ДОЙТИ")), "сообщение неразрешённой группы агенту не попало");
-    const seen = JSON.parse(readFileSync(join(s.stateDir, "seen-groups.json"), "utf8"));
+    const seen = readLive(join(s.stateDir, "seen-groups.json"));
     assert.deepEqual(seen.groups.map((g) => [g.id, g.title]), [["-300", "Чужие люди"]], "отметка — в каталоге состояния моста, без группы из списка");
     assert.deepEqual(readSeenGroups(s.stateDir).map((g) => g.id), ["-300"], "тот же формат, что читает панель");
 

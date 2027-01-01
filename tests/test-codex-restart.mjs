@@ -5,37 +5,21 @@
 import "./fixtures/clean-agent-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { translator } from "../console-core/i18n.mjs";
 import { isServiceText, serviceText } from "../console-core/service-text.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
+import { bridgeUp, requests, startBridge as launchBridge, turnText, until } from "./helpers/codex-bridge.mjs";
 
-const ROOT = fileURLToPath(new URL("../", import.meta.url));
-const BRIDGE = join(ROOT, "codex-bridge", "bridge.mjs");
-const TELEGRAM_REDIRECT = pathToFileURL(join(ROOT, "tests", "fixtures", "telegram-redirect.mjs")).href;
-const CODEX_REDIRECT = pathToFileURL(join(ROOT, "tests", "fixtures", "codex-redirect.mjs")).href;
-const TOKEN = "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const OWNER = "111";
 const GUEST = "222";
 const GROUP = -100;
 const ME = "agent_one_bot";
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(fn, { timeoutMs = 30_000, what = "условие" } = {}) {
-  const end = Date.now() + timeoutMs;
-  for (;;) {
-    const value = await fn();
-    if (value) return value;
-    if (Date.now() > end) throw new Error(`не дождались: ${typeof what === "function" ? what() : what}`);
-    await sleep(50);
-  }
-}
 const texts = (key) => ["ru", "en"].map((lang) => { const tr = translator(lang); return serviceText(tr(key, { name: "cx" }), tr); });
 
 function setup(t) {
@@ -55,34 +39,12 @@ function setup(t) {
 }
 
 function startBridge(s, bot) {
-  const scriptFile = join(s.root, "script.json");
-  writeFileSync(scriptFile, JSON.stringify([{ match: "", steps: [{ final: { message: "ответ агента" } }] }]));
-  const env = {
-    ...process.env, USERPROFILE: s.root, HOME: s.root, AGENT_CONSOLE_HOME: s.home,
-    TELEGRAM_BOT_TOKEN: TOKEN, FAKE_TELEGRAM_URL: bot.url, CODEX_CLI_PATH: "fake-codex", FAKE_CODEX_SCRIPT: scriptFile, FAKE_CODEX_LOG: s.log,
-    CODEX_TELEGRAM_ENGINE: "codex", CODEX_TELEGRAM_STATE_DIR: s.stateDir, CODEX_TELEGRAM_WORKSPACE: s.work,
-    CODEX_TELEGRAM_ACCESS_FILE: s.accessFile, CODEX_TELEGRAM_AGENT_NAME: "Помощник", CODEX_AGENT_OWNER: "cx", AGENT_CONSOLE_AGENT_ID: "cx",
-    CODEX_TELEGRAM_CHAT_ROUTING: JSON.stringify({ mode: "shared", unaddressed: "all" }),
-  };
-  const child = spawn(process.execPath, ["--import", TELEGRAM_REDIRECT, "--import", CODEX_REDIRECT, BRIDGE], { cwd: s.work, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-  let output = "";
-  child.stdout.on("data", (d) => { output += d; });
-  child.stderr.on("data", (d) => { output += d; });
-  const exited = new Promise((r) => child.once("exit", r));
-  // Остановка, как у панели: stop.request — мост сам закрывает app-server и выходит.
-  const stop = async () => {
-    if (child.exitCode === null) {
-      writeFileSync(join(s.stateDir, "stop.request"), "interrupt");
-      const done = await Promise.race([exited.then(() => true), sleep(15_000).then(() => false)]);
-      if (!done) { child.kill(); await exited; }
-    }
-  };
-  s.stops.push(stop);
-  return { child, stop, output: () => output };
+  const bridge = launchBridge(s, bot, [{ match: "", steps: [{ final: { message: "ответ агента" } }] }], { routing: { mode: "shared", unaddressed: "all" } });
+  s.stops.push(bridge.stop);
+  return bridge;
 }
 
-const turnInputs = (s) => (existsSync(s.log) ? readFileSync(s.log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [])
-  .filter((e) => e.request === "turn/start").map((e) => e.params.input.filter((i) => i.type === "text").map((i) => i.text).join("\n"));
+const turnInputs = (s) => requests(s, "turn/start").map(turnText);
 const sentTo = (bot, chat) => bot.sent("sendMessage").filter((b) => String(b.chat_id) === String(chat));
 let nextMessage = 100;
 const message = (chat, from, text, type = "private") => ({ message: {
@@ -95,8 +57,7 @@ test("мост Codex: /restart — меню у владельца, отказы,
   const bot = await startFakeBotApi({ username: ME });
   t.after(() => bot.close());
   const first = startBridge(s, bot);
-  await until(() => existsSync(join(s.stateDir, "bridge.pid")) || first.child.exitCode !== null, { what: "мост поднялся" });
-  assert.equal(first.child.exitCode, null, first.output());
+  await bridgeUp(s, first);
 
   const menu = await until(() => bot.calls.find((c) => c.method === "setMyCommands"), { what: () => `меню бота\n${first.output()}` });
   assert.deepEqual(menu.body.scope, { type: "chat", chat_id: OWNER });

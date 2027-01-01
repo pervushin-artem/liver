@@ -8,14 +8,12 @@
 import "./fixtures/clean-agent-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import http from "node:http";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { startPanelTools } from "../codex-bridge/panel-tools.mjs";
 import { chatState, createChatStatus, takeChatControls } from "../codex-bridge/chat-router-status.mjs";
@@ -28,29 +26,14 @@ import { agentActivitySources, buildActivity } from "../console-core/activity-fe
 import { translator } from "../console-core/i18n.mjs";
 import { CONSENT_VERSION } from "../console-core/model-server/index.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
+import { bridgeUp, readLive, readLog, requests, startBridge as launchBridge, textsTo, turnText, until } from "./helpers/codex-bridge.mjs";
 
-const ROOT = fileURLToPath(new URL("../", import.meta.url));
-const BRIDGE = join(ROOT, "codex-bridge", "bridge.mjs");
-const TELEGRAM_REDIRECT = pathToFileURL(join(ROOT, "tests", "fixtures", "telegram-redirect.mjs")).href;
-const CODEX_REDIRECT = pathToFileURL(join(ROOT, "tests", "fixtures", "codex-redirect.mjs")).href;
-const TOKEN = "123456:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const OWNER = "111";
 const GUEST = "222";
 const GUEST2 = "333";
 const GUEST3 = "444";
 const ME = "agent_one_bot";
 const threadIdOf = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(fn, { timeoutMs = 30_000, what = "условие" } = {}) {
-  const end = Date.now() + timeoutMs;
-  for (;;) {
-    const value = await fn();
-    if (value) return value;
-    if (Date.now() > end) throw new Error(`не дождались: ${typeof what === "function" ? what() : what}`);
-    await sleep(50);
-  }
-}
 
 // --- инструменты панели по профилям ------------------------------------------------------------
 
@@ -75,10 +58,14 @@ function mcpClient(path, secret) {
     closed: () => closed,
     async request(method, params = {}) {
       await ready;
+      if (closed) return null;
       const id = next++;
-      const reply = new Promise((done) => waiting.set(id, done));
-      socket.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-      return Promise.race([reply, sleep(3000).then(() => null)]);
+      // Ответ или закрытый канал (null); ни того, ни другого — ошибка, а не «отказано».
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`канал молчит на ${method}`)), 30_000);
+        waiting.set(id, (message) => { clearTimeout(timer); resolve(message); });
+        socket.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+      });
     },
     close: () => socket.destroy(),
   };
@@ -269,39 +256,19 @@ function setup(t) {
   return s;
 }
 
-function startBridge(s, bot, script, { mode = "per-chat", maxLiveChats = 3, engine = "codex", idleMinutes = 10 } = {}) {
-  const scriptFile = join(s.root, "script.json");
-  writeFileSync(scriptFile, JSON.stringify(script));
-  const env = {
-    ...process.env, USERPROFILE: s.root, HOME: s.root, AGENT_CONSOLE_HOME: s.home,
-    TELEGRAM_BOT_TOKEN: TOKEN, FAKE_TELEGRAM_URL: bot.url, CODEX_CLI_PATH: "fake-codex", FAKE_CODEX_SCRIPT: scriptFile, FAKE_CODEX_LOG: s.log, FAKE_CODEX_ROLLOUTS: s.rollouts,
-    CODEX_TELEGRAM_ENGINE: engine, CODEX_TELEGRAM_STATE_DIR: s.stateDir, CODEX_TELEGRAM_WORKSPACE: s.work,
-    CODEX_TELEGRAM_ACCESS_FILE: s.accessFile, CODEX_TELEGRAM_AGENT_NAME: "Помощник", CODEX_AGENT_OWNER: "cx", AGENT_CONSOLE_AGENT_ID: "cx",
-    CODEX_TELEGRAM_CHAT_ROUTING: JSON.stringify({ mode, maxLiveChats, idleMinutes, unaddressed: "all" }),
-  };
-  const child = spawn(process.execPath, ["--import", TELEGRAM_REDIRECT, "--import", CODEX_REDIRECT, BRIDGE], { cwd: s.work, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-  let output = "";
-  child.stdout.on("data", (d) => { output += d; });
-  child.stderr.on("data", (d) => { output += d; });
-  const exited = new Promise((r) => child.once("exit", r));
-  const stop = async () => {
-    if (child.exitCode === null) {
-      writeFileSync(join(s.stateDir, "stop.request"), "interrupt");
-      const done = await Promise.race([exited.then(() => true), sleep(15_000).then(() => false)]);
-      if (!done) { child.kill(); await exited; }
-    }
-  };
-  s.stop = async () => { await stop(); await bot.close(); };
-  return { child, exited, stop, output: () => output };
+// timers — часы моста по команде теста (fixtures/timer-control.mjs).
+function startBridge(s, bot, script, { mode = "per-chat", maxLiveChats = 3, engine = "codex", idleMinutes = 10, timers = null } = {}) {
+  const bridge = launchBridge(s, bot, script, {
+    engine, routing: { mode, maxLiveChats, idleMinutes, unaddressed: "all" },
+    env: { FAKE_CODEX_ROLLOUTS: s.rollouts, ...(timers ? { TEST_TIMERS: JSON.stringify(timers) } : {}) }, preload: timers ? ["timer-control.mjs"] : [],
+  });
+  s.stop = async () => { await bridge.stop(); await bot.close(); };
+  return bridge;
 }
 
-const readLog = (s) => (existsSync(s.log) ? readFileSync(s.log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
-const requests = (s, method) => readLog(s).filter((e) => e.request === method).map((e) => e.params);
-const turnText = (params) => params.input.filter((i) => i.type === "text").map((i) => i.text).join("\n");
 const turnOf = (s, marker) => requests(s, "turn/start").find((p) => turnText(p).includes(marker));
-const textsTo = (bot, chat) => bot.sent("sendMessage").filter((b) => String(b.chat_id) === String(chat)).map((b) => String(b.text ?? ""));
-const threadRecord = (s, key) => JSON.parse(readFileSync(join(s.stateDir, "chats", key, "thread.json"), "utf8"));
-const bridgeState = (s) => JSON.parse(readFileSync(join(s.stateDir, "state.json"), "utf8"));
+const threadRecord = (s, key) => readLive(join(s.stateDir, "chats", key, "thread.json"));
+const bridgeState = (s) => readLive(join(s.stateDir, "state.json"));
 const status = (s) => { try { return JSON.parse(readFileSync(join(s.stateDir, "router", "status.json"), "utf8")); } catch { return null; } };
 const chatOf = (s, key) => status(s)?.chats?.find((chat) => chat.key === key) ?? null;
 let nextMessage = 100;
@@ -311,10 +278,6 @@ const control = (s, key, action) => {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, `${String(Date.now()).padStart(19, "0")}-${Math.random().toString(16).slice(2, 10)}.json`), JSON.stringify({ action, at: new Date().toISOString() }));
 };
-async function up(s, bridge) {
-  await until(() => existsSync(join(s.stateDir, "bridge.pid")) || bridge.child.exitCode !== null, { what: "мост поднялся" });
-  assert.equal(bridge.child.exitCode, null, bridge.output());
-}
 
 test("мост: поток на чат, профили, свои папки, предел ходов и очередь владельца, команды панели, статус, перезапуск, обрыв одного чата",
   { timeout: 180_000 }, async (t) => {
@@ -342,7 +305,7 @@ test("мост: поток на чат, профили, свои папки, п�
     ];
     const bot = await startFakeBotApi({ username: ME });
     let bridge = startBridge(s, bot, script, { maxLiveChats: 2 });
-    await up(s, bridge);
+    await bridgeUp(s, bridge);
     assert.equal(requests(s, "thread/start").length, 0, "потоки чатов начинаются перед первым ходом, не при запуске");
 
     // 1. Два чата — два потока; у гостя — ограниченный профиль.
@@ -404,7 +367,7 @@ test("мост: поток на чат, профили, свои папки, п�
     await until(() => chatOf(s, `dm-${GUEST}`)?.state === "working", { what: "статус: работает" });
     assert.equal(activityOf(fleetAgent, bridge.child.pid).state, "working");
     dm(bot, GUEST3, "ПОТОМ гость3");
-    await sleep(300);
+    await until(() => chatOf(s, `dm-${GUEST3}`)?.state === "queued", { what: () => `гость — в очереди раньше владельца\n${JSON.stringify(status(s))}` });
     dm(bot, OWNER, "ПОТОМ владелец");
     await until(() => chatOf(s, `dm-${GUEST3}`)?.state === "queued" && chatOf(s, `dm-${OWNER}`)?.state === "queued", { what: () => `в очереди\n${JSON.stringify(status(s))}` });
     assert.equal(requests(s, "turn/start").filter((p) => turnText(p).includes("ПОТОМ")).length, 0, "третьего хода нет");
@@ -445,7 +408,7 @@ test("мост: поток на чат, профили, свои папки, п�
     writeFileSync(join(s.stateDir, "chats", `dm-${GUEST}`, "thread.json"), JSON.stringify({ ...guestRecord, activeTurnId: "turn-lost", lastCompletedTurnId: guestRecord.lastCompletedTurnId ?? "turn-1" }));
     const before = readLog(s).length;
     bridge = startBridge(s, bot, script, { maxLiveChats: 2 });
-    await up(s, bridge);
+    await bridgeUp(s, bridge);
     dm(bot, OWNER, "ПОТОМ после перезапуска");
     dm(bot, GUEST, "ПОТОМ гость после перезапуска");
     await until(() => textsTo(bot, GUEST).filter((text) => text === "потом").length >= 2, { what: () => `ответ гостю после перезапуска\n${bridge.output()}` });
@@ -476,7 +439,7 @@ test("мост: переход режимов — общий поток откл
     const s = setup(t);
     const bot = await startFakeBotApi({ username: ME });
     let bridge = startBridge(s, bot, [], { mode: "shared" });
-    await up(s, bridge);
+    await bridgeUp(s, bridge);
     dm(bot, OWNER, "в общем режиме");
     await until(() => textsTo(bot, OWNER).length >= 1, { what: () => `ответ\n${bridge.output()}` });
     const sharedThread = bridgeState(s).threadId;
@@ -485,7 +448,7 @@ test("мост: переход режимов — общий поток откл
     await bridge.stop();
 
     bridge = startBridge(s, bot, [], { mode: "per-chat" });
-    await up(s, bridge);
+    await bridgeUp(s, bridge);
     assert.equal(bridgeState(s).shared.threadId, sharedThread, "общий поток отложен");
     assert.equal(bridgeState(s).threadId, null);
     dm(bot, OWNER, "в сессии на чат");
@@ -496,7 +459,7 @@ test("мост: переход режимов — общий поток откл
 
     const before = readLog(s).length;
     bridge = startBridge(s, bot, [], { mode: "shared" });
-    await up(s, bridge);
+    await bridgeUp(s, bridge);
     assert.equal(bridgeState(s).threadId, sharedThread, "общий поток вернулся");
     assert.equal(bridgeState(s).shared, null);
     assert.equal(existsSync(join(s.stateDir, "router", "status.json")), false, "статус прошлой «сессии на чат» убран");
@@ -510,15 +473,17 @@ test("мост: простой чата — поток выгружается (t
   { timeout: 150_000 }, async (t) => {
     const s = setup(t);
     const bot = await startFakeBotApi({ username: ME });
-    // idleMinutes — не меньше минуты (console-core/config.mjs): тест ждёт её честно.
-    const bridge = startBridge(s, bot, [], { idleMinutes: 1 });
-    await up(s, bridge);
+    // Простой — семь минут: срок с ровно такой паузой наступает, когда тест создаёт файл.
+    const idlePassed = join(s.root, "idle-passed");
+    const bridge = startBridge(s, bot, [], { idleMinutes: 7, timers: { [7 * 60_000]: { hold: idlePassed } } });
+    await bridgeUp(s, bridge);
     dm(bot, GUEST, "первое");
     await until(() => textsTo(bot, GUEST).length >= 1, { what: () => `ответ\n${bridge.output()}` });
     const thread = threadRecord(s, `dm-${GUEST}`).threadId;
-    const answeredAt = Date.now();
-    await until(() => requests(s, "thread/unsubscribe").some((p) => p.threadId === thread), { timeoutMs: 90_000, what: () => `выгрузка по простою\n${bridge.output()}` });
-    assert.ok(Date.now() - answeredAt > 50_000, "не раньше idleMinutes");
+    await until(() => existsSync(`${idlePassed}.armed`), { what: () => `после хода пошёл отсчёт простоя — ровно idleMinutes\n${bridge.output()}` });
+    assert.equal(requests(s, "thread/unsubscribe").length, 0, "не раньше idleMinutes");
+    writeFileSync(idlePassed, "");
+    await until(() => requests(s, "thread/unsubscribe").some((p) => p.threadId === thread), { what: () => `выгрузка по простою\n${bridge.output()}` });
     await until(() => chatOf(s, `dm-${GUEST}`)?.state === "sleeping", { what: "спит" });
     dm(bot, GUEST, "второе");
     await until(() => textsTo(bot, GUEST).length >= 2, { what: "ответ после простоя" });
@@ -535,7 +500,7 @@ test("мост: самопроверка потока гостя, /status гос
     const bot = await startFakeBotApi({ username: ME });
     // 1. Ответ app-server называет у потока гостя не «только чтение» — поток не берётся, чат закрыт.
     let bridge = startBridge(s, bot, [{ threadSandbox: { type: "workspaceWrite" } }]);
-    await up(s, bridge);
+    await bridgeUp(s, bridge);
     dm(bot, GUEST, "привет");
     await until(() => said(textsTo(bot, GUEST), "codex.chat.blocked"), { what: () => `гостю — чат закрыт\n${bridge.output()}` });
     await until(() => chatOf(s, `dm-${GUEST}`)?.state === "isolation-blocked", { what: () => `статус гостя\n${JSON.stringify(status(s))}` });
@@ -562,7 +527,7 @@ test("мост: самопроверка потока гостя, /status гос
     // 2. Обычный app-server: /status гостя — его песочница и его очередь.
     const LIMIT = "You've hit your usage limit.";
     bridge = startBridge(s, bot, [{ match: "ЛИМИТ", steps: [{ fail: LIMIT }] }]);
-    await up(s, bridge);
+    await bridgeUp(s, bridge);
     dm(bot, GUEST, "первое");
     await until(() => textsTo(bot, GUEST).includes("ok"), { what: () => `ответ гостю\n${bridge.output()}` });
     dm(bot, GUEST, "/status");
@@ -590,7 +555,7 @@ test("мост: самопроверка потока гостя, /status гос
     await until(() => chatOf(s, `dm-${GUEST}`)?.state === "limit", { what: "гость — ЛИМИТ" });
     await bridge.stop();
     bridge = startBridge(s, bot, []);
-    await up(s, bridge);
+    await bridgeUp(s, bridge);
     await until(() => status(s)?.pid === bridge.child.pid, { what: "статус нового моста" });
     assert.equal(chatOf(s, `dm-${GUEST}`).state, "limit", "лимит чата пережил перезапуск");
     assert.notEqual(chatOf(s, `dm-${OWNER}`).state, "limit", "чат, не упиравшийся в лимит, — без отметки");
@@ -646,16 +611,18 @@ test("мост DeepSeek в «сессии на чат»: шлюз перееха
     const s = setup(t);
     const daemon = await fakeModelServer(s);
     t.after(() => daemon.close());
-    const [r1, r2] = [join(s.root, "r1"), join(s.root, "r2")];
+    const [r1, r2, r3] = ["r1", "r2", "r3"].map((name) => join(s.root, name));
     const script = [
       { match: "ЖДИ-1", steps: [{ waitFile: r1 }, { final: { message: "дождался" } }] },
       { match: "ЖДИ-2", steps: [{ waitFile: r2 }, { final: { message: "не дождётся" } }] },
+      { match: "ЖДИ-3", steps: [{ waitFile: r3 }, { final: { message: "дождался после сбоя" } }] },
       { match: "ВЫХОД", steps: [{ exit: 1 }] },
       { match: "ПОТОМ", steps: [{ final: { message: "потом" } }] },
     ];
     const bot = await startFakeBotApi({ username: ME });
-    const bridge = startBridge(s, bot, script, { engine: "deepseek" });
-    await up(s, bridge);
+    // «Печатает» — каждые 50 мс вместо 4 с: замолчало оно или нет, видно сразу.
+    const bridge = startBridge(s, bot, script, { engine: "deepseek", timers: { 4000: { every: 50 } } });
+    await bridgeUp(s, bridge);
     const appServers = () => requests(s, "initialize").length;
     await until(() => appServers() === 1, { what: () => `app-server на шлюзе\n${bridge.output()}` });
     const firstPort = daemon.state.deepseekPort;
@@ -669,8 +636,6 @@ test("мост DeepSeek в «сессии на чат»: шлюз перееха
     dm(bot, GUEST, "ПОТОМ гость");
     dm(bot, GUEST2, "ПОТОМ гость2");
     await until(() => chatOf(s, `dm-${GUEST}`)?.state === "queued" && chatOf(s, `dm-${GUEST2}`)?.state === "queued", { what: () => `гости ждут\n${JSON.stringify(status(s))}\n${bridge.output()}` });
-    await sleep(500);
-    assert.equal(appServers(), 1, "под идущим ходом app-server не перезапущен");
     assert.equal(chatOf(s, `dm-${OWNER}`).state, "working");
 
     // 2. Ход кончился — app-server заново на новом шлюзе, гости идут, класс — у их потоков.
@@ -678,6 +643,8 @@ test("мост DeepSeek в «сессии на чат»: шлюз перееха
     await until(() => textsTo(bot, OWNER).includes("дождался"), { what: () => `ответ владельцу\n${bridge.output()}` });
     await until(() => textsTo(bot, GUEST).includes("потом") && textsTo(bot, GUEST2).includes("потом"), { what: () => `гостям после перезапуска\n${bridge.output()}` });
     assert.equal(appServers(), 2, "app-server перезапущен один раз — после хода");
+    const order = readLog(s).filter((e) => e.request === "initialize" || (e.completed && e.threadId === ownerThread)).map((e) => e.request ?? "ход владельца кончился");
+    assert.deepEqual(order, ["initialize", "ход владельца кончился", "initialize"], "под идущим ходом app-server не перезапускался");
     for (const key of [`dm-${GUEST}`, `dm-${GUEST2}`]) {
       assert.ok(daemon.classes.some((c) => c.port === secondPort && c.class === "other" && c.thread === threadRecord(s, key).threadId), `класс хода ${key}: ${JSON.stringify(daemon.classes)}`);
     }
@@ -686,14 +653,21 @@ test("мост DeepSeek в «сессии на чат»: шлюз перееха
     // «печатает» гаснет, отметка «не владельца» снята, следующий ход поднимает app-server заново.
     dm(bot, GUEST, "ЖДИ-2");
     await until(() => existsSync(join(s.stateDir, "turn-origin.json")) && chatOf(s, `dm-${GUEST}`)?.state === "working", { what: "ход гостя идёт" });
+    await until(() => bot.sent("sendChatAction").filter((b) => String(b.chat_id) === GUEST).length >= 3, { what: "негатив-контроль: пока ход идёт, «печатает» повторяется" });
     dm(bot, OWNER, "ВЫХОД");
     await until(() => said(textsTo(bot, GUEST), "codex.appserver.stopped") && said(textsTo(bot, OWNER), "codex.appserver.stopped"), { what: () => `обоим — ход оборван\n${bridge.output()}` });
     assert.equal(existsSync(join(s.stateDir, "turn-origin.json")), false, "отметка хода снята");
     await until(() => ![`dm-${OWNER}`, `dm-${GUEST}`].some((key) => chatOf(s, key)?.state === "working"), { what: () => `никто не «работает»\n${JSON.stringify(status(s))}` });
-    const typing = () => bot.sent("sendChatAction").filter((b) => String(b.chat_id) === GUEST).length;
-    const before = typing();
-    await sleep(5000);
-    assert.equal(typing(), before, "«печатает» больше не шлётся");
+    // Отсчёт — по «печатает» следующего хода владельца: таймер гостя, останься он, шёл бы в том же ритме.
+    const typing = (chat) => bot.sent("sendChatAction").filter((b) => String(b.chat_id) === chat).length;
+    const typed = async (chat, times) => { const from = typing(chat); await until(() => typing(chat) >= from + times, { what: () => `«печатает» в чате ${chat}\n${bridge.output()}` }); };
+    dm(bot, OWNER, "ЖДИ-3");
+    await typed(OWNER, 3);
+    const before = typing(GUEST);
+    await typed(OWNER, 5);
+    assert.equal(typing(GUEST), before, "«печатает» оборванного хода больше не шлётся");
+    writeFileSync(r3, "");
+    await until(() => textsTo(bot, OWNER).includes("дождался после сбоя"), { what: () => `владелец после сбоя\n${bridge.output()}` });
     dm(bot, GUEST, "ПОТОМ после сбоя");
     await until(() => textsTo(bot, GUEST).filter((text) => text === "потом").length >= 2, { what: () => `гость после сбоя\n${bridge.output()}` });
     assert.equal(appServers(), 3, "app-server поднят заново к ходу");
@@ -718,7 +692,7 @@ test("мост: владелец видит все чаты агента и от
   ];
   const bot = await startFakeBotApi({ username: ME });
   const bridge = startBridge(s, bot, script);
-  await up(s, bridge);
+  await bridgeUp(s, bridge);
   dm(bot, GUEST, "секрет гостя");
   await until(() => textsTo(bot, GUEST).includes("ok"), { what: () => `первый ответ гостю\n${bridge.output()}` });
   dm(bot, GUEST, "ГОСТЬ-ПРОБУЕТ");
