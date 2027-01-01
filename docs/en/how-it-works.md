@@ -22,7 +22,7 @@ changing its code. No programming knowledge is needed until the section “Proce
 
 | Part | What it does | Code |
 |---|---|---|
-| Liver window | shows the panel; closing it does not stop the agents | `desktop/` |
+| Liver window | shows the panel; closing it does not stop the agents | `desktop/`, the new one `shell/` |
 | Panel server | serves the panel to this computer only, passes your commands on | `web-panel/` |
 | Core | projects, agents, roles, access lists, the code from your phone | `console-core/` |
 | Background service | the only one that starts agents and works out their state | `panel/` on Windows, `console-core/service/` on Linux and macOS |

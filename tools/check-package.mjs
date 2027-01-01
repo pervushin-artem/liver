@@ -5,7 +5,7 @@
 //   <Liver>/app/runtime/node/… tools/check-package.mjs installed | uninstalled
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { accessSync, constants, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -126,6 +126,56 @@ console.log(execFileSync(bundledCodexPath(), ["--version"], { windowsHide: true,
     assert.doesNotMatch(heard, /Python|faster-whisper/, "m4a ушёл в Python, а не в whisper.cpp");
     console.log(`m4a: ${heard || "расшифровано"}`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+// Новое окно, выбранное в «Настройках»: Liver открывается как значком, окно берёт своя оболочка, Electron выходит.
+// Второй запуск и выбор прежнего окна второго окна не открывают. Сломанная программа — окно Electron и причина.
+{
+  const { openProgram } = await load("console-core/update-recover.mjs");
+  const { closeDesktopApp, desktopAppPids } = await load("install/install-desktop.mjs");
+  const { listShellPids } = await load("console-core/platform/desktop-processes.mjs");
+  const { writeNewWindow } = await load("console-core/i18n.mjs");
+  const { ensureWindowShell, placedShell, windowShellStatus } = await load("console-core/window-shell.mjs");
+  const { retryBusy } = await load("console-core/fsutil.mjs");
+  const settled = (shells, electron) => () => listShellPids(app).length === shells && (desktopAppPids({}).length > shells) === electron;
+  const until = async (what, ready) => {
+    for (const limit = Date.now() + 120_000; !ready();) {
+      const log = join(shellProfile, "window.log");
+      assert.ok(Date.now() < limit, `${what}: окна ${desktopAppPids({})}, оболочка ${listShellPids(app)}, ${JSON.stringify(windowShellStatus())}\n${existsSync(log) ? readFileSync(log, "utf8") : "журнала окна нет"}`);
+      await new Promise((later) => { setTimeout(later, 1_000); });
+    }
+    console.log(`ok: ${what}`);
+  };
+  const shellProfile = (await load("console-core/platform/desktop.mjs")).shellProfileDir();
+  const close = async () => assert.deepEqual((await closeDesktopApp({})).left, [], "окно не закрылось");
+  writeNewWindow(process.env, true);
+  await openProgram(app);
+  await until("окно открыла своя оболочка", settled(1, false));
+  const [first] = listShellPids(app);
+  await openProgram(app);
+  await new Promise((later) => { setTimeout(later, 3_000); });
+  await until("второй запуск — то же окно", settled(1, false));
+  writeNewWindow(process.env, false);
+  await openProgram(app);
+  await new Promise((later) => { setTimeout(later, 3_000); });
+  await until("выбрано прежнее, открыто новое — второго окна нет", settled(1, false));
+  assert.deepEqual(listShellPids(app), [first]);
+  await close();
+  await openProgram(app, ["--hidden"]);
+  await new Promise((later) => { setTimeout(later, 5_000); }); // Electron виден сразу, а передать окно успел бы позже
+  await until("выбрано прежнее — окно Electron", settled(0, true));
+  await close();
+  writeNewWindow(process.env, true);
+  await openProgram(app, ["--hidden"]);
+  await until("запуск значком — тоже своя оболочка", settled(1, false));
+  await close();
+  // Node на месте программы окна: папки shell как программы он не знает и выходит с ошибкой.
+  await retryBusy(() => copyFileSync(process.execPath, placedShell()));
+  await openProgram(app);
+  await until("новое окно не открылось — открылось прежнее", () => windowShellStatus().reason === "window" && settled(0, true)());
+  await close();
+  writeNewWindow(process.env, false);
+  assert.equal((await ensureWindowShell({ fresh: true })).state, "ready", "«Проверить снова» ставит программу заново");
 }
 
 // Окно программы, открытое так же, как значком: панель поднимается и рисуется.

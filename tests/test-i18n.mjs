@@ -29,7 +29,7 @@ export const UI_FILES = [
   "desktop/main.mjs",
   "desktop/tray-menu.mjs",
   "desktop/panel-link.mjs",
-  "shell/host.mjs",
+  "shell/answers.mjs",
   "install/install-desktop.mjs",
   "install/install.mjs",
   "install/setup.mjs",

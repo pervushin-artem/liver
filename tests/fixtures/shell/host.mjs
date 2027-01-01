@@ -1,12 +1,12 @@
 // Решения для проверки окна своей оболочки (tests/test-shell-window.mjs): настоящие ответы
-// shell/host.mjs, но вместо панели — страница теста, а браузер владельца не открывается.
+// shell/answers.mjs, но вместо панели — страница теста, а браузер владельца не открывается.
 // SHELL_TEST_LINK=<файл> — ссылка входа; файла нет — вход не удался. Ссылки наружу — строками
 // в SHELL_TEST_OPENED=<файл>; для no-browser.example браузера «нет». Появился файл SHELL_TEST_UPDATED —
 // панель обновилась до другого протокола.
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-import * as host from "../../../shell/host.mjs";
+import * as host from "../../../shell/answers.mjs";
 
 const question = process.argv[2];
 const lines = createInterface({ input: process.stdin });

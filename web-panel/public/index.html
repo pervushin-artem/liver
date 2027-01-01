@@ -53,6 +53,8 @@
   <main id="view" aria-live="polite"></main>
   <!-- «Панель не ответила» до загрузки словаря: сервер вписывает фразу на каждом языке (server-static.mjs). -->
   <template id="start-failed"></template>
+  <!-- Вид прежнего окна для нового (window-view.js): сервер вписывает его JSON (server-static.mjs). -->
+  <template id="window-view"></template>
   <!-- Карточка выбранного агента справа на обзоре (card.js); подписи — из словаря. -->
   <aside id="agent-card" class="agent-card" tabindex="-1" hidden></aside>
   <div id="toast" class="toast" role="status" hidden></div>
@@ -67,6 +69,7 @@
   <script src="memory.js"></script>
   <script src="welcome.js"></script>
   <script src="app-api.js"></script>
+  <script src="window-view.js"></script>
   <script src="app-i18n.js"></script>
   <script src="app-dom.js"></script>
   <script src="app-guard.js"></script>

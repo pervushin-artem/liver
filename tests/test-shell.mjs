@@ -1,4 +1,4 @@
-// Решения своей оболочки окна (shell/host.mjs): ответы на вопросы программы на Rust, общие с
+// Решения своей оболочки окна (shell/answers.mjs; вход — shell/host.mjs): ответы на вопросы программы на Rust, общие с
 // программой Electron правила и размеры. Само окно — tests/test-shell-window.mjs и cargo test.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -12,7 +12,8 @@ import { fileURLToPath } from "node:url";
 import { translator } from "../console-core/i18n.mjs";
 import { SERVER_REVIVE_COOLDOWN_MS } from "../desktop/server-watch.mjs";
 import { PAGE_RELEASE_MS } from "../console-core/platform/desktop.mjs";
-import { PROTOCOL, RELOGIN_MIN_MS, WINDOW, failed, guard, login, navigate, shellUi, start, title } from "../shell/host.mjs";
+import { RELOGIN_MIN_MS, WINDOW, failed, guard, login, navigate, shellUi, start, title } from "../shell/answers.mjs";
+import { PROTOCOL } from "../shell/host.mjs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");

@@ -264,7 +264,7 @@ async function viewSettings() {
   const elevation = await elevationCard();
   if (elevation) cards.push(elevation);
 
-  // Новое окно — только пока оно не готово (app-window.js).
+  // Каким окном открывать Liver (app-window.js); для этой системы программы нет — карточки нет.
   const shell = await windowCard();
   if (shell) cards.push(shell);
 

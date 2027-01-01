@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 
 import { ensureSupervisor } from "../console-core/index.mjs";
 import { panelTranslator } from "../console-core/i18n.mjs";
-import { closeDesktopApp, electronBinary } from "../install/install-desktop.mjs";
+import { closeDesktopApp, desktopAppPids, electronBinary } from "../install/install-desktop.mjs";
 import { openUrl as openAddress } from "../console-core/platform/open-url.mjs";
 import { desktopAppEnv, nodeChildEnv } from "../console-core/platform/programs.mjs";
 import { launchAuthorization, newNonce, sign, signatureMatches } from "./auth.mjs";
@@ -125,6 +125,8 @@ export const desktopAppInstalled = (platform = process.platform) => existsSync(e
 export const desktopProgram = (platform = process.platform) => electronBinary(DESKTOP_DIR, platform);
 /** Закрыть программу Liver этой папки (перезапуск через задачу, web-panel/restart.mjs). */
 export const closeDesktopWindow = () => closeDesktopApp({ appDir: DESKTOP_DIR });
+/** Открыта ли программа Liver этой папки. */
+export const desktopWindowOpen = () => desktopAppPids({ appDir: DESKTOP_DIR }).length > 0;
 
 /**
  * Окно программы Liver: она сама возьмёт ссылку входа (open.mjs --print-url). Уже открыта —

@@ -8,6 +8,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import vm from "node:vm";
 
 import { killAndWait, removeTestDir } from "./helpers/cleanup.mjs";
 import { tryFileLock } from "../console-core/file-lock.mjs";
@@ -15,9 +16,10 @@ import { systemTar } from "../console-core/platform/programs.mjs";
 import { WEBVIEW_SETUP, assertMicrosoftSigned, installWebview, parseWebviewVersion, sweepWebviewFolders, webviewByInstaller, webviewFolder, webviewVersion } from "../console-core/platform/webview2.mjs";
 import { screenKnown, shellProgramIn, webviewCommand } from "../console-core/platform/window-shell.mjs";
 import { packageParts, partTarget } from "../console-core/runtime-parts.mjs";
-import { SHELL_REASONS, checkShell, ensureWindowShell, retryLater, windowShellStatus } from "../console-core/window-shell.mjs";
+import { SHELL_REASONS, checkShell, ensureWindowShell, noteWindowFailure, placedShell, retryLater, windowShellStatus } from "../console-core/window-shell.mjs";
 import { PROTOCOL } from "../shell/host.mjs";
 import { createWindowShell } from "../web-panel/server-window.mjs";
+import { VIEW_KEY, readWindowView } from "../web-panel/window-view.mjs";
 
 const sha = (data) => createHash("sha256").update(data).digest("hex");
 const READY = { state: "ready", engine: "1.0" };
@@ -229,6 +231,23 @@ test("новый номер встаёт рядом; прежний убирае
   assert.deepEqual(readdirSync(home).sort(), ["1.1.0", "1.1.0.json", "mine.txt"]);
 }));
 
+test("окно не открылось — этот номер больше не берут и сам он не оживает; «Проверить снова» и новый номер — берут", () => withWorld(async ({ home, table, ensure, status }) => {
+  const parts = table("1.0.0");
+  assert.equal(placedShell({ parts, home }), null);
+  await ensure(parts);
+  assert.equal(placedShell({ parts, home }), shellProgramIn(join(home, "1.0.0")));
+  noteWindowFailure("no window: start, 30 s", { parts, home });
+  const fate = (result) => [result.state, result.reason, result.detail];
+  assert.deepEqual(fate(status(parts)), ["failed", "window", "no window: start, 30 s"]);
+  const result = await ensure(parts, { check: async () => assert.fail("проверка этого не снимает") });
+  assert.deepEqual([...fate(result), retryLater(result)], ["failed", "window", "no window: start, 30 s", false]);
+  const next = table("1.1.0");
+  assert.equal(placedShell({ parts: next, home }), null);
+  assert.equal(placedShell({ parts: next, home, any: true }), shellProgramIn(join(home, "1.0.0")), "открытому окну команду передаст и прежняя");
+  assert.equal((await ensure(next)).state, "ready");
+  assert.equal((await ensure(parts, { fresh: true })).state, "ready");
+}));
+
 test("ставит другой процесс — не мешать, повторить позже", () => withWorld(async ({ home, table, ensure }) => {
   const release = tryFileLock(join(home, "lock"), { staleMs: 60_000 });
   const busy = await ensure(table("1.0.0"));
@@ -335,10 +354,54 @@ test("таблица: программа для пяти целей и того 
   }
 });
 
+test("панель: выбор окна хранится, вид страницы переходит с ним; открыть заново — не посреди обновления", async () => {
+  const home = mkdtempSync(join(tmpdir(), "liver-window-choice-"));
+  try {
+    const env = { AGENT_CONSOLE_HOME: home, DISPLAY: ":0" };
+    const world = { updating: false, reopened: 0 };
+    const { routes } = createWindowShell({ env, tr: (key) => key, platform: "linux", failed: () => {} },
+      { windowShell: { ensure: async () => ({}), status: () => ({ state: "ready" }) }, updating: () => world.updating, reopen: async () => { world.reopened += 1; } });
+    const call = (method, path, body) => routes.find(([m, re]) => m === method && re.test(path))[2](body);
+    assert.deepEqual(call("GET", "/api/window"), { state: "ready", working: false, on: false, canReopen: true });
+    assert.throws(() => call("PUT", "/api/window", { on: "yes" }), { status: 400 });
+    assert.equal(readWindowView(env), null);
+    const set = call("PUT", "/api/window", { on: true, view: { "liver.side.mini": "1", ac_collapsed: '["a"]', ac_csrf: "secret", "liver.x": 5 } });
+    assert.equal(set.on, true);
+    assert.deepEqual(readWindowView(env), { stamp: set.stamp, values: { "liver.side.mini": "1", ac_collapsed: '["a"]' } }, "только ключи вида");
+    assert.equal(call("PUT", "/api/window", { on: false }).stamp, null);
+    assert.equal(call("GET", "/api/window").on, false, "назад — одним действием");
+    assert.deepEqual(await call("POST", "/api/window/reopen"), { ok: true });
+    world.updating = true;
+    await assert.rejects(call("POST", "/api/window/reopen"), { status: 409 });
+    assert.equal(world.reopened, 1);
+  } finally { removeTestDir(home); }
+});
+
+test("страница: вид прежнего окна берётся один раз; во вкладке браузера — нет; ключи те же, что у сервера", () => {
+  const code = readFileSync(new URL("../web-panel/public/window-view.js", import.meta.url), "utf8");
+  assert.ok(code.includes(`const VIEW_KEY = ${VIEW_KEY};`));
+  const open = (given, stored, { app = true, agent = "LiverShell/1 Electron/0" } = {}) => {
+    const store = { ...stored };
+    Object.defineProperties(store, Object.fromEntries(Object.entries({
+      getItem: (key) => (Object.hasOwn(store, key) ? store[key] : null), setItem: (key, value) => { store[key] = String(value); }, removeItem: (key) => { delete store[key]; },
+    }).map(([name, value]) => [name, { value, enumerable: false }])));
+    const page = { IN_LIVER_APP: app, navigator: { userAgent: agent }, localStorage: store, document: { getElementById: () => ({ content: { textContent: JSON.stringify(given) } }) } };
+    vm.runInNewContext(`${code}; this.sent = windowView(); this.fresh = IN_NEW_WINDOW;`, page);
+    return { store: { ...store }, sent: { ...page.sent }, fresh: page.fresh };
+  };
+  const given = { stamp: "s1", values: { "liver.side.mini": "1", ac_csrf: "x" } };
+  const taken = open(given, { "liver.drawer.open": "1", other: "o" });
+  assert.deepEqual(taken, { store: { other: "o", "liver.side.mini": "1", ac_view_stamp: "s1" }, sent: { "liver.side.mini": "1" }, fresh: true });
+  const later = { "liver.side.mini": "0", ac_view_stamp: "s1" };
+  assert.deepEqual(open(given, later).store, later, "своё, что выбрали потом, не затирается");
+  assert.deepEqual(open(given, {}, { app: false, agent: "Chrome/1" }), { store: {}, sent: {}, fresh: false });
+  assert.deepEqual(open(null, later).store, later);
+});
+
 test("панель: ставит при запуске, без сети повторяет, обновлению не мешает; «Проверить снова» — заново", async () => {
   const world = { updating: false, result: { state: "failed", reason: "download", detail: "offline" }, asked: [], later: [] };
   const windowShell = { ensure: async (options) => { world.asked.push(options); return world.result; }, status: () => world.result };
-  const panel = createWindowShell({ platform: "linux", failed: (where, text) => assert.fail(`${where}: ${text}`) },
+  const panel = createWindowShell({ env: { AGENT_CONSOLE_HOME: join(tmpdir(), "liver-no-such-panel") }, tr: (key) => key, platform: "linux", failed: (where, text) => assert.fail(`${where}: ${text}`) },
     { windowShell, updating: () => world.updating, later: (fn) => { world.later.push(fn); return null; } });
   const route = (method, path) => panel.routes.find(([m, re]) => m === method && re.test(path))[2];
   panel.start();
@@ -348,7 +411,7 @@ test("панель: ставит при запуске, без сети повт
   await settled();
   assert.deepEqual(asked(), [{ fresh: false, clean: true }]);
   assert.equal(world.later.length, 1, "нет сети — повтор");
-  assert.deepEqual(route("GET", "/api/window")(), { state: "failed", working: false, reason: "download", detail: "offline", command: null });
+  assert.deepEqual(route("GET", "/api/window")(), { state: "failed", working: false, on: false, canReopen: false, reason: "download", detail: "offline", command: null });
   world.updating = true;
   world.later.pop()();
   await panel.forUpdate.hold();
@@ -379,5 +442,5 @@ test("панель: ставит при запуске, без сети повт
   world.result = { state: "failed", reason: "unknown-to-this-version" };
   assert.equal(route("GET", "/api/window")().reason, "failed");
   world.result = { state: "ready", engine: "1" };
-  assert.deepEqual(route("GET", "/api/window")(), { state: "ready", working: false });
+  assert.deepEqual(route("GET", "/api/window")(), { state: "ready", working: false, on: false, canReopen: false });
 });

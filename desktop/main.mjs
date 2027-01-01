@@ -19,6 +19,8 @@
 //   («Остановить», переезд данных — метка console-core/panel-stop-mark.mjs) — не поднимает;
 // - перезапуск панели прошёл (страница переходит на RESTARTED_PATH) — вход заново всегда.
 // Тексты — на языке панели (settings.json), пока язык не выбран — по-английски.
+// Окно может открыть и своя оболочка (shell/), если человек её выбрал: эта программа передаёт ей окно до
+// своего и выходит (handover.mjs); не открылось у неё — открывает сама.
 // --hidden — открыть только значок (автозапуск при входе в Windows — задача входа,
 // console-core/platform/elevation.mjs).
 //
@@ -34,6 +36,7 @@ import { fileURLToPath } from "node:url";
 import { panelTranslator } from "../console-core/i18n.mjs";
 import { currentVersion } from "../console-core/code-version.mjs";
 import { formatVersion } from "../console-core/version.mjs";
+import { handOverWindow } from "./handover.mjs";
 import { panelLoginUrl } from "./panel-link.mjs";
 import { createServerWatch, probeDelay } from "./server-watch.mjs";
 import { activeStopMark, startTimeInBackground } from "../console-core/panel-stop-mark.mjs";
@@ -66,6 +69,8 @@ let win = null;
 let tray = null;
 let origin = null;
 let quitting = false;
+// Человек нажал значок ещё раз, пока решалось, чьим будет окно.
+let asked = false;
 let loading = null;
 let lastLogin = 0;
 // Запуск значком в трее (--hidden): страница не грузится, пока окно не показали. Окно, которое
@@ -87,7 +92,7 @@ const relaunched = !testReport && relaunchThroughTask({ appDir: here, viaTask, h
 const primary = !relaunched && app.requestSingleInstanceLock();
 if (!primary) app.quit();
 // Вторая копия значком — показать окно; копия автозапуска (--hidden) окно не показывает.
-app.on("second-instance", (_event, argv) => { if (!argv.includes("--hidden")) show(); load(); });
+app.on("second-instance", (_event, argv) => { if (!argv.includes("--hidden")) { asked = true; show(); } load(); });
 // Dock → «Завершить», выход из системы, app.quit() — окно больше не прячется, а закрывается.
 app.on("before-quit", () => { quitting = true; });
 
@@ -257,8 +262,18 @@ function refreshTray() {
   }, t)));
 }
 
-app.whenReady().then(() => {
+/** Окно открыла своя оболочка — этой программе выйти. Проверочные копии показывают своё. */
+async function handedOver() {
+  if (testReport || process.env.LIVER_CAPTURE) return false;
+  const log = (line) => console.error(line);
+  if (!(await handOverWindow({ hidden, log }))) return false;
+  if (hidden && asked) await handOverWindow({ log });
+  return true;
+}
+
+app.whenReady().then(async () => {
   if (!primary) return;
+  if (await handedOver()) { app.exit(0); return; }
   const program = join(here, "..");
   const removal = macUninstallCommand({ program, node: join(program, "runtime", "node", "bin", "node"), exists: existsSync });
   const menu = appMenuTemplate(process.platform, { t, uninstall: removal && (async () => {
@@ -274,6 +289,7 @@ app.whenReady().then(() => {
   tray.on("click", show);
   refreshTray();
   createWindow();
+  if (asked) show();
 });
 
 app.on("activate", show);

@@ -11,6 +11,7 @@ import { join } from "node:path";
 
 import { translator } from "../console-core/i18n.mjs";
 import { desktopAppEnv, nodeChildEnv } from "../console-core/platform/programs.mjs";
+import { shellProgramIn } from "../console-core/platform/window-shell.mjs";
 import { nodeCommand, panelLoginUrl, parseLoginUrl } from "../desktop/panel-link.mjs";
 import { SERVER_MISSES, SERVER_PROBE_HIDDEN_MS, SERVER_PROBE_MS, createServerWatch, probeDelay, serverAnswers } from "../desktop/server-watch.mjs";
 import {
@@ -155,7 +156,7 @@ test("сессия умерла — программа входит заново
   assert.equal(isReloginRequest(`https://evil.example${RELOGIN_PATH}`, origin), false);
   assert.equal(isReloginRequest(`http://127.0.0.1:9999${RELOGIN_PATH}`, origin), false, "другой порт — не панель");
   const main = source("desktop/main.mjs");
-  assert.match(main, /app\.on\("second-instance", \(_event, argv\) => \{ if \(!argv\.includes\("--hidden"\)\) show\(\); load\(\); \}\)/, "ярлык «Liver» при открытой программе — свежий вход; копия автозапуска окно не показывает");
+  assert.match(main, /app\.on\("second-instance", \(_event, argv\) => \{ if \(!argv\.includes\("--hidden"\)\) \{ asked = true; show\(\); \} load\(\); \}\)/, "ярлык «Liver» при открытой программе — свежий вход; копия автозапуска окно не показывает");
   // Права администратора на Windows (console-core/elevation.mjs): через задачу — до замка «одна
   // копия» (иначе копия с правами стала бы второй), проверочная копия задачи не трогает.
   assert.match(main, /const viaTask = process\.argv\.includes\(VIA_TASK_ARG\);\r?\nif \(viaTask && !testReport\) noteStartedByTask\(\{ appDir: here, hidden \}\);\r?\nconst relaunched = !testReport && relaunchThroughTask\(\{ appDir: here, viaTask, hidden, log: [^\n]+\);\r?\nconst primary = !relaunched && app\.requestSingleInstanceLock\(\);\r?\nif \(!primary\) app\.quit\(\);/);
@@ -221,7 +222,7 @@ test("значок запуска: ярлык на Windows, Liver.app на macOS
   for (const plan of [win, mac, linux]) assert.doesNotMatch(JSON.stringify(plan), /[Ss]tartup|autostart|Login ?Items/);
 });
 
-test("закрыть программу Liver: только Electron этой папки, ждать, пока выйдет", async () => {
+test("закрыть программу Liver: Electron и новое окно только этой папки, ждать, пока выйдет", async () => {
   const appDir = join(tmpdir(), "liver-app", "desktop");
   const exe = electronBinary(appDir, process.platform);
   let running = [
@@ -229,14 +230,16 @@ test("закрыть программу Liver: только Electron этой п
     { pid: 12, command: process.platform === "win32" ? exe.toUpperCase() : `${exe} --type=renderer` },
     { pid: 13, command: electronBinary(join(tmpdir(), "other", "desktop"), process.platform) },
     { pid: 14, command: `${exe}-not-it` },
+    { pid: 15, command: shellProgramIn(join(tmpdir(), "liver-app", "runtime", "shell", "0.1.0")) },
+    { pid: 16, command: shellProgramIn(join(tmpdir(), "other", "runtime", "shell", "0.1.0")) },
   ];
   const list = () => running;
-  assert.deepEqual(desktopAppPids({ appDir, list }), [11, 12]);
+  assert.deepEqual(desktopAppPids({ appDir, list }), [11, 12, 15]);
   const killed = [];
   const logs = [];
   const result = await closeDesktopApp({ appDir, list, kill: (pid) => { killed.push(pid); running = running.filter((p) => p.pid !== pid); }, log: (line) => logs.push(line), waitMs: 1000 });
-  assert.deepEqual(result, { closed: [11, 12], left: [] });
-  assert.deepEqual(killed, [11, 12]);
+  assert.deepEqual(result, { closed: [11, 12, 15], left: [] });
+  assert.deepEqual(killed, [11, 12, 15]);
   assert.equal(logs.length, 1);
   assert.deepEqual(await closeDesktopApp({ appDir, list: () => [{ pid: 21, command: exe }], kill: () => {}, waitMs: 300 }), { closed: [21], left: [21] }, "не вышла — сказано, кто остался");
   assert.deepEqual(await closeDesktopApp({ appDir, list: () => [] }), { closed: [], left: [] });

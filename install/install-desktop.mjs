@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 import { desktopDir as userDesktop } from "../console-core/paths.mjs";
 import { bundledNode } from "../console-core/platform/bundled.mjs";
 import { electronBinary, electronNeedsAppArmor, launcherKind, macBundleInfo, runsExecutable } from "../console-core/platform/desktop.mjs";
-import { desktopFolder, listElectronProcesses } from "../console-core/platform/desktop-processes.mjs";
+import { desktopFolder, listElectronProcesses, listShellPids } from "../console-core/platform/desktop-processes.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs"; // и не искать программы в текущей папке
 import { xdgUserDirs } from "../console-core/platform/paths.mjs";
 import { npmCommand } from "../console-core/platform/programs.mjs";
@@ -66,10 +66,12 @@ export function launcherPlan({ repo = REPO, platform = process.platform, home = 
   };
 }
 
-/** pid запущенной программы Liver этой папки (её Electron), без вспомогательных процессов macOS. */
+/** pid запущенной программы Liver этой папки — Electron и своей оболочки, без вспомогательных процессов macOS. */
 export function desktopAppPids({ appDir = join(REPO, "desktop"), platform = process.platform, list = listElectronProcesses } = {}) {
   const exe = resolve(electronBinary(appDir, platform));
-  return list(platform).filter((p) => p.pid > 0 && p.pid !== process.pid && runsExecutable(p.command, exe, platform)).map((p) => p.pid);
+  const running = list(platform);
+  const electron = running.filter((p) => p.pid > 0 && p.pid !== process.pid && runsExecutable(p.command, exe, platform)).map((p) => p.pid);
+  return [...electron, ...listShellPids(dirname(resolve(appDir)), { platform, list: () => running })];
 }
 
 /**
