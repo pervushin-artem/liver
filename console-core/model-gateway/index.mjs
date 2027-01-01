@@ -20,8 +20,10 @@
 // расходов агента в день — у демона).
 //
 // Повторы: Codex с request_max_retries=0 сам не повторяет. Шлюз повторяет только пока
-// модель просыпается (порт ещё закрыт или llama-server отвечает 503 «Loading model» —
-// запрос в модель не попал, повтор безопасен), не дольше warmupMaxMs.
+// модель просыпается (соединиться не удалось — порт ещё закрыт — или llama-server отвечает 503
+// «Loading model»: запрос в модель не попал, повтор безопасен), не дольше warmupMaxMs. Соединение
+// у каждого запроса своё: оставленное от прежнего запроса умерло бы вместе с llama-server, и
+// первый запрос после его перезапуска упал бы вместо ожидания.
 
 import http from "node:http";
 import https from "node:https";
@@ -224,9 +226,11 @@ export function createModelGateway(options) {
   async function callUpstream(payload, accept, signal) {
     const started = Date.now();
     for (let attempt = 0; ; attempt++) {
+      let connected = false;
       const outcome = await new Promise((resolve) => {
         const up = http.request(new URL(RESPONSES_PATH, upstream), {
           method: "POST",
+          agent: false,
           signal,
           headers: {
             host: upstream.host,
@@ -236,11 +240,12 @@ export function createModelGateway(options) {
             authorization: `Bearer ${upstreamKey}`,
           },
         }, (response) => resolve({ response }));
+        up.on("socket", (socket) => socket.once("connect", () => { connected = true; }));
         up.on("error", (error) => resolve({ error }));
         up.end(payload);
       });
       if (signal.aborted) return { aborted: true };
-      const warming = outcome.error?.code === "ECONNREFUSED" ? "refused"
+      const warming = outcome.error && !connected ? "refused"
         : outcome.response?.statusCode === 503 ? await loadingModel(outcome.response) : null;
       if (!warming) { upstreamReady = !outcome.error; return outcome; }
       upstreamReady = false;
@@ -524,7 +529,7 @@ export function createModelGateway(options) {
           outcome = "warming";
           return send(res, 503, { type: "model_unavailable", message: "model is starting, try again later" }, { "retry-after": "5" });
         }
-        if (result.error) { noteError("upstream_unreachable", 502); return send(res, 502, { type: "upstream_error", message: "model server connection failed" }); }
+        if (result.error) { noteError("upstream_unreachable", 502); log({ event: "upstream_error", agent: agentId, code: result.error.code ?? null }); return send(res, 502, { type: "upstream_error", message: "model server connection failed" }); }
 
         const up = result.response;
         const status = up.statusCode ?? 502;

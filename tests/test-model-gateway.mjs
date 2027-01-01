@@ -6,6 +6,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import net from "node:net";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
@@ -585,6 +586,45 @@ test("прогрев: предел ожидания — 503 с Retry-After, бе
   assert.ok(status.warmupRetries >= 3 && status.warmupRetries <= 6, String(status.warmupRetries));
   assert.equal(status.lastError.kind, "warmup_refused");
   assert.equal(status.upstreamReady, false);
+});
+
+test("прогрев: модель перезапустили между запросами — соединение прежней не берётся; не соединиться — ждём, чем бы отказ ни был", async (t) => {
+  // Отвечает на первый запрос соединения, на следующий в нём же — обрыв, как от умершей модели.
+  let connections = 0;
+  const reply = JSON.stringify({ id: "r", object: "response", status: "completed", output: [] });
+  const model = net.createServer((socket) => {
+    connections++;
+    let served = false;
+    let seen = "";
+    socket.on("error", () => {});
+    socket.on("data", (data) => {
+      if (served) { socket.resetAndDestroy(); return; }
+      seen += data;
+      const [head, body] = seen.split("\r\n\r\n");
+      if (body === undefined || Buffer.byteLength(body) < Number(/content-length: (\d+)/i.exec(head)[1])) return;
+      served = true;
+      socket.write(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(reply)}\r\n\r\n${reply}`);
+    });
+  });
+  await new Promise((r) => model.listen(0, "127.0.0.1", r));
+  const target = model.address().port;
+  const key = newGatewayKey();
+  const gw = createModelGateway({ upstream: `http://127.0.0.1:${target}`, upstreamKey: newGatewayKey(), agents: { a: key }, warmupRetryMs: 20, warmupMaxMs: 5000 });
+  const { port } = await gw.listen();
+  const connect = net.Socket.prototype.connect;
+  t.after(async () => { net.Socket.prototype.connect = connect; await gw.close(); await new Promise((r) => model.close(r)); });
+  const ask = async () => (await request(port, { body: codexRequest([userMsg("x")]), headers: { authorization: `Bearer ${key}` } })).status;
+  assert.deepEqual([await ask(), await ask(), connections, gw.status().warmupRetries], [200, 200, 2, 0]);
+
+  // Порт закрывается: Windows отвечает не только ECONNREFUSED.
+  let refusals = 2;
+  net.Socket.prototype.connect = function (...args) {
+    const to = [args].flat(2).find((arg) => arg && typeof arg === "object" && "port" in arg);
+    if (Number(to?.port) !== target || refusals-- <= 0) return connect.apply(this, args);
+    setImmediate(() => this.destroy(Object.assign(new Error("connect ECONNRESET"), { code: "ECONNRESET", syscall: "connect" })));
+    return this;
+  };
+  assert.deepEqual([await ask(), gw.status().warmupRetries], [200, 2]);
 });
 
 // --- журнал без содержимого ----------------------------------------------------------------
