@@ -19,17 +19,27 @@ const MAX_AGE_MS = 60_000;
 const FRESH_MS = 2000;
 
 /** {access(agent), isolation(agent)} → закрыт ли запуск. clock — настоящее время: с ним сравнивают время файлов. */
-export function createStartBarriers({ env = process.env, clock = Date.now, accessCheck = accessBlocked, isolationCheck = isolationBlocked } = {}) {
+export function createStartBarriers({ env = process.env, clock = Date.now, accessCheck = accessBlocked, isolationCheck = isolationBlocked, stat = statSync } = {}) {
   const open = new Map(); // «вид ключ» → { stamp, at } последнего «можно»
   const guard = ["approved", "totp", "key"].map((name) => guardFile(env, name));
 
-  function ask(id, files, blocked) {
+  /** Отметка файлов и время позднейшего; null — не снялась (к файлу не пускают): помнить не по чему. */
+  function look(files) {
     let newest = 0;
-    const stamp = files.map((path) => {
-      const seen = statSync(path, { throwIfNoEntry: false });
-      newest = Math.max(newest, seen?.mtimeMs ?? 0);
-      return seen ? `${seen.mtimeMs}:${seen.size}:${seen.ino}` : "-";
-    }).join("|");
+    try {
+      const stamp = files().map((path) => {
+        const seen = stat(path, { throwIfNoEntry: false });
+        newest = Math.max(newest, seen?.mtimeMs ?? 0);
+        return seen ? `${seen.mtimeMs}:${seen.size}:${seen.ino}` : "-";
+      }).join("|");
+      return { stamp, newest };
+    } catch { return null; } // что с файлом, скажет сама сверка
+  }
+
+  function ask(id, files, blocked) {
+    const seen = look(files);
+    if (!seen) { open.delete(id); return blocked(); }
+    const { stamp, newest } = seen;
     const at = clock();
     const known = open.get(id);
     if (known?.stamp === stamp && at >= known.at && at - known.at < MAX_AGE_MS) return false;
@@ -40,8 +50,8 @@ export function createStartBarriers({ env = process.env, clock = Date.now, acces
   }
 
   return {
-    access: (agent) => ask(`access ${agent.key}`, [...guard, ...agent.checks.map(({ kind, id, dir = "" }) => sourcePath(kind, id, env, dir))], () => accessCheck(agent, { env })),
+    access: (agent) => ask(`access ${agent.key}`, () => [...guard, ...agent.checks.map(({ kind, id, dir = "" }) => sourcePath(kind, id, env, dir))], () => accessCheck(agent, { env })),
     isolation: (agent) => harnessOf(agent) === "codex"
-      && ask(`isolation ${agent.key}`, [...guard, configPath(env), join(codexHome(env), "config.toml")], () => isolationCheck(agent, { env })),
+      && ask(`isolation ${agent.key}`, () => [...guard, configPath(env), join(codexHome(env), "config.toml")], () => isolationCheck(agent, { env })),
   };
 }

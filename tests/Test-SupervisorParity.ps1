@@ -300,6 +300,7 @@ try {
     # Папка записана давно: отметке верят. projectsStamp живёт секунду — каждая проверка начинает новый проход.
     $newPass = { param($FolderTime) if ($FolderTime) { [IO.Directory]::SetLastWriteTime($folder, $FolderTime) }; $script:projectsStamp = $null; [bool](Get-ClaudeLastActivity $agentDir $projects) }
     $old = (Get-Date).AddHours(-1)
+    $missAgo = { param($Seconds) $script:transcriptCache[$agentDir].MissAt = [DateTime]::UtcNow.AddSeconds(-$Seconds) }
     $script:transcriptCache = @{}
     [IO.File]::WriteAllText($sessionFile, '00000000-0000-4000-8000-000000000001', $utf8)
     [IO.File]::WriteAllText((Join-Path $folder '00000000-0000-4000-8000-000000000001.jsonl'), $record, $utf8)
@@ -308,6 +309,31 @@ try {
     Assert-Equal 'новая сессия ещё молчит' (& $newPass $old) $false
     [IO.File]::WriteAllText((Join-Path $folder '00000000-0000-4000-8000-000000000002.jsonl'), $record, $utf8)
     Assert-Equal 'папки не менялись — снова их не обходят' (& $newPass $old) $false
+    & $missAgo 50
+    Assert-Equal 'минута не вышла — тоже' (& $newPass $old) $false
+    & $missAgo 61
+    Assert-Equal 'время папки не сдвинулось — разговор виден через минуту' (& $newPass $old) $true
+    [IO.File]::WriteAllText($sessionFile, '00000000-0000-4000-8000-000000000003', $utf8)
+    $null = & $newPass $old
+    [IO.File]::WriteAllText((Join-Path $folder '00000000-0000-4000-8000-000000000003.jsonl'), $record, $utf8)
+    & $missAgo -600
+    Assert-Equal 'часы перевели назад — «нет» из будущего не держится' (& $newPass $old) $true
+    Assert-Equal 'отметка — в UTC: перевод местного времени её не трогает' $script:projectsStamp.Value.Kind 'Utc'
+
+    $target = Join-Path $root 'elsewhere'
+    $link = Join-Path $projects 'linked'
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    New-Item -ItemType Junction -Path $link -Value $target | Out-Null
+    try {
+        [IO.File]::WriteAllText($sessionFile, '00000000-0000-4000-8000-000000000004', $utf8)
+        [IO.File]::WriteAllText((Join-Path $target '00000000-0000-4000-8000-000000000004.jsonl'), $record, $utf8)
+        Assert-Equal 'папка проекта по ссылке — такая же папка' (& $newPass $old) $true
+    }
+    finally { [IO.Directory]::Delete($link) }
+
+    [IO.File]::WriteAllText($sessionFile, '00000000-0000-4000-8000-000000000005', $utf8)
+    $null = & $newPass $old
+    [IO.File]::WriteAllText((Join-Path $folder '00000000-0000-4000-8000-000000000005.jsonl'), $record, $utf8)
     Assert-Equal 'в папке появился файл — разговор виден на ближайшем проходе' (& $newPass (Get-Date)) $true
 }
 finally { if (-not (Remove-TestTempDir $root)) { $script:failed++ } }

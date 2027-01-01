@@ -1,7 +1,7 @@
 // Память о том, что лежащего агента можно запускать (console-core/service/start-barriers.mjs): дорогая сверка
 // доступа и изоляции повторяется, только когда изменились файлы, от которых она зависит.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -24,7 +24,7 @@ function withWorld(fn) {
     },
   };
   const check = () => { w.asked++; return w.blocked; };
-  const barriers = createStartBarriers({ env, clock: () => w.clock, accessCheck: check, isolationCheck: check });
+  const barriers = createStartBarriers({ env, clock: () => w.clock, accessCheck: check, isolationCheck: check, stat: (...args) => { if (w.denied) throw Object.assign(new Error("нельзя"), { code: w.denied }); return statSync(...args); } });
   /** Три прохода подряд → [ответы, сколько раз сверяли]. */
   w.passes = (kind, agent) => {
     w.asked = 0;
@@ -52,6 +52,29 @@ test("доступ: сверяется один раз, снова — когд�
   assert.deepEqual(w.passes("access", CHATS), [FREE, 1], "одобрения удалили");
 }));
 
+test("«можно» живёт не дольше минуты — и о доступе, и об изоляции", () => withWorld((w) => {
+  for (const kind of ["access", "isolation"]) {
+    assert.deepEqual(w.passes(kind, CX), [FREE, 1], kind);
+    w.clock += 30_000;
+    assert.deepEqual(w.passes(kind, CX), [FREE, 0], `${kind}: минута не вышла`);
+    w.clock += 60_000;
+    assert.deepEqual(w.passes(kind, CX), [FREE, 1], `${kind}: вышла`);
+  }
+}));
+
+test("к файлу не пускают: сверяют каждый раз и отвечают, а не падают", () => withWorld((w) => {
+  for (const kind of ["access", "isolation"]) {
+    assert.deepEqual(w.passes(kind, CX), [FREE, 1]);
+    for (w.denied of ["EACCES", "EPERM"]) assert.deepEqual(w.passes(kind, CX), [FREE, 3], `${kind} ${w.denied}`);
+    w.blocked = true;
+    assert.deepEqual(w.passes(kind, CX), [[true, true, true], 3], "ответ — самой сверки");
+    Object.assign(w, { denied: null, blocked: false });
+    assert.deepEqual(w.passes(kind, CX), [FREE, 1], "прежнему «можно» больше не верят");
+  }
+  const bad = { ...CX, key: "codex:..", checks: [{ kind: "codex-registry", id: ".." }] };
+  assert.deepEqual(w.passes("access", bad), [FREE, 3], "негодный id: решает сверка");
+}));
+
 test("изоляция: только у агентов под мостом Codex; снова — когда сменился реестр, песочница Codex или уровень доступа", () => withWorld((w) => {
   w.put("home/config.json", "{}");
   assert.deepEqual(w.passes("isolation", CHATS), [FREE, 0]);
@@ -60,8 +83,6 @@ test("изоляция: только у агентов под мостом Codex
     w.put(path, "{ }", 50);
     assert.deepEqual(w.passes("isolation", CX), [FREE, 1], path);
   }
-  w.clock += 60_000;
-  assert.deepEqual(w.passes("isolation", CX), [FREE, 1], "дольше минуты ответ не живёт");
 }));
 
 test("«нельзя» не помнится, и только что записанному файлу не верят", () => withWorld((w) => {

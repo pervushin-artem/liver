@@ -188,12 +188,15 @@ export function tailLines(path, { maxBytes, maxLines }) {
   } finally { file.close(); }
 }
 
+/** Папки проектов Claude Code; ссылка или junction на папку — тоже папка проекта, как и у самого Claude Code. */
+const projectFolders = (projectsRoot) => (existsSync(projectsRoot) ? readdirSync(projectsRoot, { withFileTypes: true }) : [])
+  .filter((entry) => entry.isDirectory() || entry.isSymbolicLink()).map((entry) => join(projectsRoot, entry.name));
+
 /** Транскрипт сессии: projects/<папка проекта>/<id>.jsonl; имя папки не вычисляем — ищем. */
 export function findTranscript(projectsRoot, sessionId) {
-  if (!sessionId || !existsSync(projectsRoot)) return null;
-  for (const entry of readdirSync(projectsRoot, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const file = join(projectsRoot, entry.name, `${sessionId}.jsonl`);
+  if (!sessionId) return null;
+  for (const folder of projectFolders(projectsRoot)) {
+    const file = join(folder, `${sessionId}.jsonl`);
     if (existsSync(file)) return file;
   }
   return null;
@@ -203,16 +206,18 @@ export function findTranscript(projectsRoot, sessionId) {
 const STAMP_MS = 1000;
 /** Папка записана только что — второй файл мог лечь в тот же отсчёт времени файловой системы: отметке не верят. */
 const FRESH_MS = 2000;
+/** Сколько живёт «нет»: новый файл отметку не сдвинет, если часы перевели назад или папку вернули со старым временем. */
+const MISS_MS = 60_000;
 
 /**
  * findTranscript с памятью — для того, кто спрашивает о тех же сессиях на каждом проходе. Транскрипта нет
- * (в новой сессии ещё не писали) — папки обходят снова, только когда в них появился файл: он меняет время
- * записи своей папки. Поэтому о новой сессии узнают на ближайшем проходе, а сколько агентов ждёт своей,
- * неважно: отметка на всех одна. clock — настоящее время: с ним сравнивают время записи папок.
+ * (в новой сессии ещё не писали) — папки обходят снова, когда в них появился файл (он меняет время
+ * записи своей папки), и не реже раза в минуту. Поэтому о новой сессии узнают на ближайшем проходе, в худшем
+ * случае — через минуту, а сколько агентов ждёт своей, неважно: отметка на всех одна. clock — настоящее время: с ним сравнивают время записи папок.
  */
 export function createTranscriptFinder({ projectsRoot, clock = Date.now, search = findTranscript }) {
   const found = new Map(); // номер сессии → путь
-  const missed = new Map(); // номер сессии → отметка, при которой файла не было
+  const missed = new Map(); // номер сессии → { value, at }: отметка, при которой файла не было, и когда искали
   let stamp = { at: -Infinity, value: 0 };
 
   /** Позднейшее время записи папок проектов. */
@@ -220,9 +225,8 @@ export function createTranscriptFinder({ projectsRoot, clock = Date.now, search 
     const age = clock() - stamp.at;
     if (age >= 0 && age < STAMP_MS) return stamp.value;
     let value = 0;
-    for (const entry of existsSync(projectsRoot) ? readdirSync(projectsRoot, { withFileTypes: true }) : []) {
-      if (!entry.isDirectory()) continue;
-      try { value = Math.max(value, statSync(join(projectsRoot, entry.name)).mtimeMs); } catch { continue; } // папку убрали посреди обхода
+    for (const folder of projectFolders(projectsRoot)) {
+      try { value = Math.max(value, statSync(folder).mtimeMs); } catch { continue; } // папку убрали посреди обхода
     }
     stamp = { at: clock(), value };
     return value;
@@ -234,13 +238,15 @@ export function createTranscriptFinder({ projectsRoot, clock = Date.now, search 
     if (known && existsSync(known)) return known;
     // Отметка — до поиска: файл, появившийся между ними, найдёт сам поиск.
     const value = stampNow();
-    if (missed.get(sessionId) === value) return null;
+    const miss = missed.get(sessionId);
+    const age = clock() - miss?.at;
+    if (miss?.value === value && age >= 0 && age < MISS_MS) return null;
     const path = search(projectsRoot, sessionId);
     if (found.size + missed.size >= 1000) { found.clear(); missed.clear(); } // сессии сменяются, память не растёт
     found.delete(sessionId);
     missed.delete(sessionId);
     if (path) found.set(sessionId, path);
-    else if (clock() - value > FRESH_MS) missed.set(sessionId, value);
+    else if (clock() - value > FRESH_MS) missed.set(sessionId, { value, at: clock() });
     return path;
   };
 }

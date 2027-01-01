@@ -4,14 +4,16 @@
 // Состояния строк целиком — наборы claude-shared* (tests/test-supervisor-parity.mjs).
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { CHANNEL_LOSS_MS, botPidStamp, createClaudeFacts, pluginAlive } from "../console-core/claude-shared-facts.mjs";
+import { findSessionTranscript } from "../console-core/chat-transcript.mjs";
 import { sharedStatus } from "../console-core/launch-claude-shared.mjs";
+import { resolveClaudeSession } from "../console-core/session-state.mjs";
 import { PRINT_BYTES, SEARCH_WINDOWS, createTranscriptFinder, findTranscript, openTranscript, readTranscript, tailLines } from "../console-core/transcript-activity.mjs";
 import { parseArgs } from "../tools/measure-transcripts.mjs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
@@ -94,7 +96,7 @@ test("файл не менялся — не читается; вырос — ч�
   assert.deepEqual([w.logins, w.trusts], [0, 0], "вход и доверие — только когда нужны");
 }));
 
-test("поиск транскрипта помнит и найденное, и «нет»: папки обходят снова, только когда в них появился файл", () => withDir((dir) => {
+test("поиск транскрипта помнит и найденное, и «нет»: папки обходят снова, когда в них появился файл, и не реже раза в минуту", () => withDir((dir) => {
   const projectsRoot = join(dir, "projects");
   const folder = join(projectsRoot, "p");
   const other = SESSION.replace(/.$/, "9");
@@ -122,6 +124,48 @@ test("поиск транскрипта помнит и найденное, и �
   assert.equal(searches, 2);
   assert.equal(fresh(null), null);
   assert.equal(createTranscriptFinder({ projectsRoot: join(dir, "нет") })(SESSION), null, "папки проектов ещё нет");
+}));
+
+test("файл, который время папки не сдвинул, находится не позже чем через минуту", () => withDir((dir) => {
+  const projectsRoot = join(dir, "projects");
+  const folder = join(projectsRoot, "p");
+  const file = join(folder, `${SESSION}.jsonl`);
+  mkdirSync(folder, { recursive: true });
+  let clock = Date.now();
+  const old = clock / 1000 - 3600;
+  const find = createTranscriptFinder({ projectsRoot, clock: () => clock });
+  utimesSync(folder, old, old);
+  assert.equal(find(SESSION), null);
+  writeFileSync(file, DONE);
+  utimesSync(folder, old, old);
+  clock += 56_000;
+  assert.equal(find(SESSION), null);
+  clock += 4_000;
+  assert.equal(find(SESSION), file);
+  // Часы перевели назад: «нет» из будущего не держится.
+  rmSync(file);
+  utimesSync(folder, old, old);
+  clock += 4_000;
+  assert.equal(find(SESSION), null);
+  writeFileSync(file, DONE);
+  utimesSync(folder, old, old);
+  clock -= 600_000;
+  assert.equal(find(SESSION), file);
+}));
+
+test("папка проекта по ссылке (junction) — такая же папка: разговор в ней находят все, кто его ищет", () => withDir((dir) => {
+  const projectsRoot = join(dir, "projects");
+  const target = join(dir, "elsewhere");
+  for (const path of [projectsRoot, target, join(dir, "agent")]) mkdirSync(path);
+  symlinkSync(target, join(projectsRoot, "p"), "junction");
+  symlinkSync(join(dir, "gone"), join(projectsRoot, "broken"), "junction");
+  writeFileSync(join(target, `${SESSION}.jsonl`), DONE);
+  writeFileSync(join(dir, "agent", "session.id"), SESSION);
+  const file = join(projectsRoot, "p", `${SESSION}.jsonl`);
+  assert.equal(findTranscript(projectsRoot, SESSION), file);
+  assert.equal(createTranscriptFinder({ projectsRoot })(SESSION), file);
+  assert.equal(findSessionTranscript(projectsRoot, SESSION), file, "окно панели");
+  assert.equal(resolveClaudeSession(join(dir, "agent"), { projectsRoot }).resume, true, "лаунчер продолжает разговор, а не начинает новый");
 }));
 
 test("сообщений в разговоре нет — время файла; служебные записи время сообщения не сдвигают", () => withDir((dir) => {

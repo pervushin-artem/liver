@@ -18,6 +18,7 @@ import { chatsDirOf, knownEngine, routerStatusPath } from "./engines.mjs";
 import { codexSessionRoots, findCodexThreadRollout } from "./agent-status.mjs";
 import { claudeProjectKey } from "./isolation.mjs";
 import { readJsonOrDefault } from "./fsutil.mjs";
+import { findTranscript } from "./transcript-activity.mjs";
 
 export const MAX_ENTRIES = 300;            // записей в одном ответе
 export const TAIL_BYTES = 1024 * 1024;     // первый показ — конец разговора
@@ -92,12 +93,7 @@ export function findSessionTranscript(projectsRoot, sessionId, { workDirs = [] }
     const file = join(projectsRoot, claudeProjectKey(dir), name);
     if (existsSync(file)) return file;
   }
-  for (const entry of readdirSync(projectsRoot, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const file = join(projectsRoot, entry.name, name);
-    if (existsSync(file)) return file;
-  }
-  return null;
+  return findTranscript(projectsRoot, sessionId);
 }
 
 /**

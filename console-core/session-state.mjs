@@ -6,13 +6,14 @@
 // session.id, и следующий настоящий запуск не возвращал агенту его разговор (06.11.2026).
 
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, renameSync } from "node:fs";
+import { existsSync, readFileSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { isClaudeModel } from "./claude-models.mjs";
 import { DEFAULT_CLAUDE_MODEL } from "./config.mjs";
 import { stripBom, writeFileAtomic } from "./fsutil.mjs";
+import { findTranscript } from "./transcript-activity.mjs";
 
 const SESSION_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -38,13 +39,6 @@ export function claudeProjectsRoot(env = process.env) {
   return join(env.USERPROFILE || homedir(), ".claude", "projects");
 }
 
-/** Есть ли разговор на диске: Claude Code хранит его в projects/<папка>/<id>.jsonl. */
-function hasTranscript(root, sessionId) {
-  if (!existsSync(root)) return false;
-  return readdirSync(root, { withFileTypes: true })
-    .some((entry) => entry.isDirectory() && existsSync(join(root, entry.name, `${sessionId}.jsonl`)));
-}
-
 /**
  * Общая сессия агента: прежняя, если её разговор на месте, иначе новая.
  * Не прочиталось session.id или папка разговоров — ошибка, а не новая сессия:
@@ -53,7 +47,7 @@ function hasTranscript(root, sessionId) {
 export function resolveClaudeSession(stateDir, { projectsRoot = claudeProjectsRoot(), dryRun = false } = {}) {
   const file = join(stateDir, "session.id");
   const saved = readText(file);
-  if (SESSION_ID.test(saved) && hasTranscript(projectsRoot, saved)) return { sessionId: saved, resume: true, args: ["--resume", saved] };
+  if (SESSION_ID.test(saved) && findTranscript(projectsRoot, saved)) return { sessionId: saved, resume: true, args: ["--resume", saved] };
   const sessionId = randomUUID();
   if (!dryRun) writeFileAtomic(file, sessionId);
   return { sessionId, resume: false, args: ["--session-id", sessionId] };
