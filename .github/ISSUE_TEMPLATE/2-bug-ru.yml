@@ -1,0 +1,42 @@
+name: Ошибка
+description: Что-то работает не так, как должно
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Уберите из текста и снимков токены ботов, ключи, Telegram id и личную переписку: обращение видят все."
+  - type: textarea
+    id: what
+    attributes:
+      label: Что случилось
+      description: Что вы делали, чего ждали и что получилось.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Как повторить
+      placeholder: "1. Открыть…\n2. Нажать…"
+  - type: dropdown
+    id: system
+    attributes:
+      label: Система
+      options: [Windows, macOS, Linux]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Версия Liver
+      description: Видна в «Настройках».
+    validations:
+      required: true
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Агент
+      options: [Claude Code, Codex, Секретарь, Модель на этом компьютере, DeepSeek, Дело не в агенте]
+  - type: textarea
+    id: extra
+    attributes:
+      label: Снимки и сообщения

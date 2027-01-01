@@ -1,0 +1,19 @@
+name: Idea
+description: What is missing or could be easier
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you want to do
+      description: The task itself, not only the button you miss.
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: How you manage now
+  - type: textarea
+    id: idea
+    attributes:
+      label: How it could work

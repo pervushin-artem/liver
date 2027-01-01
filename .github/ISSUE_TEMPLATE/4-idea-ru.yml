@@ -1,0 +1,19 @@
+name: Идея
+description: Чего не хватает или что можно сделать проще
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: Что вы хотите сделать
+      description: Сама задача, а не только кнопка, которой нет.
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: Как справляетесь сейчас
+  - type: textarea
+    id: idea
+    attributes:
+      label: Как это могло бы работать

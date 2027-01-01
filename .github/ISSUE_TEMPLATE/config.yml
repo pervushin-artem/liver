@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Vulnerability / Уязвимость
+    url: https://github.com/pervushin-artem/liver/security/advisories/new
+    about: Report it privately, not in a public issue. Сообщите лично, а не в открытом обращении.
+  - name: Troubleshooting / Неполадки
+    url: https://github.com/pervushin-artem/liver/blob/main/docs/НЕПОЛАДКИ.md
+    about: Common problems and how to fix them (in Russian). Частые неполадки и как их чинить.
