@@ -540,6 +540,9 @@ test("Codex ушёл (ход прерван) — запрос к модели о
 
 // --- прогрев -------------------------------------------------------------------------------
 
+// Закрытый порт модели берётся, когда шлюз уже слушает: иначе система могла бы отдать шлюзу
+// только что освобождённый порт, и он звал бы сам себя (ответ 401 вместо отказа соединения).
+const NO_MODEL = "http://127.0.0.1:9";
 async function freePort() {
   const s = http.createServer();
   await new Promise((r) => s.listen(0, "127.0.0.1", r));
@@ -551,9 +554,10 @@ async function freePort() {
 test("прогрев: порт модели ещё закрыт — шлюз ждёт и доводит запрос; повторы считаются", async (t) => {
   const upstreamKey = newGatewayKey();
   const key = newGatewayKey();
-  const llamaPort = await freePort();
-  const gw = createModelGateway({ upstream: `http://127.0.0.1:${llamaPort}`, upstreamKey, agents: { a: key }, warmupRetryMs: 50, warmupMaxMs: 5000 });
+  const gw = createModelGateway({ upstream: NO_MODEL, upstreamKey, agents: { a: key }, warmupRetryMs: 50, warmupMaxMs: 5000 });
   const { port } = await gw.listen();
+  const llamaPort = await freePort();
+  gw.setUpstream(`http://127.0.0.1:${llamaPort}`);
   let llama = null;
   t.after(async () => { await gw.close(); await llama?.close(); });
   const pending = request(port, { body: codexRequest([userMsg("x")]), headers: { authorization: `Bearer ${key}` } });
@@ -579,8 +583,9 @@ test("прогрев: 503 «Loading model» — повтор; другие ош�
 
 test("прогрев: предел ожидания — 503 с Retry-After, без бесконечных повторов", async (t) => {
   const key = newGatewayKey();
-  const gw = createModelGateway({ upstream: `http://127.0.0.1:${await freePort()}`, upstreamKey: newGatewayKey(), agents: { a: key }, warmupRetryMs: 50, warmupMaxMs: 300 });
+  const gw = createModelGateway({ upstream: NO_MODEL, upstreamKey: newGatewayKey(), agents: { a: key }, warmupRetryMs: 50, warmupMaxMs: 300 });
   const { port } = await gw.listen();
+  gw.setUpstream(`http://127.0.0.1:${await freePort()}`);
   t.after(() => gw.close());
   const started = Date.now();
   const res = await request(port, { body: codexRequest([userMsg("x")]), headers: { authorization: `Bearer ${key}` } });
