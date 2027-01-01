@@ -4,6 +4,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 
+import { russianPage } from "../tools/build-site.mjs";
+
 const root = new URL("../", import.meta.url);
 const html = readFileSync(new URL("site/index.html", root), "utf8");
 const workflow = readFileSync(new URL(".github/workflows/pages.yml", root), "utf8");
@@ -32,4 +34,24 @@ test("язык выбирается кнопкой и запоминается; 
   assert.match(html, /html\[lang="en"\] \[lang="ru"\], html\[lang="ru"\] \[lang="en"\] \{ display: none !important; \}/);
   assert.match(html, /localStorage\.setItem\("liver-lang"/);
   assert.match(html, /navigator\.language/);
+});
+
+const SITE = "https://pervushin-artem.github.io/liver/";
+
+test("у русской страницы свой адрес: язык, название, описание и файлы — её, обе ссылаются друг на друга", () => {
+  const ru = russianPage(html);
+  assert.match(ru, /<html lang="ru">/);
+  assert.match(ru, /<title data-en="Liver — [^"а-я]+">Liver — [^<]*[а-я][^<]*<\/title>/);
+  assert.doesNotMatch(ru, /data-ru=/, "русские значения подставлены");
+  for (const name of ["description", "og:title", "og:description"]) assert.match(ru, new RegExp(`"${name}" content="[^"]*[а-я]`), name);
+  assert.doesNotMatch(ru, /(src|href)="(images|fonts|favicon)|url\(fonts/, "файлы лежат папкой выше");
+  for (const [page, address] of [[html, SITE], [ru, `${SITE}ru/`]]) {
+    assert.ok(page.includes(`<link rel="canonical" href="${address}"`), address);
+    assert.ok(page.includes(`property="og:url" content="${address}"`), address);
+    assert.ok(page.includes(`hreflang="en" href="${SITE}"`) && page.includes(`hreflang="ru" href="${SITE}ru/"`), address);
+    assert.ok(page.includes(`property="og:image" content="${SITE}images/social-preview.png"`), "картинка — полным адресом");
+  }
+  const sitemap = readFileSync(new URL("site/sitemap.xml", root), "utf8");
+  assert.deepEqual([...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]), [SITE, `${SITE}ru/`]);
+  for (const step of ["cp site/sitemap.xml _site/", "node tools/build-site.mjs _site"]) assert.ok(workflow.includes(step), step);
 });

@@ -1,4 +1,4 @@
-# Страница проекта на GitHub Pages: site/index.html, снимки из docs/images, шрифты и значок
+# Страница проекта на GitHub Pages: site/index.html (и русская /ru/ из неё), снимки из docs/images, шрифты и значок
 # панели. Собирается только при изменении этих файлов.
 name: pages
 
@@ -8,6 +8,7 @@ on:
     paths:
       - "site/**"
       - "docs/images/**"
+      - "tools/build-site.mjs"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -32,6 +33,8 @@ jobs:
         run: |
           mkdir -p _site/images _site/fonts
           cp site/index.html _site/
+          cp site/sitemap.xml _site/
+          node tools/build-site.mjs _site
           cp docs/images/*.png _site/images/
           cp web-panel/public/*.woff2 _site/fonts/
           cp web-panel/public/favicon.svg _site/

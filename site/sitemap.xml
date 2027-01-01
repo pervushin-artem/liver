@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <url>
+    <loc>https://pervushin-artem.github.io/liver/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://pervushin-artem.github.io/liver/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://pervushin-artem.github.io/liver/ru/"/>
+  </url>
+  <url>
+    <loc>https://pervushin-artem.github.io/liver/ru/</loc>
+    <xhtml:link rel="alternate" hreflang="en" href="https://pervushin-artem.github.io/liver/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://pervushin-artem.github.io/liver/ru/"/>
+  </url>
+</urlset>

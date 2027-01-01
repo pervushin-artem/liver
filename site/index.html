@@ -3,12 +3,22 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Liver — a team of AI agents that works with you in Telegram</title>
-<meta name="description" content="AI assistants that live on your computer and work through Telegram. Ask by text or voice from your phone; they do the work, send the files and report back. Free app for Windows, Mac and Linux.">
-<meta property="og:title" content="Liver — your AI team in Telegram">
-<meta property="og:description" content="AI assistants that live on your computer and work through Telegram. Ask by text or voice, get the result back. Free for Windows, Mac and Linux.">
+<title data-ru="Liver — команда ИИ-агентов, которая работает с вами в Telegram">Liver — a team of AI agents that works with you in Telegram</title>
+<meta name="description" content="Claude Code and Codex agents that live on your computer and work through Telegram. Ask by text or voice from your phone; they do the work, send the files and report back. Free app for Windows, Mac and Linux." data-ru="Агенты Claude Code и Codex живут на вашем компьютере и работают через Telegram. Напишите или наговорите задачу с телефона — они сделают, пришлют файлы и отчитаются. Бесплатная программа для Windows, Mac и Linux.">
+<link rel="canonical" href="https://pervushin-artem.github.io/liver/" data-ru="https://pervushin-artem.github.io/liver/ru/">
+<link rel="alternate" hreflang="en" href="https://pervushin-artem.github.io/liver/">
+<link rel="alternate" hreflang="ru" href="https://pervushin-artem.github.io/liver/ru/">
+<link rel="alternate" hreflang="x-default" href="https://pervushin-artem.github.io/liver/">
+<meta property="og:site_name" content="Liver">
 <meta property="og:type" content="website">
-<meta property="og:image" content="images/telegram-en.png">
+<meta property="og:url" content="https://pervushin-artem.github.io/liver/" data-ru="https://pervushin-artem.github.io/liver/ru/">
+<meta property="og:locale" content="en_US" data-ru="ru_RU">
+<meta property="og:title" content="Liver — your AI team in Telegram" data-ru="Liver — ваша команда ИИ в Telegram">
+<meta property="og:description" content="AI agents that live on your computer and work through Telegram. Ask by text or voice, get the result back. Free for Windows, Mac and Linux." data-ru="ИИ-агенты живут на вашем компьютере и работают через Telegram. Попросите текстом или голосом — получите результат. Бесплатно для Windows, Mac и Linux.">
+<meta property="og:image" content="https://pervushin-artem.github.io/liver/images/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="The Liver window: projects, agents and what each one is doing" data-ru="Окно Liver: проекты, агенты и чем занят каждый">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <style>
@@ -123,8 +133,8 @@ html { scroll-padding-top: 76px; }
     </div>
     <p class="note"><span lang="en">You need a Claude or ChatGPT subscription. Liver itself is free.</span><span lang="ru">Понадобится подписка Claude или ChatGPT. Сам Liver бесплатный.</span></p>
     <div class="shot">
-      <img lang="en" src="images/telegram-en.png" alt="Illustration: agents in a Telegram group hand work to each other; a personal agent answers a voice message" width="1200" height="590">
-      <img lang="ru" src="images/telegram-ru.png" alt="Иллюстрация: агенты в группе Telegram передают работу друг другу, личный агент отвечает на голосовое" width="1200" height="590">
+      <img lang="en" src="images/telegram-en.png" alt="Illustration: agents in a Telegram group hand work to each other; a personal agent answers a voice message" width="1200" height="596">
+      <img lang="ru" src="images/telegram-ru.png" alt="Иллюстрация: агенты в группе Telegram передают работу друг другу, личный агент отвечает на голосовое" width="1200" height="596">
     </div>
   </div>
 
@@ -141,8 +151,8 @@ html { scroll-padding-top: 76px; }
         <div class="card"><span class="mark"><span lang="en">ACCESS</span><span lang="ru">ДОСТУП</span></span><h3><span lang="en">Listens only to you</span><span lang="ru">Слушается только вас</span></h3><p><span lang="en">Only people you allow can write to an agent. Changing that list takes a code from your phone.</span><span lang="ru">Агенту пишут только те, кому вы разрешили. Изменить этот список можно лишь с кодом из вашего телефона.</span></p></div>
       </div>
       <div class="shot">
-        <img lang="en" src="images/panel-en.png" alt="The Liver panel: projects, agents and what each one is doing" width="1680" height="520">
-        <img lang="ru" src="images/panel-ru.png" alt="Панель Liver: проекты, агенты и что делает каждый" width="1680" height="520">
+        <img lang="en" src="images/panel-en.png" alt="The Liver panel: projects, agents and what each one is doing" width="1280" height="600">
+        <img lang="ru" src="images/panel-ru.png" alt="Панель Liver: проекты, агенты и что делает каждый" width="1280" height="600">
       </div>
     </div>
   </section>
@@ -202,8 +212,12 @@ html { scroll-padding-top: 76px; }
 (function () {
   var saved = null;
   try { saved = localStorage.getItem("liver-lang"); } catch (e) {}
-  var lang = saved || ((navigator.language || "").toLowerCase().indexOf("ru") === 0 ? "ru" : "en");
+  // У русской страницы свой адрес (/ru/, собирает tools/build-site.mjs): там язык задан адресом.
+  var lang = document.documentElement.lang === "ru" ? "ru" : saved || ((navigator.language || "").toLowerCase().indexOf("ru") === 0 ? "ru" : "en");
+  var titles = { ru: document.querySelector("title").dataset.ru || document.title };
+  titles.en = document.querySelector("title").dataset.en || document.title;
   function set(l) {
+    document.title = titles[l];
     document.documentElement.lang = l;
     document.querySelectorAll(".lang button").forEach(function (b) { b.setAttribute("aria-pressed", String(b.dataset.lang === l)); });
     try { localStorage.setItem("liver-lang", l); } catch (e) {}
