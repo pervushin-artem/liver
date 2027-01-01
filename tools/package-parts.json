@@ -149,23 +149,23 @@
     "base": "https://github.com/pervushin-artem/liver/releases/download/runtime-shell-0.1.0/",
     "win32-x64": [
       "liver-shell-0.1.0-win32-x64.tar.gz",
-      "7aa1a356cc8c5b245254f6611c36340b00ceafaccf1f3b2d129994f4ba58c413"
+      "35407edfa2b436df487260e492c3fecd737806e0a6030383bbac59991b1f8ecf"
     ],
     "darwin-arm64": [
       "liver-shell-0.1.0-darwin-arm64.tar.gz",
-      "95b95aa46005d4006af379e79c2a38815c71573eb0eed66f980edfa10743fcc4"
+      "31cc5a701e052bd77bbc00e3d7b8fffa9826241a223fdadb44d993d1c334c547"
     ],
     "darwin-x64": [
       "liver-shell-0.1.0-darwin-x64.tar.gz",
-      "92b25456477742b359921a78a8f6c3db6921410ade54db8c3a14b0d667ff18c9"
+      "a6c7aa3cba1516ed5f5853be650e749fcabb88dbbbcbd435c9b6fe0a0d30fc4d"
     ],
     "linux-x64": [
       "liver-shell-0.1.0-linux-x64.tar.gz",
-      "2d568263641f112c15deae0d5d96417f35e2b3dcd7c1afc652f28f19a6db1821"
+      "233c453ec95264ae89f236ac08ad61621284245f907267fe6775d085942aebae"
     ],
     "linux-arm64": [
       "liver-shell-0.1.0-linux-arm64.tar.gz",
-      "8f17ac44ca446b87af8eafb389b335facc82cc3d274a7191e4377aa510deb0b2"
+      "e502cb1f60f67ff21040c5a7f37babc7e60d07fb6ecbd759b0f3f61d2d2d40f9"
     ]
   }
 }
