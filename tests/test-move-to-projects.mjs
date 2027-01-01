@@ -4,7 +4,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -118,6 +119,28 @@ test("питание пропало посреди переезда: следу�
   recoverMove({ env: p.env });
   assert.match(p.read("projects/one/bot/chat-log/1.jsonl"), /projects.+photo/);
   assert.equal(recoverMove({ env: p.env }), false);
+}));
+
+test("папка не вернулась — ошибка об этом, её возвращает следующий запуск, по одному", () => withProfile({}, (p) => {
+  fill(p);
+  const pairs = planProjects({ env: p.env }).moves.map((m) => [m.from, m.to]);
+  const original = fs.renameSync;
+  const patch = (fn) => { fs.renameSync = fn; syncBuiltinESMExports(); };
+  try {
+    patch((from, to) => {
+      if (from === pairs.at(-1)[0] || to === pairs[0][0]) throw Object.assign(new Error("EIO"), { code: "EIO" });
+      return original(from, to);
+    });
+    assert.throws(() => moveToProjects({ env: p.env }), (e) => e.code === "stranded" && e.params.paths === pairs[0][1]);
+    assert.ok(!existsSync(pairs[0][0]) && p.has("projects-move.pending.json"));
+    patch((from, to) => {
+      assert.throws(() => recoverMove({ env: p.env, waitMs: 0 }), /уже заканчивает/);
+      return original(from, to);
+    });
+    assert.equal(recoverMove({ env: p.env }), true);
+  } finally { patch(original); }
+  for (const [from] of pairs) assert.ok(existsSync(from), from);
+  assert.ok(!p.has("projects") && !p.has("projects-move.pending.json") && !p.has("move.lock"));
 }));
 
 test("под работающим агентом не переезжает", () => withProfile({}, (p) => {

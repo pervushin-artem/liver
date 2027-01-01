@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { agentStateDir, codexAgentStateDir, consoleHome, desktopDir, LIVER_MARKER, liverDataRoot, liverDataTarget, secretaryRoot } from "../console-core/paths.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { compareTrees, listenerPids, moveData, moverAlive, planMove, recoverLiverMove, restoreDecisions, rollbackData } from "../install/move-to-liver.mjs";
+import { recoverMove } from "../install/move-to-projects.mjs";
 
 function profile() {
   const home = mkdtempSync(join(tmpdir(), "liver-"));
@@ -124,6 +125,8 @@ test("переезд оборвался (питание): отложено не 
       rmSync(join(root, LIVER_MARKER));
       const panel = moves.find((m) => m.part === "panel");
       if (!last) renameSync(panel.old, panel.from);
+      // Папка run с сокетами мостов — не данные: из-за неё сверенные копии не удаляются.
+      else { mkdirSync(join(panel.from, "run"), { recursive: true }); writeFileSync(join(panel.from, "run", "a.sock"), ""); }
       writeFileSync(pendingOf(p), JSON.stringify({ ...pending, pid: process.ppid }));
       assert.equal(recoverLiverMove({ env: p.env }), false, "процесс переезда жив — не вмешиваться");
       writeFileSync(pendingOf(p), JSON.stringify({ ...pending, pid: 0 }));
@@ -132,6 +135,7 @@ test("переезд оборвался (питание): отложено не 
         assert.equal(liverDataRoot(p.env), root);
         assert.deepEqual(JSON.parse(readFileSync(join(root, LIVER_MARKER), "utf8")).moves, moves);
         assert.ok(!existsSync(pendingOf(p)));
+        rmSync(panel.from, { recursive: true });
         rollbackData({ env: p.env });
         assert.equal(readFileSync(join(p.home, ".claude", "channels", "a", "session.id"), "utf8"), "s-1", "откат по такой метке работает");
       } else assertUntouched(p);
@@ -160,6 +164,53 @@ test("отложенная папка не вернулась — копии с 
     assert.equal(recoverLiverMove({ env: p.env }), true);
     assert.equal(readFileSync(join(agent, "session.id"), "utf8"), "s-1");
     assertUntouched(p);
+  } finally { fs.renameSync = original; syncBuiltinESMExports(); p.done(); }
+});
+
+test("не вернулся один каталог консоли — следующий запуск ведёт назад: агенты уже на прежних местах", () => {
+  const p = profile();
+  const original = fs.renameSync;
+  const home = join(p.home, ".agent-console");
+  try {
+    fs.renameSync = (from, to) => {
+      if (to === home || to.endsWith(LIVER_MARKER)) throw Object.assign(new Error("EIO"), { code: "EIO" });
+      return original(from, to);
+    };
+    syncBuiltinESMExports();
+    assert.throws(() => moveData({ env: p.env, config: p.config }), (e) => e.stranded.length === 1);
+    fs.renameSync = original;
+    syncBuiltinESMExports();
+    assert.ok(existsSync(join(p.home, ".claude", "channels", "a", "session.id")) && !existsSync(home));
+    assert.equal(recoverLiverMove({ env: p.env }), true);
+    assertUntouched(p);
+  } finally { fs.renameSync = original; syncBuiltinESMExports(); p.done(); }
+});
+
+test("возврат оборванного переезда идёт у одного: второй запуск ждёт и ничего не двигает", () => {
+  const p = profile();
+  const original = fs.renameSync;
+  try {
+    let pending;
+    const { moves, root } = moveData({ env: p.env, config: p.config, keep: () => { pending = JSON.parse(readFileSync(pendingOf(p), "utf8")); } });
+    rmSync(join(root, LIVER_MARKER));
+    const agent = moves.find((m) => m.part === "claude");
+    renameSync(agent.old, agent.from);
+    writeFileSync(pendingOf(p), JSON.stringify({ ...pending, pid: 0 }));
+    // Второй приходит посреди первого — перед каждым его переименованием.
+    let met = 0;
+    fs.renameSync = (from, to) => {
+      met += 1;
+      for (const recover of [recoverLiverMove, recoverMove]) assert.throws(() => recover({ env: p.env, waitMs: 0 }), /уже заканчивает/);
+      assert.ok(existsSync(from), "второй ничего не сдвинул");
+      return original(from, to);
+    };
+    syncBuiltinESMExports();
+    assert.equal(recoverLiverMove({ env: p.env }), true);
+    fs.renameSync = original;
+    syncBuiltinESMExports();
+    assert.ok(met >= 3);
+    assertUntouched(p);
+    assert.equal(recoverMove({ env: p.env }), false, "второму делать нечего");
   } finally { fs.renameSync = original; syncBuiltinESMExports(); p.done(); }
 });
 

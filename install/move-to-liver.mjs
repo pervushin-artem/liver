@@ -44,9 +44,10 @@ import { pidAlive, processInfoFromPs } from "../console-core/platform/processes.
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { clearStopMark, writeStopMark } from "../console-core/panel-stop-mark.mjs";
 import { engineIdOf } from "../console-core/engines.mjs";
-import { readJsonRequired, writeFileAtomic } from "../console-core/fsutil.mjs";
+import { withFileLock } from "../console-core/file-lock.mjs";
+import { readJsonRequired, retryTransient, writeFileAtomic } from "../console-core/fsutil.mjs";
 import { unregisteredAgentDirs } from "../console-core/isolation.mjs";
-import { LIVER_MARKER, consoleHome, secretaryRoot, legacyDataDirs, liverDataRoot, liverDataTarget, liverDirs } from "../console-core/paths.mjs";
+import { hasLegacyData, LIVER_MARKER, consoleHome, secretaryRoot, legacyDataDirs, liverDataRoot, liverDataTarget, liverDirs } from "../console-core/paths.mjs";
 import { undoJournal } from "../console-core/undo-journal.mjs";
 
 const OVERRIDES = ["AGENT_CONSOLE_HOME", "AGENT_CONSOLE_CLAUDE_CHANNELS", "AGENT_CONSOLE_CODEX_CHANNELS", "AGENT_CONSOLE_SECRETARY_HOME"];
@@ -141,21 +142,49 @@ const markerText = ({ moves, oldRoot, now }) => `${JSON.stringify({ version: 1, 
 /** Каталог консоли — последним: внутри его копии лежит папка для прежних данных. */
 const panelLast = (moves) => [...moves.filter((m) => m.part !== "panel"), ...moves.filter((m) => m.part === "panel")];
 
+/** Вернуть папку: занятую на миг (антивирус) ждём. */
+export function renameBack(from, to) {
+  mkdirSync(dirname(to), { recursive: true });
+  retryTransient(() => renameSync(from, to), { attempts: 10, stepMs: 30 });
+}
+
 /**
- * Оборванный переезд данных. Отложен уже и каталог консоли (он последний) — копии сверены, не
- * хватало метки: она ставится. Иначе отложенные папки возвращаются, копии удаляются. Копии
- * удаляются, только когда на прежнем месте всё: внутри копии каталога консоли лежат
- * отложенные папки. Не вернулась папка — исключение, запись остаётся для следующего запуска.
+ * fn() под замком переездов — одним на переезд данных сюда и на раскладку по проектам
+ * (move-to-projects.mjs): возврат оборванного переезда и заявка на новый идут по одному. Второй
+ * запуск панели ждёт первый, а не открывает страницу поверх полувозвращённых папок. Срок
+ * замка — с запасом на удаление копий; упавшего владельца узнают раньше, по смерти процесса.
  */
-export function recoverLiverMove({ env = process.env, log = () => {}, now = Date.now() } = {}) {
+export function withMoveLock(env, fn, { waitMs = 60_000 } = {}) {
+  return withFileLock(join(liverDataRoot(env) ?? liverDataTarget(env), "move.lock"), fn, {
+    timeoutMs: waitMs, staleMs: 60 * 60_000, busy: () => new Error("переезд данных уже заканчивает другой запуск панели"),
+  });
+}
+
+export const liverMovePending = (env) => existsSync(pendingFile(liverDataTarget(env)));
+/** Оборванный переезд данных — закончить, если он есть (endLiverMove). → сделано ли что-то. */
+export function recoverLiverMove(options = {}) {
+  const { env = process.env } = options;
+  return liverMovePending(env) && withMoveLock(env, () => endLiverMove(options), options);
+}
+
+/**
+ * Под withMoveLock. Отложены все прежние папки (каталог консоли — последний) и на их месте
+ * ничего — копии сверены, не хватало метки: она ставится. Иначе назад, и если не вернулся
+ * один каталог консоли тоже: агенты уже на прежних местах, а вперёд пошли бы их копии, и токены
+ * остались бы в двух местах. Отложенные папки возвращаются, копии удаляются — только те, чья
+ * папка на прежнем месте: внутри копии каталога консоли лежат отложенные. Не вернулась папка —
+ * исключение, запись остаётся для следующего запуска.
+ */
+export function endLiverMove({ env = process.env, log = () => {}, now = Date.now() } = {}) {
   const root = liverDataTarget(env);
-  if (!existsSync(pendingFile(root))) return false;
+  if (!liverMovePending(env)) return false;
   const pending = readJsonRequired(pendingFile(root));
   if (pending.pid !== process.pid && moverAlive(pending)) return false;
   const { moves, oldRoot } = pending;
-  const panel = moves.find((m) => m.part === "panel");
   if (existsSync(join(root, LIVER_MARKER))) { rmSync(pendingFile(root), { force: true }); return true; }
-  if (panel && existsSync(panel.old) && !existsSync(panel.from)) {
+  // Каталог консоли с одной папкой run (сокеты мостов) — не данные.
+  const atPlace = (m) => (m.part === "panel" ? hasLegacyData(env) : existsSync(m.from));
+  if (moves.every((m) => existsSync(m.old) && !atPlace(m))) {
     writeFileAtomic(join(root, LIVER_MARKER), markerText({ moves, oldRoot, now: Date.parse(pending.at) }));
     rmSync(pendingFile(root), { force: true });
     log("оборванный переезд доведён до конца: панель берёт данные из Liver");
@@ -163,14 +192,13 @@ export function recoverLiverMove({ env = process.env, log = () => {}, now = Date
   }
   for (const m of panelLast(moves).reverse()) {
     if (!existsSync(m.old)) continue;
-    // Пока переезд был оборван, на прежнем месте завели пустую папку: настоящая — отложенная.
-    if (existsSync(m.from)) renameSync(m.from, `${m.from}.после-сбоя-${now}`);
-    mkdirSync(dirname(m.from), { recursive: true });
-    renameSync(m.old, m.from);
+    // Пока переезд был оборван, на прежнем месте завели папку: настоящая — отложенная.
+    if (existsSync(m.from)) renameBack(m.from, `${m.from}.после-сбоя-${now}`);
+    renameBack(m.old, m.from);
   }
   for (const m of moves) {
     // Прежней папки нет и среди отложенных — её убрали руками: копия осталась единственной.
-    if (existsSync(m.from)) rmSync(m.to, { recursive: true, force: true });
+    if (atPlace(m)) rmSync(m.to, { recursive: true, force: true });
     else log(`ВНИМАНИЕ: ${m.from} нет на месте, копия оставлена: ${m.to}`);
   }
   rmSync(pendingFile(root), { force: true });
@@ -190,14 +218,19 @@ export function recoverLiverMove({ env = process.env, log = () => {}, now = Date
  * stranded: что вернёт следующий запуск панели (recoverLiverMove).
  */
 export function moveData({ env = process.env, config = null, now = Date.now(), log = () => {}, keep = () => {} } = {}) {
-  recoverLiverMove({ env, log, now });
-  const { moves, problems, root } = planMove({ env, config });
-  if (problems.length) throw new Error(problems.join("; "));
+  const root = liverDataTarget(env);
   const dirs = liverDirs(root);
   const oldRoot = join(dirs.panel, `старые-данные-${stamp(now)}`);
-  for (const m of moves) m.old = join(oldRoot, m.part, ...(m.id ? [m.id] : []));
-  const note = (pid) => writeFileAtomic(pendingFile(root), `${JSON.stringify({ pid, at: new Date().toISOString(), oldRoot, moves })}\n`);
-  note(process.pid);
+  const note = (pid, moves) => writeFileAtomic(pendingFile(root), `${JSON.stringify({ pid, at: new Date().toISOString(), oldRoot, moves })}\n`);
+  const moves = withMoveLock(env, () => {
+    endLiverMove({ env, log, now });
+    if (liverMovePending(env)) throw new Error("переезд данных уже идёт");
+    const plan = planMove({ env, config });
+    if (plan.problems.length) throw new Error(plan.problems.join("; "));
+    for (const m of plan.moves) m.old = join(oldRoot, m.part, ...(m.id ? [m.id] : []));
+    note(process.pid, plan.moves);
+    return plan.moves;
+  });
   const made = [];
   const journal = undoJournal();
   try {
@@ -219,7 +252,7 @@ export function moveData({ env = process.env, config = null, now = Date.now(), l
     for (const { what, error: e } of stranded) log(`ВНИМАНИЕ: ${what} не вернулся на место: ${e.message}`);
     if (stranded.length) {
       // Процесс переезда ещё жив, но сам больше ничего не сделает: pid 0 — вернуть может любой.
-      try { note(0); } catch (e) { log(`запись о незавершённом переезде не обновлена: ${e.message}`); }
+      try { note(0, moves); } catch (e) { log(`запись о незавершённом переезде не обновлена: ${e.message}`); }
       throw Object.assign(error, { stranded: stranded.map(({ what }) => what) });
     }
     for (const dir of made.reverse()) rmSync(dir, { recursive: true, force: true });

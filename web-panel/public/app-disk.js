@@ -16,7 +16,7 @@ function bytesText(n) {
 // останавливается только на перекладку папок, страница ждёт его и перечитывается. Неудача —
 // простыми словами по коду (disk.layout.fail.<код>), а не текстом журнала.
 const LAYOUT_WAIT_MINUTES = 15;
-const LAYOUT_FAILURES = ["busy-timeout", "quit-no-answer", "quit-partial", "service-stayed", "service-unknown", "folder-busy", "agents-alive"];
+const LAYOUT_FAILURES = ["busy-timeout", "quit-no-answer", "quit-partial", "service-stayed", "service-unknown", "folder-busy", "agents-alive", "stranded"];
 
 function layoutStepText(progress) {
   const p = progress ?? {};

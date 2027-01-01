@@ -819,6 +819,7 @@
   "disk.layout.fail.service-unknown": "It did not work: the service is just starting or does not answer. Wait a minute and try again — nothing was touched.",
   "disk.layout.fail.folder-busy": "It did not work: another program holds the folder {path}. Everything is back in place and the agents are running again. Close the program that opened it and try once more.",
   "disk.layout.fail.agents-alive": "It did not work: agents {names} were still running. Everything is back in place and running again. Try once more.",
+  "disk.layout.fail.stranded": "It did not work, and some folders did not go back to their place: {paths}. Close the programs that opened them and restart the panel — it will put the folders back itself.",
   "sup.moving": "stopped for the move",
   "sup.moving_title": "Agent folders are being moved",
   "dash.col.model": "Model",

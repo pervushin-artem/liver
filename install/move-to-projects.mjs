@@ -42,7 +42,7 @@ import { isPathWithin } from "../console-core/platform/paths.mjs";
 import { pidAlive } from "../console-core/platform/processes.mjs";
 import { busyAgents, registryOrNull, writeMoveProgress } from "../console-core/move-progress.mjs";
 import { undoJournal } from "../console-core/undo-journal.mjs";
-import { MoveError, holdPanelStopped, moverAlive, recoverLiverMove, restoreDecisions, restoreRunning, startEverything, stopEverything, stopWebPanel } from "./move-to-liver.mjs";
+import { MoveError, holdPanelStopped, liverMovePending, moverAlive, endLiverMove, renameBack, restoreDecisions, restoreRunning, startEverything, stopEverything, stopWebPanel, withMoveLock } from "./move-to-liver.mjs";
 
 const OVERRIDES = ["AGENT_CONSOLE_HOME", "AGENT_CONSOLE_CLAUDE_CHANNELS", "AGENT_CONSOLE_CODEX_CHANNELS"];
 // Codex первым: работающий агент старой схемы (вне реестра) сохраняет имя, по нему одобрен доступ.
@@ -111,12 +111,23 @@ function finishMove(root, pairs) {
   rmSync(pendingFile(root), { force: true });
 }
 
-/** Переименования, метка, записи — с журналом на случай обрыва. layout — раскладка после. */
-function relocate(root, pairs, layout, { log, finish = () => {} }) {
-  const live = liveAgentDirs(pairs.map(([from]) => from));
-  if (live.length) throw new MoveError("agents-alive", { names: live.map((dir) => basename(dir)).join(", ") }, `агенты ещё работают: ${live.map((dir) => basename(dir)).join(", ")}`);
-  const note = (pid) => writeFileAtomic(pendingFile(root), `${JSON.stringify({ pid, at: new Date().toISOString(), layout, pairs })}\n`);
-  note(process.pid);
+/**
+ * Переименования, метка, записи — с журналом на случай обрыва. plan() → { root, pairs } — под
+ * замком переездов, после возврата оборванного: два переезда не начнутся на одном плане.
+ * layout — раскладка после.
+ */
+function relocate(env, plan, layout, { log, finish = () => {} }) {
+  const note = (pid, { root, pairs }) => writeFileAtomic(pendingFile(root), `${JSON.stringify({ pid, at: new Date().toISOString(), layout, pairs })}\n`);
+  const planned = withMoveLock(env, () => {
+    endMove({ env, log });
+    if (movePending(env)) throw new Error("переезд каталогов уже идёт");
+    const found = plan();
+    const live = liveAgentDirs(found.pairs.map(([from]) => from));
+    if (live.length) throw new MoveError("agents-alive", { names: live.map((dir) => basename(dir)).join(", ") }, `агенты ещё работают: ${live.map((dir) => basename(dir)).join(", ")}`);
+    note(process.pid, found);
+    return found;
+  });
+  const { root, pairs } = planned;
   const journal = undoJournal();
   try {
     renameAll(pairs, journal, log);
@@ -126,20 +137,34 @@ function relocate(root, pairs, layout, { log, finish = () => {} }) {
     const stranded = journal.rollback();
     for (const { what, error: e } of stranded) log(`ВНИМАНИЕ: ${what} не вернулся на место: ${e.message}`);
     // Вернулось не всё — запись остаётся: вернёт следующий запуск панели (pid 0 — этот процесс уже не вернёт).
-    if (!stranded.length) rmSync(pendingFile(root), { force: true });
-    else { try { note(0); } catch (e) { log(`запись о незавершённом переезде не обновлена: ${e.message}`); } }
-    throw error;
+    if (!stranded.length) { rmSync(pendingFile(root), { force: true }); throw error; }
+    try { note(0, planned); } catch (e) { log(`запись о незавершённом переезде не обновлена: ${e.message}`); }
+    const paths = stranded.map(({ what }) => what).join(", ");
+    throw new MoveError("stranded", { paths }, `${error.message}; не вернулись на место: ${paths} — их вернёт следующий запуск панели`);
   }
   // Дальше назад не возвращаемся: каталоги и метка уже согласованы, записи допишет и повтор.
   try { finishMove(root, pairs); } catch (error) { log(`пути в записях допишутся при следующем запуске: ${error.message}`); }
+  return planned;
 }
 
 /**
  * Оборванный переезд: метка уже новая — дописать записи, ещё прежняя — вернуть каталоги. Сначала —
  * оборванный переезд данных в Liver (move-to-liver.mjs): до его метки папки Liver ещё нет.
  */
-export function recoverMove({ env = process.env, log = () => {} } = {}) {
-  recoverLiverMove({ env, log });
+export function recoverMove(options = {}) {
+  const { env = process.env } = options;
+  return (liverMovePending(env) || movePending(env)) && withMoveLock(env, () => endMove(options), options);
+}
+
+/** Есть ли запись о незавершённом переезде каталогов. */
+function movePending(env) {
+  const root = liverDataRoot(env);
+  return Boolean(root) && existsSync(pendingFile(root));
+}
+
+/** recoverMove под withMoveLock. */
+function endMove({ env = process.env, log = () => {} } = {}) {
+  endLiverMove({ env, log });
   const root = liverDataRoot(env);
   if (!root || !existsSync(pendingFile(root))) return false;
   const { pid, at, layout, pairs } = readJsonRequired(pendingFile(root));
@@ -148,9 +173,8 @@ export function recoverMove({ env = process.env, log = () => {} } = {}) {
   for (const [from, to] of [...pairs].reverse()) {
     if (!existsSync(to)) continue;
     // Агента успели запустить, и на старом месте появился пустой каталог: настоящий — в to.
-    if (existsSync(from)) renameSync(from, join(consoleHome(env), `${basename(from)}-после-сбоя-${Date.now()}`));
-    mkdirSync(dirname(from), { recursive: true });
-    renameSync(to, from);
+    if (existsSync(from)) renameBack(from, join(consoleHome(env), `${basename(from)}-после-сбоя-${Date.now()}`));
+    renameBack(to, from);
   }
   rmSync(pendingFile(root), { force: true });
   removeEmpty(...dirsIn(join(root, "projects")).map((p) => join(root, "projects", p)), join(root, "projects"));
@@ -160,10 +184,11 @@ export function recoverMove({ env = process.env, log = () => {} } = {}) {
 
 /** Переезд данных. Службу не трогает: её останавливает и поднимает run(). */
 export function moveToProjects({ env = process.env, log = () => {}, finish } = {}) {
-  recoverMove({ env, log });
-  const { root, moves, problems } = planProjects({ env });
-  if (problems.length) throw new Error(problems.join("; "));
-  relocate(root, moves.map((m) => [m.from, m.to]), PROJECTS_LAYOUT, { log, finish });
+  const { root, moves } = relocate(env, () => {
+    const plan = planProjects({ env });
+    if (plan.problems.length) throw new Error(plan.problems.join("; "));
+    return { ...plan, pairs: plan.moves.map((m) => [m.from, m.to]) };
+  }, PROJECTS_LAYOUT, { log, finish });
   // Общий журнал пробуждений панели лежал рядом с каталогами агентов Claude.
   const wake = join(root, "agents", "claude", "wake.log");
   if (existsSync(wake) && !existsSync(join(consoleHome(env), "wake.log"))) { try { renameSync(wake, join(consoleHome(env), "wake.log")); } catch { /* останется */ } }
@@ -173,7 +198,12 @@ export function moveToProjects({ env = process.env, log = () => {}, finish } = {
 
 /** Назад, с нынешними данными и нынешним списком агентов. Служба должна быть остановлена. */
 export function rollbackProjects({ env = process.env, log = () => {}, finish } = {}) {
-  recoverMove({ env, log });
+  const { root, pairs } = relocate(env, () => planRollback(env), 0, { log, finish });
+  removeEmpty(...dirsIn(join(root, "projects")).map((p) => join(root, "projects", p)), join(root, "projects"));
+  return { pairs };
+}
+
+function planRollback(env) {
   const root = liverDataRoot(env);
   if (!root || Number(readMarker(root).layout) !== PROJECTS_LAYOUT) throw new Error("агенты не разложены по проектам: возвращать нечего");
   const engines = new Map((loadConfig(configPath(env))?.agents ?? []).map((a) => [a.id, engineIdOf(a)]));
@@ -189,9 +219,7 @@ export function rollbackProjects({ env = process.env, log = () => {}, finish } =
   const targets = pairs.map(([, to]) => to);
   const busy = targets.filter((to, i) => existsSync(to) || targets.indexOf(to) !== i);
   if (busy.length) throw new Error(`на прежних местах уже что-то есть: ${busy.join(", ")}`);
-  relocate(root, pairs, 0, { log, finish });
-  removeEmpty(...dirsIn(join(root, "projects")).map((p) => join(root, "projects", p)), join(root, "projects"));
-  return { pairs };
+  return { root, pairs };
 }
 
 /** Итог последнего переезда — для страницы панели: она перезапускается посреди него. */
@@ -269,7 +297,7 @@ export async function withStopped(action, { env = process.env, log, progress = (
     await stopPanel(env, log);
     result = action(restore);
   } catch (error) {
-    log(`не удалось, всё осталось на прежних местах: ${error.message}`);
+    log(error.code === "stranded" ? `не удалось: ${error.message}` : `не удалось, всё осталось на прежних местах: ${error.message}`);
     try { restore(); } catch (e) { log(`решения службы не вернулись: ${e.message}`); }
     await comeBack().catch((e) => log(`панель не поднялась: ${e.message}`));
     throw error;
