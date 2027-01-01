@@ -14,7 +14,6 @@ import { TextError, translator } from "./i18n.mjs";
 import { securityDir } from "./paths.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 import { hasPosixModes } from "./platform/files.mjs";
-import { pidAlive } from "./platform/processes.mjs";
 
 export const FILES = {
   totp: "totp.json",
@@ -127,7 +126,7 @@ export function ensureSecurityDir(env = process.env) {
 // чужой снимает по этому же возрасту. Внутри — только правка файлов каталога security.
 
 /** alive — жив ли процесс, державший замок (подмена — для тестов гонки). */
-export function withLock(env, fn, { alive = pidAlive } = {}) {
+export function withLock(env, fn, { alive } = {}) {
   ensureSecurityDir(env);
   return withFileLock(file(env, "lock"), fn, { timeoutMs: 5000, staleMs: 10_000, alive, busy: () => new TextError("guard.error.store_busy") });
 }

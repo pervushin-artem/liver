@@ -31,13 +31,18 @@ export function writeFileAtomic(path, text) {
 // сразу исключение. Повтор одинаков на всех системах: на Linux и macOS те же коды — нехватка
 // прав, и лишние доли секунды перед тем же исключением ничего не меняют.
 const TRANSIENT_CODES = ["EPERM", "EBUSY", "EACCES"];
-/** Сбой «файл сейчас занят» (повторить позже), а не «нет файла» или «испорчен». */
-export const isTransientFsError = (error) => TRANSIENT_CODES.includes(error?.code);
-/** fn() с повтором на «занято» (isTransientFsError): attempts попыток, пауза stepMs × номер попытки. */
-export function retryTransient(fn, { attempts, stepMs }) {
+/** Сбой «файл сейчас занят» (повторить позже), а не «нет файла» или «испорчен» — и под понятной
+ *  человеку ошибкой, причина которой (cause) такой сбой. */
+export const isTransientFsError = (error) => TRANSIENT_CODES.includes(error?.code ?? error?.cause?.code);
+/**
+ * fn() с повтором на «занято» (isTransientFsError): attempts попыток, пауза stepMs × номер
+ * попытки. budgetMs — предел на всё вместе: для fn, которая и сама повторяет свои шаги.
+ */
+export function retryTransient(fn, { attempts, stepMs, budgetMs = Infinity }) {
+  const until = Date.now() + budgetMs;
   for (let attempt = 1; ; attempt++) {
     try { return fn(); } catch (error) {
-      if (!isTransientFsError(error) || attempt >= attempts) throw error;
+      if (!isTransientFsError(error) || attempt >= attempts || Date.now() >= until) throw error;
       // Синхронная пауза без холостого цикла: функции синхронные намеренно.
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, stepMs * attempt);
     }

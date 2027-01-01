@@ -16,10 +16,8 @@
 // файлы каталога консоли (docs/БЕЗОПАСНОСТЬ.md). Это договор между честными агентами, а не
 // граница ОС: агент, который захочет, сотрёт чужую аренду.
 //
-// Атомарность: любое чтение-правка-запись — под замком lease.lock (O_EXCL, как
-// withStoreLock в timers.mjs). Двое одновременно не выиграют: второй под замком увидит
-// первого держателем. В замке — метка владельца (token): снимает его только он, а брошенный
-// снимают под замком на этот самый замок (withLeaseLock).
+// Атомарность: любое чтение-правка-запись — под замком lease.lock (withLeaseLock). Двое
+// одновременно не выиграют: второй под замком увидит первого держателем.
 //
 // Освобождается: computer_done; процесс-держатель умер (номер процесса не жив, пульс —
 // файл beat-<агент>-<процесс>, который держатель трогает раз в BEAT_MS, — старше BEAT_STALE_MS:
@@ -48,14 +46,15 @@
 // первым: сам держатель (таймер простоя), ждущие (опрос, пока стоят в очереди) или любой,
 // кто берётся за компьютер.
 
-import { closeSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 
 import { computerStatusCommand, timerCommand } from "./agent-session.mjs";
 import { loadConfig } from "./config.mjs";
 import { knownEngine } from "./engines.mjs";
-import { isLockContention, readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
+import { withFileLock } from "./file-lock.mjs";
+import { writeFileAtomic } from "./fsutil.mjs";
 import { FALLBACK, readLanguage, translator } from "./i18n.mjs";
 import { projectClosed } from "./isolation.mjs";
 import { configPath, consoleHome } from "./paths.mjs";
@@ -72,11 +71,8 @@ export const OWNER_IDLE_MS = 5 * 60_000;
 /** Простой ввода не узнать — аренда «владелец» держится столько от начала. */
 export const OWNER_FALLBACK_MS = 10 * 60_000;
 const NAME_MAX = 40;
-const LOCK_STALE_MS = 10_000;
 
 const lockFile = (env) => join(leaseDir(env), "lease.lock");
-
-function sleepSync(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
 
 function textsFor(env) {
   let lang = env.AGENT_CONSOLE_LANG;
@@ -84,73 +80,12 @@ function textsFor(env) {
   return translator(lang || FALLBACK);
 }
 
-const readLock = (path) => readJsonOrDefault(path, null);
-
 /**
- * Замок аренды: файл lease.lock с { pid, token } (O_EXCL). Снимает его только взявший — по своему
- * token. Брошенный (процесс умер и замку больше LOCK_DEAD_MS, или ему больше LOCK_STALE_MS —
- * держатель завис) снимает другой процесс, но только под замком на этот самый замок:
- * lease.lock.break-<token> (O_EXCL) — один на каждый брошенный замок; под ним — перечитать и
- * снять, только если в lease.lock всё ещё тот же token. Чужие замки не переименовываются и не
- * возвращаются на место: двоих внутри не бывает.
+ * Замок аренды lease.lock — общий файловый (file-lock.mjs). Срок 10 с, а не 30: аренду берут
+ * посреди разговора, и зависший держатель замка не должен закрыть компьютер всем.
  */
-export function withLeaseLock(env, fn, { timeoutMs = 5000, alive = pidAlive } = {}) {
-  const lock = lockFile(env);
-  mkdirSync(leaseDir(env), { recursive: true });
-  const token = randomBytes(8).toString("hex");
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    try {
-      const fd = openSync(lock, "wx");
-      // Не записался token (нет места, сбой) — пустой замок не оставлять: снять и сообщить.
-      try { writeFileSync(fd, JSON.stringify({ pid: process.pid, token })); }
-      catch (error) { try { closeSync(fd); } catch {} rmSync(lock, { force: true }); throw error; }
-      closeSync(fd);
-      break;
-    } catch (error) {
-      if (!isLockContention(error)) throw error;
-      if (breakStale(lock, alive)) continue;
-      if (Date.now() > deadline) throw new Error(textsFor(env)("computer.lease.lock_timeout"));
-      sleepSync(15);
-    }
-  }
-  try { return fn(); } finally {
-    // Снять только свой.
-    if (readLock(lock)?.token === token) rmSync(lock, { force: true });
-  }
-}
-
-const LOCK_DEAD_MS = 2000;
-const lockAge = (path) => { try { return Date.now() - statSync(path).mtimeMs; } catch { return null; } };
-
-/** Снять брошенный замок, если он брошен; → снят ли (тогда пробовать взять снова). */
-function breakStale(lock, alive) {
-  const seen = readLock(lock);
-  const age = lockAge(lock);
-  if (age === null) return false; // исчез
-  // Без token: либо пишется прямо сейчас, либо взявший упал между open и write (или файл
-  // обнулило отключение питания). Свежий — ждать; старше LOCK_STALE_MS — брошен навсегда,
-  // снимается по той же схеме, ключ замка на замок — его время изменения (27.12.2026).
-  const mtime = (() => { try { return Math.round(statSync(lock).mtimeMs); } catch { return null; } })();
-  if (mtime === null) return false;
-  const id = seen?.token ? String(seen.token) : `empty${mtime}`;
-  const same = (now) => (seen?.token ? now?.token === seen.token : !now?.token && `empty${Math.round(statSync(lock).mtimeMs)}` === id);
-  if (!seen?.token ? age <= LOCK_STALE_MS : !((seen.pid && !alive(seen.pid) && age > LOCK_DEAD_MS) || age > LOCK_STALE_MS)) return false;
-  const breaker = `${lock}.break-${id.replace(/[^A-Za-z0-9]/g, "")}`;
-  try { closeSync(openSync(breaker, "wx")); } catch (error) {
-    if (!isLockContention(error)) return false;
-    // Ломающий упал посреди дела — его замок на замок давно старый: убрать, попробовать снова.
-    if ((lockAge(breaker) ?? 0) > LOCK_STALE_MS * 3) rmSync(breaker, { force: true });
-    return false;
-  }
-  try {
-    // Под замком на этот замок: снять, только если на месте всё тот же.
-    let fresh;
-    try { fresh = same(readLock(lock)); } catch { return true; } // исчез — пробовать снова
-    if (!fresh) return true;
-    rmSync(lock, { force: true });
-    return true;
-  } finally { rmSync(breaker, { force: true }); }
+export function withLeaseLock(env, fn, { timeoutMs = 5000, alive } = {}) {
+  return withFileLock(lockFile(env), fn, { timeoutMs, staleMs: 10_000, alive, busy: () => new Error(textsFor(env)("computer.lease.lock_timeout")) });
 }
 
 const writeLease = (env, data) => writeFileAtomic(leaseFile(env), JSON.stringify(data));

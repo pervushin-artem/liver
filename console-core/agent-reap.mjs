@@ -38,7 +38,7 @@ import { listMarkedProcesses, systemOps } from "./platform/agent-processes.mjs";
 import { isMain } from "./platform/is-main.mjs";
 import { parseWindowsSnapshot } from "./platform/process-memory.mjs";
 import { takeSnapshotOnce } from "./platform/process-tree.mjs";
-import { descendants, indexSnapshot, pidAlive } from "./platform/processes.mjs";
+import { descendants, indexSnapshot } from "./platform/processes.mjs";
 import { ancestorsOf, parseNestedJobs, selectReapTargets } from "./reap-targets.mjs";
 
 export { isPanelProcess, selectReapTargets } from "./reap-targets.mjs";
@@ -121,7 +121,7 @@ function recordReaped(marker, killed, env, now) {
       const same = (k) => killed.some((one) => one.pid === k.pid && one.command === k.command);
       const earlier = (readReaped(marker, env)?.killed ?? []).filter((k) => now - Date.parse(k.at) <= SAME_STOP_MS && !same(k));
       writeFileAtomic(file, `${JSON.stringify({ at, marker, killed: [...earlier, ...killed.map((k) => ({ ...k, at }))].slice(-KEEP_KILLED) })}\n`);
-    }, { timeoutMs: 2_000, alive: pidAlive });
+    }, { timeoutMs: 2_000 });
   } catch { /* запись для сообщения после паузы: без неё уборка всё равно сделана, а журнал сказал кого */ }
 }
 

@@ -1030,10 +1030,10 @@ test("замок аренды: брошенный ломают по одному
   const lock = join(env.AGENT_CONSOLE_HOME, "computer", "lease.lock");
   try {
     mkdirSync(join(env.AGENT_CONSOLE_HOME, "computer"), { recursive: true });
-    // Умер, но замок свежий — ещё не брошенный (2 с).
+    // Умер, но замок только что сменился — ещё не брошенный.
     writeFileSync(lock, JSON.stringify({ pid: 999999, token: "t1" }));
-    assert.throws(() => withLeaseLock(env, () => 1, { timeoutMs: 50, alive: () => false }), /замок занят/);
-    // Умер и старше 2 с — брошенный.
+    assert.throws(() => withLeaseLock(env, () => 1, { timeoutMs: 0, alive: () => false }), /замок занят/);
+    // Умер, и замок постарше — брошенный.
     const old = (Date.now() - 5000) / 1000;
     utimesSync(lock, old, old);
     assert.equal(withLeaseLock(env, () => 2, { alive: () => false }), 2);

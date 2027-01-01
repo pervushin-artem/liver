@@ -10,13 +10,14 @@
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
 import http from "node:http";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { isPaused, readPause } from "../agent-pause.mjs";
 import { ENGINES, ENGINE_TABLE, knownEngine } from "../engines.mjs";
+import { withFileLock } from "../file-lock.mjs";
 import { readJsonOrDefault, readJsonState, writeFileAtomic } from "../fsutil.mjs";
 import { TextError } from "../i18n.mjs";
 import { isValidId } from "../ids.mjs";
@@ -48,7 +49,7 @@ export const agentsFile = (env = process.env) => join(modelServerDir(env), "agen
 export const engineFile = (env = process.env) => join(modelServerDir(env), "engine.json");
 export const modelCheckFile = (env = process.env) => join(modelServerDir(env), "model-check.json");
 export const logFile = (env = process.env) => join(modelServerDir(env), "daemon.log");
-export const lockFile = (env = process.env) => join(modelServerDir(env), "claim.lock");
+const lockFile = (env = process.env) => join(modelServerDir(env), "claim.lock");
 /** Расход DeepSeek за сутки по агентам (токены, оценка в долларах) — пишет демон. */
 export const spendFile = (env = process.env) => join(modelServerDir(env), "spend.json");
 // Откат CUDA → Vulkan, переживающий перезапуск демона: {engine, fallbackEngine, kind, at, config} (daemon.mjs).
@@ -434,29 +435,8 @@ export function claimModelServer(env = process.env, extra = {}) {
   });
 }
 
-function sleepSync(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
-
-export function withLock(env, fn, { timeoutMs = 10_000 } = {}) {
-  const lock = lockFile(env);
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    try {
-      mkdirSync(dirname(lock), { recursive: true });
-      const fd = openSync(lock, "wx");
-      writeFileSync(fd, JSON.stringify({ pid: process.pid }));
-      closeSync(fd);
-      break;
-    } catch (error) {
-      if (!["EEXIST", "EPERM", "EBUSY", "EACCES"].includes(error.code)) throw error;
-      const holder = readJsonOrDefault(lock, {});
-      let age = 0;
-      try { age = Date.now() - statSync(lock).mtimeMs; } catch { /* исчез */ }
-      if ((holder.pid && !pidAlive(holder.pid) && age > 200) || age > 30_000) { rmSync(lock, { force: true }); continue; }
-      if (Date.now() > deadline) throw new ModelServerError("busy");
-      sleepSync(25);
-    }
-  }
-  try { return fn(); } finally { rmSync(lock, { force: true }); }
+function withLock(env, fn) {
+  return withFileLock(lockFile(env), fn, { busy: () => new ModelServerError("busy") });
 }
 
 // --- канал управления ---------------------------------------------------------------------

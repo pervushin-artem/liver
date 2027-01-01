@@ -652,7 +652,7 @@ const SILENT_CATCHES = new Map(Object.entries({
   "codex-bridge/telegram-receipt-lock.mjs": 4,
   "codex-bridge/telegram-receipt-store.mjs": 2,
   "codex-bridge/thread-carryover.mjs": 1,
-  "console-core/computer-lease.mjs": 2,
+  "console-core/computer-lease.mjs": 1,
   "console-core/download.mjs": 2,
   "console-core/hardware.mjs": 1,
   "console-core/model-gateway/index.mjs": 4,

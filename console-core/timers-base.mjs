@@ -36,7 +36,7 @@ export function daemonFile(env = process.env) { return join(timersDir(env), "dae
 // словаря (timers-store.mjs), у слушателя — простая ошибка в его журнал.
 export function withStoreLock(env, fn, { timeoutMs = 10_000, busy } = {}) {
   mkdirSync(timersDir(env), { recursive: true });
-  return withFileLock(join(timersDir(env), "store.lock"), fn, { timeoutMs, alive: pidAlive, ...(busy ? { busy } : {}) });
+  return withFileLock(join(timersDir(env), "store.lock"), fn, { timeoutMs, ...(busy ? { busy } : {}) });
 }
 
 // --- пульс ----------------------------------------------------------------------

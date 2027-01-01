@@ -17,11 +17,11 @@
 // `owner` (каталог состояния агента), и удаление чужого невозможно. Добавлять это потом,
 // когда агентов станет двое, значит переписывать хранилище на живых данных.
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 
 import { withFileLock } from "./file-lock.mjs";
-import { writeFileAtomic } from "./fsutil.mjs";
+import { readJsonRequired, writeFileAtomic } from "./fsutil.mjs";
 
 const EMPTY = { version: 1, crons: [], wakeups: [], locks: {} };
 
@@ -57,14 +57,18 @@ export class ScheduleStore {
 
   /** Правка под замком: fn(data) меняет данные и возвращает { result, changed }. */
   mutate(fn) {
-    return withFileLock(`${this.file}.lock`, () => {
+    return this.locked(() => {
       const data = this.read({ strict: true });
       const { result, changed } = fn(data);
       if (changed) this.write(data);
       return result;
-      // Держат миллисекунды: замок упавшего процесса снимается через 5 с, раньше, чем ждущий
-      // (10 с) сдастся, — иначе мост после сбоя минуту не мог бы записать расписание.
-    }, { staleMs: 5000, busy: () => new Error(`schedule store busy: ${this.file}`) });
+    });
+  }
+
+  /** Держат миллисекунды: замок зависшего процесса снимается через 5 с, раньше, чем ждущий
+   *  (10 с) сдастся, — иначе мост после сбоя минуту не мог бы записать расписание. */
+  locked(fn) {
+    return withFileLock(`${this.file}.lock`, fn, { staleMs: 5000, busy: () => new Error(`schedule store busy: ${this.file}`) });
   }
 
   write(data) {
@@ -88,29 +92,31 @@ export class ScheduleStore {
   /** Атомарный захват на сутки-ключ. true — захватил я, false — уже держит кто-то. */
   acquireLock(key, { ttlSeconds = 6 * 60 * 60 } = {}) {
     const path = this.lockPath(key);
-    try {
-      // 'wx' = O_CREAT|O_EXCL: если файл уже есть, ОС откажет. Именно это делает
-      // проверку и захват ОДНОЙ операцией — «проверил, потом создал» пропустил бы
-      // второй будильник в щель между двумя действиями.
-      const fd = openSync(path, "wx");
-      writeFileSync(fd, JSON.stringify({ key, at: new Date().toISOString() }), "utf8");
-      closeSync(fd);
-      return true;
-    } catch (error) {
-      if (error?.code !== "EEXIST") throw error;
-      // Протухший замок от упавшего процесса не должен держать задачу вечно.
+    const create = () => {
       try {
-        const held = JSON.parse(readFileSync(path, "utf8"));
-        const age = (Date.now() - new Date(held.at).getTime()) / 1000;
-        if (age > ttlSeconds) {
-          unlinkSync(path);
-          return this.acquireLock(key, { ttlSeconds });
-        }
-      } catch {
-        // Замок нечитаем — считаем занятым: лучше пропустить тик, чем сделать работу дважды.
+        // 'wx' = O_CREAT|O_EXCL: если файл уже есть, ОС откажет. Именно это делает
+        // проверку и захват ОДНОЙ операцией — «проверил, потом создал» пропустил бы
+        // второй будильник в щель между двумя действиями.
+        writeFileSync(path, JSON.stringify({ key, at: new Date().toISOString() }), { encoding: "utf8", flag: "wx" });
+        return true;
+      } catch (error) {
+        if (error?.code !== "EEXIST") throw error;
+        return false;
       }
-      return false;
-    }
+    };
+    // Нечитаемая отметка — занято: лучше пропустить тик, чем сделать работу дважды.
+    const expired = () => {
+      try { return Date.now() - Date.parse(readJsonRequired(path).at) > ttlSeconds * 1000; } catch { return false; }
+    };
+    if (create()) return true;
+    if (!expired()) return false;
+    // Протухшая отметка упавшего процесса не держит задачу вечно. Снимают её по одному, под
+    // замком хранилища, и перечитав: опоздавший иначе стёр бы уже новую, и работу сделали бы двое.
+    return this.locked(() => {
+      if (!expired()) return false;
+      unlinkSync(path);
+      return create();
+    });
   }
 
   releaseLock(key) {

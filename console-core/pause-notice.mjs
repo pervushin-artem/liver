@@ -35,7 +35,6 @@ import { panelTranslator } from "./i18n.mjs";
 import { OwnerMessageError, operatorTarget, ownerTarget, sendToOwner } from "./owner-message.mjs";
 import { consoleHome } from "./paths.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
-import { pidAlive } from "./platform/processes.mjs";
 import { nodeChildEnv } from "./platform/programs.mjs";
 import { serviceText } from "./service-text.mjs";
 import { resolveAgent } from "./timers.mjs";
@@ -258,7 +257,7 @@ export async function runPauseNotices(env = process.env, { send = sendToOwner, t
   async function acquire() {
     for (let attempt = 0; attempt < 3; attempt++) {
       if (attempt) await sleep(150);
-      const release = tryFileLock(runtimeFile("pause-notices.lock", env), { staleMs: LOCK_STALE_MS, alive: pidAlive });
+      const release = tryFileLock(runtimeFile("pause-notices.lock", env), { staleMs: LOCK_STALE_MS });
       if (release) return release;
     }
     return null;
