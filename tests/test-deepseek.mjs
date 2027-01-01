@@ -6,6 +6,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import net from "node:net";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
@@ -27,6 +28,7 @@ import {
 import { ENGINE_TABLE, engineOf } from "../console-core/engines.mjs";
 import { modelIssue } from "../console-core/config.mjs";
 import { configFile, controlRequest, deepseekConfig, issueAgentKey, modelServerStatus, modelServerWanted, readConfig, stopModelServer } from "../console-core/model-server/index.mjs";
+import { createGateways } from "../console-core/model-server/daemon-gateways.mjs";
 import { runDaemon } from "../console-core/model-server/daemon.mjs";
 import { gatewayAgentModel } from "../console-core/provision.mjs";
 import { localAppServerArgs, readLocalGateway } from "../codex-bridge/local-model.mjs";
@@ -653,6 +655,68 @@ test("ключ: перечитывается только при смене фа
   assert.equal(isPlausibleDeepseekKey(short), false);
   assert.equal(isPlausibleDeepseekKey(`${short}a`), true);
   assert.throws(() => writeDeepseekKey(short, { env }), (e) => e.key === "deepseek.key.bad_format");
+});
+
+/** Слушает ли кто порт 127.0.0.1. */
+const listening = (port) => new Promise((resolve) => {
+  const socket = net.connect(port, "127.0.0.1");
+  socket.once("connect", () => { socket.destroy(); resolve(true); });
+  socket.once("error", () => resolve(false));
+});
+
+test("два reload разом при медленном ключе: по очереди, открыт один шлюз — с последней настройкой", { timeout: 60_000 }, async (t) => {
+  let release;
+  const gate = new Promise((done) => { release = done; });
+  let slow = false;
+  let reading = 0;
+  let most = 0;
+  let started;
+  const firstRead = new Promise((done) => { started = done; });
+  const { env, handle, editSection } = await cloudDaemon(t, {
+    deepseek: { model: "deepseek-flash" },
+    deepseekKey: async () => {
+      if (!slow) return KEY;
+      most = Math.max(most, ++reading);
+      started();
+      await gate;
+      reading--;
+      return KEY;
+    },
+  });
+  const before = handle.deepseekPort;
+  slow = true;
+  editSection((d) => ({ ...d, model: "deepseek-v4-pro" }));
+  const first = controlRequest(env, "reload");
+  await firstRead;
+  editSection((d) => ({ ...d, model: "deepseek-flash" }));
+  const second = controlRequest(env, "reload");
+  await controlRequest(env, "status"); // вторая просьба ушла раньше и уже у демона
+  await controlRequest(env, "status");
+  release();
+  await Promise.all([first, second]);
+  assert.equal(most, 1, "второй reload ждёт первого");
+  assert.equal(handle.status().deepseek.model, "deepseek-flash", "действует последняя настройка");
+  const after = handle.deepseekPort;
+  assert.ok(await listening(after));
+  if (before !== after) assert.equal(await listening(before), false, "прежний шлюз закрыт");
+  await handle.stop();
+  for (const port of [before, after]) assert.equal(await listening(port), false, "после остановки шлюзов нет");
+});
+
+test("демон уходит, пока шлюз DeepSeek ждёт ключ, — шлюз уже не открывается", async (t) => {
+  const { env } = tempHome(t);
+  let release;
+  const events = [];
+  const gateways = createGateways({
+    env, log: (e) => events.push(e.event), config: { deepseek: { enabled: true, model: "deepseek-flash" } }, upstreamKey: newGatewayKey(),
+    agents: { forGateway: () => ({}) }, spend: { hooks: {} },
+  }, { enginePort: () => null, deepseekKey: () => new Promise((done) => { release = () => done(KEY); }) });
+  const opening = gateways.openCloud(0);
+  await gateways.close();
+  release();
+  await opening;
+  assert.equal(gateways.cloud, null);
+  assert.deepEqual(events, []);
 });
 
 test("адрес DeepSeek: в живой работе только https://api.deepseek.com; петля — только при AGENT_CONSOLE_TEST=1", () => {

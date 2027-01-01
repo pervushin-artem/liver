@@ -145,7 +145,17 @@ export async function runDaemon({
   };
 
   // --- новая настройка и канал управления ---------------------------------------------------
-  async function reload() {
+  // По очереди: настройка применяется долго (ключ DeepSeek на Windows — до минуты), и два разом
+  // открыли бы два шлюза, а закрыть смогли бы один. «Выключено» очереди не ждёт.
+  let applying = Promise.resolve();
+  function reload() {
+    if (!serverWanted(readConfig(env))) { shutdown("disabled"); return { stopping: true }; }
+    const applied = applying.then(applyConfig);
+    applying = applied.catch(() => { /* о сбое узнает тот, кто просил */ });
+    return applied;
+  }
+  async function applyConfig() {
+    if (finishing) return { stopping: true };
     const next = readConfig(env);
     agents.load();
     if (!serverWanted(next)) { shutdown("disabled"); return { stopping: true }; }
@@ -155,6 +165,7 @@ export async function runDaemon({
     if (changed.engine) { cuda.reset(); launch.forgetDevices(); }
     gateways.local.setAgents(agents.forGateway("local"));
     if (changed.gateway) await gateways.reopenLocal();
+    if (finishing) return { stopping: true }; // остановка пришла, пока шлюз открывался заново
     if (next.enabled !== true) { if (wasLocal) await engine.stop().catch(() => { /* уже остановлен */ }); }
     else if (changed.engine || engine.status().state === "failed") await engine.start();
     await gateways.refreshCloud(changed.cloud);
@@ -208,8 +219,7 @@ export async function runDaemon({
       clearInterval(beat);
       log({ event: "daemon_stop", reason });
       await engine.stop().catch(() => {}); // уже остановлен
-      await gateways.closeLocal();
-      await gateways.closeCloud();
+      await gateways.close();
       spend.save();
       await control.close();
       const current = readJsonOrDefault(stateFile(env), null);

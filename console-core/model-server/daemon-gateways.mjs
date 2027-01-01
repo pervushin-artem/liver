@@ -24,14 +24,17 @@ export function createGateways(daemon, { enginePort, deepseekKey }) {
   const logOf = (source) => (event) => { if (event.event !== "request" || event.outcome !== "ok") log({ ...event, at: undefined, source }); };
   let local = null;
   let cloud = null;
+  let closed = false; // демон уходит: новых шлюзов не открывать
 
   async function openLocal(preferPort) {
-    const { config } = daemon;
     local = await listenNear(preferPort, (port) => createModelGateway({
       port, upstream: `http://127.0.0.1:${enginePort() ?? 9}`, upstreamKey, agents: agents.forGateway("local"),
-      model: config.modelId, concurrency: config.parallel, log: logOf("gateway"),
+      model: daemon.config.modelId, concurrency: daemon.config.parallel, log: logOf("gateway"),
     }));
+    if (closed) await closeLocal();
   }
+
+  const closeLocal = async () => { await local?.close().catch(() => { /* уже закрыт */ }); };
 
   // Ключ читается при открытии шлюза, при проверке и когда файл ключа сменился (владелец
   // сохранил новый) — не на каждый reload: на Windows это PowerShell с DPAPI, до минуты.
@@ -49,14 +52,16 @@ export function createGateways(daemon, { enginePort, deepseekKey }) {
   }
 
   async function openCloud(preferPort) {
-    const { config } = daemon;
     const catalog = readDeepseekCatalog();
     const key = await readKey();
+    if (closed) return;
+    const { config } = daemon; // после чтения ключа: оно идёт до минуты
     cloud = await listenNear(preferPort, (port) => createModelGateway({
       port, upstreamKind: "chat", upstream: config.deepseek.baseUrl ?? catalog.baseUrl, upstreamKey: key, agents: agents.forGateway("deepseek"),
       model: config.deepseek.model, concurrency: catalog.concurrency, maxOutputTokens: catalog.maxOutputTokens, maxWaiting: 32,
       cloud: spend.hooks, log: logOf("deepseek"),
     }));
+    if (closed) return closeCloud();
     log({ event: "deepseek_open", key: key !== null });
   }
   async function closeCloud() {
@@ -70,8 +75,12 @@ export function createGateways(daemon, { enginePort, deepseekKey }) {
     get cloud() { return cloud; },
     openLocal,
     openCloud,
-    closeCloud,
-    closeLocal: async () => { await local?.close().catch(() => { /* уже закрыт */ }); },
+    /** Демон уходит: закрыть оба; шлюз, который ещё ждёт ключ, уже не откроется. */
+    async close() {
+      closed = true;
+      await closeLocal();
+      await closeCloud();
+    },
     /** Шлюз перед llama-server заново, на том же порту (сменились места или модель). */
     async reopenLocal() {
       const { port } = local;
