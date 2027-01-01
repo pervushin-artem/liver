@@ -1,30 +1,15 @@
 // Сообщение Telegram → ввод Codex: текст, ответ и пересылка, вложения и голос (скачивание из Bot API, расшифровка).
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import { MAX_MOTION_BYTES, SPOKEN_KINDS, prepareMotion } from "../console-core/motion-note.mjs";
-import { late } from "../console-core/wiring.mjs";
+import { describeMessage, messageText } from "../console-core/telegram-content.mjs";
+import { fetchTelegramFile, saveTelegramFile } from "../console-core/telegram-download.mjs";
+import { forwardSummary, replySummary } from "../console-core/telegram-gate.mjs";
 import { voiceLanguage } from "./bridge-texts.mjs";
 import { safeErrorForTelegram, sanitizeFileName, textInput } from "./bridge-util.mjs";
 import { defaultPython, transcribeVoice, voiceNote } from "./voice-transcriber.mjs";
 
-// Описание сообщения, на которое ответили, — общее с роутером Claude. Мост может жить и
-// вне репозитория (старый лаунчер копирует его в свой каталог): тогда хватит текста.
-let replySummary = (reply) => String(reply?.text ?? reply?.caption ?? "").trim();
-let forwardSummary = (message) => (message?.forward_origin ? "неизвестный" : "");
-export let senderLine = (message) => (message?.from?.id ? `[пишет id ${message.from.id}]` : "");
-export let messageText = (message) => (message.text ?? message.caption ?? "").trim();
-export let describeMessage = (message) => ({ text: `[получено сообщение неподдерживаемого типа; message_id ${message.message_id}]` });
-try {
-  ({ replySummary, forwardSummary, senderLine } = await import("../console-core/telegram-gate.mjs"));
-  ({ messageText, describeMessage } = await import("../console-core/telegram-content.mjs"));
-} catch {
-  // вне репозитория — простая версия выше
-}
-
-/** Зависимости — из объекта моста (bridge.mjs): значения сразу, функции других модулей — при вызове (late). */
+/** Зависимости — значения из объекта моста (bridge.mjs). */
 export function createTelegramInbound(bridge) {
   const { chatLog, inboxDir, runtime, tg } = bridge;
-  const { telegram } = late(bridge, "мост Codex");
 
   /** inbox — куда скачать вложения: у ограниченного чата «сессии на чат» — его своя папка. */
   async function buildCodexInput(message, { inbox = inboxDir } = {}) {
@@ -123,20 +108,9 @@ export function createTelegramInbound(bridge) {
     }
   }
 
-  async function fetchTelegramFile(fileId) {
-    const info = await telegram("getFile", { file_id: fileId });
-    // Предел — у Bot API (20 МБ); свой мост не ставил и не ставит.
-    return { bytes: await tg.download(info.result.file_path, { maxBytes: Infinity }), filePath: info.result.file_path };
-  }
-
-  async function downloadTelegramFile(fileId, suffix, dir = inboxDir) {
-    const { bytes } = await fetchTelegramFile(fileId);
-    const path = join(dir ?? inboxDir, `${Date.now()}${suffix}`);
-    await writeFile(path, bytes);
-    return path;
-  }
+  const downloadTelegramFile = (fileId, suffix, dir) => saveTelegramFile(tg, fileId, dir ?? inboxDir, { suffix });
 
   return {
-    buildCodexInput, fetchTelegramFile,
+    buildCodexInput, fetchTelegramFile: (fileId) => fetchTelegramFile(tg, fileId),
   };
 }

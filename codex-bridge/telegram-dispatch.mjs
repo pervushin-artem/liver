@@ -1,5 +1,7 @@
 // Входящее из Telegram: обновление под отметкой в state.json, доступ, команды лички (/status, /new, /help), группы, передача ввода агенту сейчас или в очередь.
 import { noteSeenGroup } from "../console-core/seen-groups.mjs";
+import { describeMessage, messageText } from "../console-core/telegram-content.mjs";
+import { senderLine } from "../console-core/telegram-gate.mjs";
 import { noteUsageLimit } from "../console-core/usage-limit.mjs";
 import { late } from "../console-core/wiring.mjs";
 import { appServerError } from "./app-server-client.mjs";
@@ -7,7 +9,6 @@ import { say, tr } from "./bridge-texts.mjs";
 import { formatError, safeErrorForTelegram, textInput } from "./bridge-util.mjs";
 import { SHARED_SLOT, retireThreads } from "./chat-slots.mjs";
 import { chatHeaderLine, chatKeyOfId, contextBlock, contextLine, neutralizeHeaders } from "./group-chat.mjs";
-import { describeMessage, messageText, senderLine } from "./telegram-inbound.mjs";
 
 /** Текст сообщения человека: строки, похожие на строки моста, — помечены цитатой (group-chat.mjs). */
 function neutralizeInput(input) {

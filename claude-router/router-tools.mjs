@@ -1,8 +1,7 @@
 // Канал инструментов сессий чатов: pipe роутера, секрет сессии, вызовы инструментов, данные
 // владельца, исходящие и скачанные файлы (router.mjs — корень сборки; reply — router-reply.mjs).
 import { createServer } from "node:net";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { timingSafeEqual } from "node:crypto";
 
 import { SECRETS, snapshotAgentFile } from "../console-core/agent-outbound-file.mjs";
@@ -10,6 +9,7 @@ import { assertHtmlFile, editOwnMessage, pdfTitle, reactionOf } from "../console
 import { lineReader } from "../console-core/json-lines.mjs";
 import { chatAllowed, isChatKey } from "../console-core/telegram-gate.mjs";
 import { partialReplyText, telegramNotSent } from "../console-core/telegram-delivery.mjs";
+import { fetchTelegramFile, saveTelegramFile } from "../console-core/telegram-download.mjs";
 import { pollPayload, pollResultText, pollSentText } from "../console-core/telegram-poll.mjs";
 import { chatRouterEndpoint } from "../console-core/platform/endpoint.mjs";
 import { localDiskRoot } from "../console-core/platform/paths.mjs";
@@ -144,11 +144,7 @@ export function createToolChannel(router) {
         if (!args.message_id) return { text: chatLog.page(chat.chatId, args) };
         const opened = await chatLog.open(chat.chatId, args.message_id, {
           inbox: store.paths(key).inbox, ffmpeg: spec.ffmpeg, ffprobe: spec.ffprobe,
-          download: async (fileId) => {
-            const file = await tg.call("getFile", { file_id: fileId });
-            if (!file.file_path) throw new Error("Telegram не вернул file_path — файл мог устареть");
-            return { bytes: await tg.download(file.file_path), filePath: file.file_path };
-          },
+          download: (fileId) => fetchTelegramFile(tg, fileId),
         });
         return { text: opened.text };
       }
@@ -199,18 +195,7 @@ export function createToolChannel(router) {
     });
   }
 
-  async function downloadInto(key, fileId) {
-    const file = await tg.call("getFile", { file_id: fileId });
-    if (!file.file_path) throw new Error("Telegram не вернул file_path — файл мог устареть");
-    const bytes = await tg.download(file.file_path);
-    const rawExt = file.file_path.includes(".") ? file.file_path.split(".").pop() : "bin";
-    const ext = rawExt.replace(/[^a-zA-Z0-9]/g, "") || "bin";
-    const unique = String(file.file_unique_id ?? "").replace(/[^a-zA-Z0-9_-]/g, "") || "dl";
-    const path = join(store.paths(key).inbox, `${Date.now()}-${unique}.${ext}`);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, bytes);
-    return path;
-  }
+  const downloadInto = (key, fileId) => saveTelegramFile(tg, fileId, store.paths(key).inbox);
 
   const { reply } = createReply(router, { snapshotFor });
 

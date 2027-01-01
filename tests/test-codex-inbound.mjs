@@ -13,7 +13,6 @@ import { bridgeSource } from "./helpers/bridge-source.mjs";
 
 // Подмены модулей только для telegram-inbound.mjs: расшифровка без Python (всегда «расшифровка»),
 // лист кадров без ffmpeg — у роликов с «ok» в номере файла (номер — содержимое скачанного файла).
-// Копия модуля «вне репозитория» (?outside) не находит общих модулей ядра (telegram-gate, telegram-content).
 const real = (path) => new URL(path, import.meta.url).href;
 const fakeVoice = `export * from ${JSON.stringify(real("../codex-bridge/voice-transcriber.mjs"))};
 export async function transcribeVoice() { return "расшифровка"; }`;
@@ -25,10 +24,9 @@ const dataUrl = (code) => `data:text/javascript,${encodeURIComponent(code)}`;
 registerHooks({
   resolve(specifier, context, nextResolve) {
     const parent = context.parentURL ?? "";
-    if (/\/codex-bridge\/telegram-inbound\.mjs(\?|$)/.test(parent)) {
+    if (/\/codex-bridge\/telegram-inbound\.mjs$/.test(parent)) {
       if (specifier === "./voice-transcriber.mjs") return { url: dataUrl(fakeVoice), shortCircuit: true };
       if (specifier === "../console-core/motion-note.mjs") return { url: dataUrl(fakeMotion), shortCircuit: true };
-      if (parent.endsWith("?outside") && /telegram-(gate|content)\.mjs$/.test(specifier)) return { url: "data:text/javascript,throw 1", shortCircuit: true };
     }
     return nextResolve(specifier, context);
   },
@@ -40,8 +38,8 @@ after(() => removeTestDir(root));
 const inbox = join(root, "inbox");
 mkdirSync(inbox);
 
-async function load({ outsideRepo = false } = {}) {
-  const { createTelegramInbound } = await import(`../codex-bridge/telegram-inbound.mjs${outsideRepo ? "?outside" : ""}`);
+async function load() {
+  const { createTelegramInbound } = await import("../codex-bridge/telegram-inbound.mjs");
   let failDownload = false;
   const downloads = [];
   const heard = [];
@@ -51,17 +49,19 @@ async function load({ outsideRepo = false } = {}) {
     runtime: { botUsername: "" },
     chatLog: { heard: (...args) => heard.push(args) },
     // Скачанный файл содержит свой file_id: по нему подставной лист кадров решает, вышли ли кадры.
-    tg: { download: async (filePath) => Buffer.from(filePath) },
-    async telegram(method, payload) {
-      assert.equal(method, "getFile");
-      if (failDownload) throw new Error("file is too big");
-      downloads.push(payload.file_id);
-      return { ok: true, result: { file_path: payload.file_id } };
+    tg: {
+      download: async (filePath) => Buffer.from(filePath),
+      async call(method, payload) {
+        assert.equal(method, "getFile");
+        if (failDownload) throw new Error("file is too big");
+        downloads.push(payload.file_id);
+        return { file_path: payload.file_id, file_unique_id: "uniq" };
+      },
     },
   };
   const { buildCodexInput } = createTelegramInbound(bridge);
-  // Имя скачанного — <папка вложений>/<время в мс><суффикс>: в проверках — «inbox/T<суффикс>».
-  const normalize = (value) => value.replaceAll(`${inbox}\\`, "inbox/").replaceAll(`${inbox}/`, "inbox/").replace(/inbox\/\d{13}/g, "inbox/T");
+  // Имя скачанного — <папка вложений>/<время в мс>-<номер файла><суффикс>: в проверках — «inbox/T<суффикс>».
+  const normalize = (value) => value.replaceAll(`${inbox}\\`, "inbox/").replaceAll(`${inbox}/`, "inbox/").replace(/inbox\/\d{13}-uniq(-\d+)?/g, "inbox/T");
   const build = async (...args) => (await buildCodexInput(...args)).map((entry) => ({
     ...entry,
     ...(entry.text !== undefined ? { text: normalize(entry.text) } : {}),
@@ -97,12 +97,6 @@ test("опрос с источником, видео с подписью и не
   assert.deepEqual(await bridge.buildCodexInput({ ...BASE, pinned_message: {} }), [], "служебное — ничего");
   bridge.setFail(true);
   assert.match(texts(await bridge.buildCodexInput({ ...BASE, video: { file_id: "v" }, caption: "смотри" })).join("\n"), /^смотри\nФайл из сообщения \(video\) скачать не удалось/);
-});
-
-test("мост вне репозитория: незнакомое не пропадает молча", async () => {
-  const { buildCodexInput } = await load({ outsideRepo: true });
-  assert.deepEqual(texts(await buildCodexInput({ ...BASE, text: "привет" })), ["привет"]);
-  assert.match(texts(await buildCodexInput({ ...BASE, poll: { question: "x" } }))[0], /неподдерживаемого типа; message_id 7/);
 });
 
 test("ролик: лист кадров картинкой и путь к самому ролику; речь из кружка — текстом", async () => {

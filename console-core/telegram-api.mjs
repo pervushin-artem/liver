@@ -218,8 +218,13 @@ export function createTelegramApi(token, {
   async function download(filePath, { maxBytes = MAX_DOWNLOAD } = {}) {
     const response = await send(`${fileBase}/${filePath}`, {}, { retry: true, timeoutMs: limits.download });
     if (!response.ok) throw new TelegramError("file download", response.status, {});
+    const tooBig = () => new Error(`файл больше ${Math.round(maxBytes / 1024 / 1024)} МБ`);
+    if (Number(response.headers?.get?.("content-length")) > maxBytes) {
+      await response.body?.cancel().catch(() => {}); // соединение закрывается, тело не читается
+      throw tooBig();
+    }
     const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length > maxBytes) throw new Error("файл больше 20 МБ");
+    if (bytes.length > maxBytes) throw tooBig();
     return bytes;
   }
 
