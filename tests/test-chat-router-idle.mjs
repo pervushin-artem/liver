@@ -7,7 +7,8 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 
-import { STRANGER, dm, setup, waitFor } from "./helpers/chat-router.mjs";
+import { runRouter } from "../claude-router/router.mjs";
+import { DO, OWNER, STRANGER, dm, setup, waitFor } from "./helpers/chat-router.mjs";
 
 const CHATS = 30;
 const PASSES = 20;
@@ -43,6 +44,12 @@ function seedChats(stateDir, count) {
   }
 }
 
+/** Разговор прошлого запуска: --resume SESSION удастся. */
+function seedTranscript(root) {
+  fs.mkdirSync(join(root, "fake-home", "sessions"), { recursive: true });
+  fs.writeFileSync(join(root, "fake-home", "sessions", `${SESSION}.jsonl`), "");
+}
+
 test(`простой: ${CHATS} спящих чатов не читаются с диска, а команда панели и новое сообщение видны сразу`, async (t) => {
   // Обходы зовёт тест: счёт не зависит от того, сколько их успело пройти.
   const s = await setup({ spec: { dispatchMs: 3_600_000 }, before: ({ stateDir }) => seedChats(stateDir, CHATS) });
@@ -72,11 +79,7 @@ test(`простой: ${CHATS} спящих чатов не читаются с 
 });
 
 test("после перезапуска роутера чат продолжает тот же разговор, а положенное мимо роутера он замечает при сверке", async () => {
-  const s = await setup({ spec: { recheckMs: 200 }, before: ({ root, stateDir }) => {
-    seedChats(stateDir, 2);
-    fs.mkdirSync(join(root, "fake-home", "sessions"), { recursive: true });
-    fs.writeFileSync(join(root, "fake-home", "sessions", `${SESSION}.jsonl`), ""); // транскрипт прошлого запуска
-  } });
+  const s = await setup({ spec: { recheckMs: 200 }, before: ({ root, stateDir }) => { seedChats(stateDir, 2); seedTranscript(root); } });
   try {
     const chat = join(s.stateDir, "chats", "dm-9001");
     fs.writeFileSync(join(chat, "queue", "00000000000007.json"), JSON.stringify({ updateId: 7, messageId: 7, text: "положено мимо", chat: { kind: "dm", chatId: "9001" }, user: "u", userId: "9001" }));
@@ -86,3 +89,54 @@ test("после перезапуска роутера чат продолжае
     assert.equal(fs.readFileSync(join(chat, "session.id"), "utf8").trim(), SESSION);
   } finally { await s.close(); }
 });
+
+// Испорченный state.json откладывается первой же записью поверх него. До конца первого хода разговор
+// не должен сброситься, кто бы эту запись ни сделал.
+const key = `dm-${OWNER}`;
+const starts = (s) => s.turns().filter((e) => e.ev === "start");
+const SLOW = DO({ sleep: 60_000 });
+async function withBrokenState(run) {
+  const s = await setup({ before: ({ root, stateDir }) => {
+    const dir = join(stateDir, "chats", key);
+    for (const name of ["queue", "control"]) fs.mkdirSync(join(dir, name), { recursive: true });
+    fs.writeFileSync(join(dir, "session.id"), `${SESSION}\n`);
+    fs.writeFileSync(join(dir, "state.json"), "{битый");
+    seedTranscript(root);
+  } });
+  s.dir = join(s.stateDir, "chats", key);
+  s.state = () => { try { return JSON.parse(fs.readFileSync(join(s.dir, "state.json"), "utf8")); } catch { return {}; } };
+  s.resumed = async (count) => {
+    const start = await waitFor(() => starts(s)[count - 1], 15_000, `запуск сессии ${count}`);
+    assert.deepEqual([start.sid, start.args.includes("--resume")], [SESSION, true], `запуск ${count} продолжает разговор`);
+    return start;
+  };
+  try { await run(s); } finally { await s.close(); }
+}
+
+test("испорченное состояние: команда панели до запуска сессии разговор не сбрасывает", () => withBrokenState(async (s) => {
+  fs.writeFileSync(join(s.dir, "control", "1.json"), JSON.stringify({ action: "restart" }));
+  await waitFor(() => s.state().updatedAt, 15_000, "запись поверх испорченного");
+  s.api.push(dm(OWNER, "привет"));
+  await s.resumed(1);
+}));
+
+test("испорченное состояние: сессия упала посреди первого хода — следующая продолжает разговор", () => withBrokenState(async (s) => {
+  s.api.push(dm(OWNER, SLOW));
+  const first = await s.resumed(1);
+  await waitFor(() => s.state().pid, 15_000, "запись о запуске"); // на Windows это pid обёртки сессии
+  assert.equal(s.state().started, true);
+  process.kill(first.pid, "SIGKILL");
+  await waitFor(() => s.state().live === false, 15_000, "запись о выходе");
+  s.api.push(dm(OWNER, "после падения"));
+  await s.resumed(2);
+}));
+
+test("испорченное состояние: роутер перезапущен посреди первого хода — разговор прежний", () => withBrokenState(async (s) => {
+  s.api.push(dm(OWNER, SLOW));
+  await s.resumed(1);
+  await waitFor(() => s.state().pid, 15_000, "запись о запуске");
+  await s.router.stop();
+  s.router = await runRouter(s.spec, { env: s.env });
+  s.api.push(dm(OWNER, "после перезапуска"));
+  await s.resumed(2);
+}));

@@ -209,7 +209,9 @@ export function createSessions(router) {
       });
       c.proc = proc;
       c.inTurn = false;
-      patchState(key, { pid: proc.pid, live: true, startedAt: new Date().toISOString(), profile, sessionId, blocked: null });
+      // started — то, что решено при запуске: до конца первого хода запись поверх испорченного или
+      // прежнего состояния не меняет, продолжать ли эту сессию.
+      patchState(key, { started: resume, pid: proc.pid, live: true, startedAt: new Date().toISOString(), profile, sessionId, blocked: null });
       log(`чат ${key}: сессия поднята (pid ${proc.pid}, ${profile}, ${resume ? "продолжение" : "новая"})`);
     } finally {
       c.starting = false;

@@ -22,6 +22,9 @@ import { readJsonOptional, readJsonOrDefault, readJsonRequired, readJsonState, w
 import { isChatKey } from "../console-core/telegram-gate.mjs";
 
 const OWNED_KEEP = 2000;
+// Вместо испорченного state.json — и при чтении, и при записи поверх. О сессии он больше ничего не
+// говорит: её пробуют продолжить, а неизвестный номер claude отвергнет сам (router-sessions.mjs).
+const LOST_STATE = Object.freeze({ started: true });
 
 export function writeJson(path, value) {
   writeFileAtomic(path, `${JSON.stringify(value, null, 2)}\n`);
@@ -183,14 +186,13 @@ export function createChatStore({ stateDir, consoleHome, agentId, onProblem = ()
 
   /**
    * Какую сессию продолжить: { sessionId, started } — всегда с диска. Занятый файл — исключение, а не
-   * «сессии нет»: новая сессия поверх живой стёрла бы разговор чата. Испорченное состояние о
-   * сессии ничего не говорит: её пробуют продолжить, а неизвестную номеру claude отвергнет сам.
+   * «сессии нет»: новая сессия поверх живой стёрла бы разговор чата.
    */
   function resumePoint(key) {
     let state;
     try { state = readJsonOptional(paths(key).state); } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
-      state = { started: true };
+      state = LOST_STATE;
     }
     return { sessionId: readSessionId(key), started: Boolean({ ...state, ...pending.state.get(key) }.started) };
   }
@@ -235,20 +237,24 @@ export function createChatStore({ stateDir, consoleHome, agentId, onProblem = ()
     }
     return known.get(path) ?? fallback;
   }
-  /** Записать поверх прочитанного: merge(прочитанное или null) → новое. false — записи не было. */
-  function rewrite(key, path, merge) {
+  /** Записать поверх прочитанного: merge(прочитанное или null) → новое. false — записи не было. lost — с чего начать вместо испорченного. */
+  function rewrite(key, path, merge, lost = null) {
     memory.states.delete(path);
     if ((troubled.get(path) ?? 0) > Date.now()) return false;
     let current;
+    let corrupt = false;
     try {
       current = readJsonState(path, {
-        onCorrupt: ({ aside, error }) => says(`чат ${key}: ${basename(path)} испорчен (${error.message}) — отложен в ${basename(aside)}, начат заново`),
+        onCorrupt: ({ aside, error }) => {
+          corrupt = true;
+          says(`чат ${key}: ${basename(path)} испорчен (${error.message}) — отложен в ${basename(aside)}, начат заново`);
+        },
       });
     } catch (error) {
       trouble(path, `чат ${key}: ${basename(path)} не читается (${why(error)}) — запись пропущена, правка ждёт в памяти до следующей`);
       return false;
     }
-    const next = merge(current);
+    const next = merge(corrupt ? lost : current);
     try { writeJson(path, next); } catch (error) {
       trouble(path, `чат ${key}: ${basename(path)} не записан (${why(error)}) — правка ждёт в памяти до следующей`);
       return false;
@@ -265,7 +271,7 @@ export function createChatStore({ stateDir, consoleHome, agentId, onProblem = ()
     let next = null;
     try {
       ensure(key);
-      if (rewrite(key, path, (current) => (next = { ...current, ...change }))) {
+      if (rewrite(key, path, (current) => (next = { ...current, ...change }), LOST_STATE)) {
         pending.state.delete(key);
         return next;
       }

@@ -118,4 +118,9 @@ test("что продолжать, решает диск: занятый фай�
   assert.deepEqual(store.resumePoint("dm-1"), { sessionId, started: true });
   writeFileSync(store.paths("dm-1").state, "{битый");
   assert.deepEqual(store.resumePoint("dm-1"), { sessionId, started: true });
+  // Первая же запись поверх испорченного (сторож петли, команда панели, выход сессии) — тоже.
+  store.patchState("dm-1", { pid: null });
+  assert.deepEqual(store.resumePoint("dm-1"), { sessionId, started: true });
+  store.patchState("dm-1", { started: false });
+  assert.equal(store.resumePoint("dm-1").started, false, "«Начать заново» по-прежнему начинает заново");
 });
