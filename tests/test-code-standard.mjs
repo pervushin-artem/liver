@@ -23,7 +23,7 @@ import { codeOnly } from "./helpers/js-source.mjs";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 // Каталоги не из репозитория: библиотеки, установленные копии программ, сборки.
-const SKIP = new Set(["node_modules", "runtime", "dist"]);
+const SKIP = new Set(["node_modules", "runtime", "dist", "target"]);
 
 /** Файлы репозитория (относительные пути через «/»), отобранные по имени. */
 function repoFiles(pick, dir = "") {
@@ -53,7 +53,7 @@ const LAYERS = [
   ["мосты", (f) => /^(claude-router|codex-bridge|secretary-bridge)\//.test(f)],
   ["страница", (f) => f.startsWith("web-panel/public/")],
   ["веб-сервер", (f) => f.startsWith("web-panel/")],
-  ["оболочка", (f) => f.startsWith("desktop/")],
+  ["оболочка", (f) => /^(desktop|shell)\//.test(f)],
   ["консоли", (f) => f.startsWith("console-host/")],
   ["установщики", (f) => /^(install|tools)\//.test(f)],
 ];
@@ -768,11 +768,12 @@ test("решения по состоянию — по коду из agent-states
 
 // --- 11. размер файла — не больше MAX_LINES строк ------------------------------------------------
 
-// «Размер и форма модулей» (docs/ЭТАЛОН-КОДА.md): файл кода продукта (JS и PowerShell) — не
+// «Размер и форма модулей» (docs/ЭТАЛОН-КОДА.md): файл кода продукта (JS, PowerShell и Rust) — не
 // больше MAX_LINES строк. Файлы больше — списком с нынешним числом строк как потолком: потолок
 // только опускается (файл вырос — ошибка; стал меньше — поправить число; стал не больше
 // MAX_LINES — убрать запись). Тесты и чужой код (вложенные библиотеки) — вне правила.
 const MAX_LINES = 800;
+const isRust = (f) => f.endsWith(".rs");
 const VENDORED = (f) => FOREIGN.has(f) || /(^|\/)vendor\//.test(f);
 const OVERSIZE = new Map(Object.entries({
 }));
@@ -784,7 +785,7 @@ export function lineCount(text) {
 }
 
 test(`файл кода продукта — не больше ${MAX_LINES} строк; большие — храповиком, потолок только опускается`, () => {
-  const files = productFiles((f) => (isJs(f) || isPs(f)) && !VENDORED(f));
+  const files = productFiles((f) => (isJs(f) || isPs(f) || isRust(f)) && !VENDORED(f));
   const found = new Map(files.map((f) => [f, lineCount(source(f))]).filter(([, n]) => n > MAX_LINES));
   const { grew, stale } = ratchet(found, OVERSIZE);
   assert.deepEqual(grew, [], `файл больше ${MAX_LINES} строк вырос или появился: новое — отдельным модулем (docs/ЭТАЛОН-КОДА.md, «Размер и форма модулей»)`);

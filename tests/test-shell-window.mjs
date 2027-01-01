@@ -1,0 +1,321 @@
+// Своя оболочка окна (shell/) в настоящем системном WebView: вход и обновление, что страница
+// может и чего нет, скрытое и свёрнутое окно, второй запуск, пропавший сервер, упавшая страница.
+// Окно показывается, поэтому тест идёт только на одноразовой машине CI, где оболочка собрана
+// (задание shell в .github/workflows/checks.yml); в остальных местах пропускается.
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+import { shellBinary } from "../console-core/platform/desktop.mjs";
+import { windowsProgram } from "../console-core/platform/exec-search.mjs";
+import { createProcessSnapshots } from "../console-core/platform/process-memory.mjs";
+import { ownMemory } from "../console-core/platform/process-usage.mjs";
+import { windowsPowerShellEnv } from "../console-core/winps.mjs";
+import { panelSettingsPath } from "../web-panel/settings.mjs";
+import { startServer } from "../web-panel/server.mjs";
+import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
+import { removeTestDir } from "./helpers/cleanup.mjs";
+import { fakeAccounts, prepare, writeService } from "./helpers/web-ux.mjs";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const SHELL = shellBinary(join(ROOT, "shell"));
+const skip = !existsSync(SHELL) ? "оболочка не собрана (cargo build --release --locked в shell/)"
+  : process.env.GITHUB_ACTIONS !== "true" && "окно показывается — только на машине CI";
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/** Окно с папкой решений folder; events() — его отчёт, send — команда вторым запуском. */
+function openWindow(folder, env, args = []) {
+  const report = env.LIVER_TEST_REPORT;
+  const run = (more = {}) => {
+    const child = spawn(SHELL, [folder, ...args], { env: { ...env, ...more }, windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+    child.stderr.on("data", (chunk) => process.stderr.write(`[shell] ${chunk}`));
+    const exited = new Promise((done) => child.once("exit", (code, signal) => done(code ?? signal)));
+    return { child, exited };
+  };
+  const events = () => (existsSync(report) ? readFileSync(report, "utf8").split("\n").slice(0, -1).map((line) => JSON.parse(line)) : []);
+  const first = run();
+  return {
+    events,
+    exited: first.exited,
+    pid: first.child.pid,
+    send: async (command) => assert.equal(await run({ LIVER_TEST_COMMAND: command }).exited, 0, `второй запуск «${command}» передал команду и вышел`),
+    /** Дождаться события, которого до from ещё не было. */
+    async seen(match, { from = 0, ms = 60_000 } = {}) {
+      for (const until = Date.now() + ms; Date.now() < until; await wait(100)) {
+        const found = events().slice(from).find(match);
+        if (found) return found;
+      }
+      throw new Error(`нет события за ${ms} мс: ${match}\n${events().map((event) => JSON.stringify(event)).join("\n")}`);
+    },
+    /** Закрыть и написать в журнал, что и когда было: по нему разбирают красный прогон. */
+    stop: async () => {
+      first.child.kill();
+      await first.exited;
+      const all = events();
+      console.log(all.map(({ at, event, ...rest }) => `+${((at - all[0].at) / 1000).toFixed(1)} ${event} ${JSON.stringify(rest)}`).join("\n"));
+    },
+  };
+}
+
+const opened = (origin) => (event) => event.event === "load" && event.url.startsWith(origin);
+const showing = (env, home) => ({ ...env, LIVER_TEST_REPORT: join(home, "report.jsonl"), LIVER_TEST_SHOW: "1", LIVER_NODE: process.execPath });
+/** Проба сервера самой оболочкой (shell/src/watch.rs) — не запрос страницы. */
+const isProbe = (url) => url.startsWith("/api/health?nonce=liver-shell-server-watch");
+
+test("настоящая панель: вход, заголовок с версией, скрытое и свёрнутое окно без запросов, обновление", { skip, timeout: 170_000 }, async () => {
+  const home = mkdtempSync(join(tmpdir(), "ac-shell-"));
+  const env = showing(cleanEnv(home), home);
+  mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
+  writeFileSync(join(env.AGENT_CONSOLE_HOME, "settings.json"), JSON.stringify({ language: "en", consoles: "liver" }));
+  await prepare(env);
+  writeService(env);
+  const service = setInterval(() => writeService(env), 5000);
+  const secret = "shell-window-secret-0123456789abcdef";
+  const server = await startServer({ env, port: 0, secret, ...cleanPanelOptions(), startSupervisor: async () => {}, accounts: fakeAccounts() });
+  writeFileSync(panelSettingsPath(env), JSON.stringify({ port: server.port, secret }));
+  let requests = [];
+  server.server.on("request", ({ url }) => { if (url.startsWith("/api/") && !isProbe(url)) requests.push(url); });
+  const during = async (ms) => { requests = []; await wait(ms); return requests; };
+  const window = openWindow(join(ROOT, "shell"), env);
+  try {
+    const origin = `http://127.0.0.1:${server.port}`;
+    await window.seen(opened(origin), { ms: 90_000 });
+    assert.match((await window.seen((event) => event.event === "title")).title, /Liver \d+\.\d{4}/, "заголовок — с версией");
+    await wait(4000);   // загрузка страницы — разовые запросы
+    assert.ok((await during(8000)).length > 0, "видимое окно опрашивает (негатив-контроль счёта)");
+    await window.send("close");
+    await wait(1500);
+    assert.deepEqual(await during(8000), [], "окно в трее — ни одного запроса");
+    requests = [];
+    await window.send("open");
+    await wait(3000);
+    assert.ok(requests.length > 0, "вернулось — сразу запросы");
+    await window.send("minimize");
+    await wait(1500);
+    assert.deepEqual(await during(8000), [], "свёрнутое окно — ни одного запроса");
+    const before = window.events().length;
+    await window.send("reload");
+    await window.seen(opened(origin), { from: before });
+    await wait(2000);
+    assert.ok((await during(8000)).length > 0, "второй запуск показал окно и вошёл заново");
+    assert.deepEqual(window.events().filter((event) => ["error", "refused"].includes(event.event)), []);
+    await window.send("quit");
+    assert.equal(await window.exited, 0);
+  } finally {
+    await window.stop();
+    clearInterval(service);
+    server.server.closeAllConnections?.();
+    await new Promise((done) => server.server.close(done));
+    removeTestDir(home);
+  }
+});
+
+// Страница теста: рассказывает серверу, что видит, и делает то, что велит сервер.
+const PAGE = `<!doctype html><title>Probe</title>
+<textarea id="field">some text</textarea><p id="text">plain</p><a id="blank" href="https://example.com/?blank=1&x=2" target="_blank">link</a>
+<button id="copy">copy</button>
+<script>
+const tell = (name, value) => fetch("/tell", { method: "POST", body: JSON.stringify({ name, value }) });
+const attempt = async (name, what) => { try { tell(name, await what()); } catch (error) { tell(name, "refused: " + (error.name || error)); } };
+tell("agent", navigator.userAgent);
+document.addEventListener("visibilitychange", () => tell("visibility", document.visibilityState));
+document.getElementById("copy").onclick = () => attempt("copied", () => navigator.clipboard.writeText("from the page").then(() => "written"));
+// Просьба о паузе на macOS и Linux приходит странице как действие человека.
+let gesture = () => {};
+addEventListener("liver:pause-menu", () => { tell("pause", true); gesture(); });
+// Начатый переход, даже непущенный, может оборвать запрос — тогда спросить снова.
+(async () => { for (;;) { try { const script = await (await fetch("/next")).text(); if (script) await attempt("ran", () => eval(script)); } catch { await new Promise((done) => setTimeout(done, 100)); } } })();
+</script>`;
+
+/** Сервер страницы теста: do(код) — исполнить на странице, told(имя) — что она рассказала. */
+async function pageServer() {
+  const told = [], scripts = [], downloads = [], hung = [];
+  let next = null;
+  const give = () => { if (next && scripts.length) { next.end(scripts.shift()); next = null; } };
+  const handler = (request, response) => {
+    if (request.url === "/tell") {
+      let body = "";
+      request.on("data", (chunk) => { body += chunk; });
+      request.on("end", () => { told.push(JSON.parse(body)); response.end(); });
+    } else if (request.url === "/next") { next = response; response.on("close", () => { if (next === response) next = null; }); give(); }
+    else if (request.url === "/file") { downloads.push(request.url); response.writeHead(200, { "content-disposition": "attachment; filename=liver-shell-download.bin", "content-type": "application/octet-stream" }); response.end("data"); }
+    else if (request.url === "/hang") hung.push(response);
+    else if (request.url === "/away") { response.writeHead(302, { location: "https://example.net/redirected" }); response.end(); }
+    else if (request.url.startsWith("/login")) { response.writeHead(302, { location: "/" }); response.end(); }
+    else { response.writeHead(200, { "content-type": "text/html" }); response.end(request.url === "/" ? PAGE : ""); }
+  };
+  let server = createServer(handler);
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const { port } = server.address();
+  const heard = async (name, { from = 0, ms = 20_000 } = {}) => {
+    for (const until = Date.now() + ms; Date.now() < until; await wait(50)) {
+      const found = told.slice(from).find((entry) => entry.name === name);
+      if (found) return found.value;
+    }
+    throw new Error(`страница не сказала «${name}»: ${JSON.stringify(told.slice(from))}`);
+  };
+  return {
+    origin: `http://127.0.0.1:${port}`, told, heard, downloads,
+    do: (script) => { scripts.push(script); give(); },
+    /** Исполнить на странице выражение (можно с await) и получить его значение или «refused: …». */
+    ask: async (expression) => { const from = told.length; scripts.push(`attempt("answer", async () => ${expression.startsWith("{") ? expression : `(${expression})`})`); give(); return heard("answer", { from }); },
+    stop: () => { server.closeAllConnections(); return new Promise((done) => server.close(done)); },
+    again: () => { next = null; server = createServer(handler); return new Promise((done) => server.listen(port, "127.0.0.1", done)); },
+  };
+}
+
+// Чужие (на Mac страницы WebKit держат и программы системы) — не в счёт: сигнал им запрещён.
+const mine = (pid) => { try { return process.kill(pid, 0); } catch { return false; } };
+/** Процессы страницы этого окна: у каждой системы движок зовёт их по-своему. */
+async function rendererPids() {
+  const snapshots = createProcessSnapshots();
+  try {
+    const snapshot = await snapshots.take();
+    const commands = snapshot.measure(snapshot.rows.map((row) => row.pid));
+    return [...commands].filter(([, { command }]) => /WebKitWebProcess|com\.apple\.WebKit\.WebContent|msedgewebview2\.exe.*--type=renderer/.test(command ?? "")).map(([pid]) => pid).filter(mine);
+  } finally { snapshots.close(); }
+}
+
+test("страница: чужие адреса, разрешения, загрузки, меню; сбой входа, сервера и страницы", { skip, timeout: 170_000 }, async () => {
+  const home = mkdtempSync(join(tmpdir(), "ac-shell-"));
+  const link = join(home, "link"), outside = join(home, "opened");
+  const env = { ...showing(cleanEnv(home), home), SHELL_TEST_LINK: link, SHELL_TEST_OPENED: outside };
+  const renderersBefore = await rendererPids();
+  const page = await pageServer();
+  const window = openWindow(join(ROOT, "tests", "fixtures", "shell"), env);
+  const opensOutside = async (url) => {
+    for (const until = Date.now() + 20_000; Date.now() < until; await wait(100)) if (existsSync(outside) && readFileSync(outside, "utf8").split("\n").includes(url)) return;
+    throw new Error(`не ушло в браузер: ${url}`);
+  };
+  try {
+    // Ссылки входа ещё нет — страница ошибки; «Попробовать снова» делает то же, что обновление.
+    await window.seen((event) => event.event === "error");
+    await window.seen((event) => event.event === "load" && event.url === "data:");
+    writeFileSync(link, `${page.origin}/login?code=x`);
+    await window.send("reload");
+    await window.seen(opened(page.origin));
+    assert.match(await page.heard("agent"), /LiverShell\/1 Electron\/0$/);
+
+    // Новое окно WebKit пускает только по действию человека: здесь его заменяет просьба о паузе.
+    const asPerson = async (script) => { await page.ask(`{ gesture = () => { ${script} }; return true; }`); await window.send("pause"); };
+    await asPerson('window.open("https://example.com/?a=1&b=2")');
+    await opensOutside("https://example.com/?a=1&b=2");
+    await asPerson('document.getElementById("blank").click()');
+    await opensOutside("https://example.com/?blank=1&x=2");
+    page.do('location.href = "https://example.org/"');
+    await opensOutside("https://example.org/");
+    page.do('location.href = "/away"');
+    await opensOutside("https://example.net/redirected");
+    for (const url of ["file:///etc/hosts", "http://127.0.0.1:9/", "data:text/html,stranger"]) page.do(`location.href = ${JSON.stringify(url)}`);
+    await wait(1500);
+    assert.equal(await page.ask("location.origin"), page.origin, "чужой адрес окна не занял");
+    assert.equal(readFileSync(outside, "utf8").trim().split("\n").length, 4, "file:, этот же компьютер и data: не открылись нигде");
+
+    assert.match(await page.ask("Boolean((await navigator.mediaDevices.getUserMedia({ audio: true })).id)"), /^refused/, "микрофон");
+    assert.match(await page.ask("navigator.clipboard.readText()"), /^refused/, "чтение буфера");
+    assert.notEqual(await page.ask('typeof Notification === "undefined" ? "none" : Notification.requestPermission()'), "granted", "уведомления");
+    // Копирование из консоли агента — запись в буфер по нажатию. На Windows просьба о паузе
+    // нажатием не считается — там настоящая клавиша.
+    const beforeCopy = page.told.length;
+    if (process.platform === "win32") {
+      await page.ask('{ document.getElementById("copy").focus(); return true; }');
+      await promisify(execFile)(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait(' ')"], { windowsHide: true, env: windowsPowerShellEnv() });
+    } else await asPerson('document.getElementById("copy").click()');
+    assert.equal(await page.heard("copied", { from: beforeCopy }), "written", "запись в буфер по нажатию");
+    // У Windows и Linux вопрос показывает сам движок, и ответить на него некому.
+    if (process.platform === "darwin") assert.equal(await page.ask('confirm("sure?")'), true, "confirm() доходит до окна");
+
+    page.do('location.href = "/file"');
+    await wait(1500);
+    assert.deepEqual(page.downloads, ["/file"]);
+    for (const dir of [home, join(home, "Downloads")]) assert.ok(!existsSync(join(dir, "liver-shell-download.bin")), "загрузка не сохранена");
+
+    const menu = async (script, editable, selected) => {
+      const from = window.events().length;
+      page.do(script);
+      const event = await window.seen((entry) => entry.event === "menu", { from });
+      assert.deepEqual([event.editable, event.selected], [editable, selected], script);
+    };
+    const click = (id) => `document.getElementById("${id}").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))`;
+    await menu(click("text"), false, false);
+    await menu(`getSelection().selectAllChildren(document.getElementById("text")); ${click("text")}`, false, true);
+    await menu(`getSelection().removeAllRanges(); ${click("field")}`, true, false);
+    await menu(`document.getElementById("field").select(); ${click("field")}`, true, true);
+
+    let from = page.told.length;
+    await window.send("pause");
+    assert.equal(await page.heard("pause", { from }), true);
+    from = page.told.length;
+    await window.send("close");
+    assert.equal(await page.heard("visibility", { from }), "hidden");
+    from = page.told.length;
+    await window.send("open");
+    assert.equal(await page.heard("visibility", { from }), "visible");
+
+    // Сервер пропал: сторож дожидается трёх промахов и входит заново.
+    let events = window.events().length;
+    await page.stop();
+    await window.seen((event) => event.event === "server-gone", { from: events, ms: 40_000 });
+    await page.again();
+    const revived = await window.seen((event) => event.event === "load" || event.event === "error", { from: events, ms: 40_000 });
+    if (revived.event === "error" || revived.url === "data:") await window.send("reload");
+    await window.seen(opened(page.origin), { from: events });
+
+    // Процесс страницы упал — страница ошибки в новом WebView, затем обычный вход.
+    events = window.events().length;
+    const renderers = (await rendererPids()).filter((pid) => !renderersBefore.includes(pid));
+    assert.ok(renderers.length > 0, "процесс страницы найден");
+    for (const pid of renderers) process.kill(pid, "SIGKILL");
+    await window.seen((event) => event.event === "load" && event.url === "data:", { from: events });
+    events = window.events().length;
+    await window.send("reload");
+    await window.seen(opened(page.origin), { from: events });
+
+    // Сервер принял запрос страницы и молчит — через срок страница ошибки, а не пустое окно.
+    events = window.events().length;
+    writeFileSync(link, `${page.origin}/hang`);
+    await window.send("reload");
+    assert.match((await window.seen((event) => event.event === "error", { from: events })).message, /timeout/);
+    events = window.events().length;
+    writeFileSync(link, `${page.origin}/login?code=x`);
+    await window.send("reload");
+    await window.seen(opened(page.origin), { from: events });
+
+    page.do('location.href = "/liver-quit"');
+    assert.equal(await Promise.race([window.exited, wait(20_000)]), 0, "страница попросила закрыть программу");
+  } finally {
+    await window.stop();
+    await page.stop();
+    rmSync(outside, { force: true });
+    removeTestDir(home);
+  }
+});
+
+test("запуск значком: сервер поднят, страницы и движка нет; открыли окно — вход по свежей ссылке", { skip, timeout: 90_000 }, async () => {
+  const home = mkdtempSync(join(tmpdir(), "ac-shell-"));
+  const link = join(home, "link");
+  const env = { ...showing(cleanEnv(home), home), SHELL_TEST_LINK: link, SHELL_TEST_OPENED: join(home, "opened") };
+  const page = await pageServer();
+  writeFileSync(link, `${page.origin}/login?code=x`);
+  const renderersBefore = await rendererPids();
+  const window = openWindow(join(ROOT, "tests", "fixtures", "shell"), env, ["--hidden"]);
+  try {
+    await wait(6000);
+    assert.deepEqual(window.events().filter(({ event }) => event !== "no-tray"), [], "ни входа страницы, ни ошибок");
+    assert.deepEqual((await rendererPids()).filter((pid) => !renderersBefore.includes(pid)), [], "процессов страницы нет");
+    console.log(`в трее после запуска: ${((await ownMemory([window.pid])).get(window.pid)?.bytes / 1024 / 1024).toFixed(1)} МБ`);
+    await window.send("open");
+    await window.seen(opened(page.origin));
+    assert.ok((await rendererPids()).some((pid) => !renderersBefore.includes(pid)), "негатив-контроль: процесс страницы находится");
+  } finally {
+    await window.stop();
+    await page.stop();
+    removeTestDir(home);
+  }
+});

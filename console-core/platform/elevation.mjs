@@ -23,6 +23,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve, win32 } from "node:path";
 
 import { windowsProgram } from "./exec-search.mjs"; // и не искать программы в текущей папке
+import { openUrlCommand } from "./programs.mjs";
 import { windowsPowerShellEnv } from "../winps.mjs";
 
 /** Папка задач Liver в Планировщике заданий. */
@@ -37,6 +38,15 @@ export const DECLINED = 1223;
 /** Открыть ссылку браузером без прав администратора (через Проводник), а не от имени окна с правами. */
 export function unelevatedOpenCommand(url, env = process.env) {
   return [win32.join(env.SystemRoot || env.windir || "C:\\Windows", "explorer.exe"), [url]];
+}
+
+/**
+ * Открыть чужой адрес (ссылку со страницы, в том числе от агентов) в браузере владельца. На
+ * Windows — Проводником, а не `cmd /c start`: cmd исполнил бы знак & внутри адреса как новую
+ * команду, а браузер, открытый Проводником, не получает прав администратора от окна.
+ */
+export function openOutsideCommand(url, platform = process.platform, env = process.env) {
+  return platform === "win32" ? unelevatedOpenCommand(url, env).flat() : openUrlCommand(url, platform);
 }
 
 /** Есть ли у этой системы повышение прав для панели. Только Windows. */

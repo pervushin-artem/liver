@@ -82,3 +82,6 @@ console-host/runtime/
 # расписания до обхода — образцы, они нужны в дереве.
 !/tests/fixtures/schedule-golden/*/transcript.jsonl
 !/tests/fixtures/schedule-golden/*/files/panel-schedule.json
+
+# Сборка своей оболочки окна (cargo)
+/shell/target/

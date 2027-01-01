@@ -13,6 +13,7 @@ import { readFileSync, readdirSync } from "node:fs";
 
 import { windowsPowerShellEnv } from "../winps.mjs";
 import { windowsProgram } from "./exec-search.mjs";
+import { createProcessSnapshots } from "./process-memory.mjs";
 import { bornUnder } from "./processes.mjs";
 
 // USER_HZ — 100 на всех обычных сборках ядра Linux.
@@ -93,6 +94,46 @@ export async function processUsage({ platform = process.platform } = {}) {
   }
   if (platform === "linux") return linuxUsage();
   return parsePsUsage(await run("/bin/ps", ["-ax", "-o", "pid=", "-o", "ppid=", "-o", "rss=", "-o", "time="], { env: { ...process.env, LC_ALL: "C" } }));
+}
+
+/** Вывод `ps -ax -o pid= -o comm=` → номера служб WebKit. */
+export function parseWebKitServices(text) {
+  return new Set(String(text ?? "").split("\n").map((line) => /^\s*(\d+)\s+\S.*\/com\.apple\.WebKit\.[A-Za-z]+$/.exec(line.trimEnd())?.[1]).filter(Boolean).map(Number));
+}
+
+/**
+ * Процессы системного браузерного движка, которые работают на окно, но не его потомки: на macOS
+ * WebKit держит страницу, сеть и видеокарту службами, их запускает launchd. Чьи они, ps не
+ * говорит, — считают те, что появились вместе с окном. На Windows и Linux таких нет: там это дети окна.
+ */
+export async function detachedWebServices({ platform = process.platform } = {}) {
+  if (platform !== "darwin") return new Set();
+  return parseWebKitServices(await run("/bin/ps", ["-ax", "-o", "pid=", "-o", "comm="], { env: { ...process.env, LC_ALL: "C" } }));
+}
+
+/** Вывод `top -l 1 -stats pid,mem,command` → Map(номер → {bytes, name}). */
+export function parseTopMemory(text) {
+  const unit = { B: 1, K: 1024, M: 1024 ** 2, G: 1024 ** 3 };
+  return new Map([...String(text ?? "").matchAll(/^\s*(\d+)\s+(\d+(?:\.\d+)?)([BKMG])[+-]?\s+(\S.*?)\s*$/gm)].map(([, pid, size, letter, name]) => [Number(pid), { bytes: Math.round(Number(size) * unit[letter]), name }]));
+}
+
+/**
+ * Память процессов pids без общих страниц: Map(номер → {bytes, name}, не отданных системой нет). Windows
+ * и Linux — как память агентов (process-memory.mjs: приватный рабочий набор, Pss); macOS —
+ * столбец «Память» Мониторинга системы (top, mem): RSS там включает общий кеш библиотек у
+ * каждого процесса.
+ */
+export async function ownMemory(pids, { platform = process.platform } = {}) {
+  if (platform === "darwin") {
+    const all = parseTopMemory(await run("/usr/bin/top", ["-l", "1", "-stats", "pid,mem,command"], { env: { ...process.env, LC_ALL: "C" } }));
+    return new Map([...all].filter(([pid]) => pids.includes(pid)));
+  }
+  const snapshots = createProcessSnapshots({ platform });
+  try {
+    const { rows, measure } = await snapshots.take();
+    const memory = measure(pids);
+    return new Map(rows.filter(({ pid }) => (memory.get(pid)?.bytes ?? null) !== null).map(({ pid, name }) => [pid, { bytes: memory.get(pid).bytes, name }]));
+  } finally { snapshots.close(); }
 }
 
 /**

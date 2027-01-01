@@ -1,0 +1,30 @@
+//! Всё, чем отличаются системы. У каждой свой файл с одним и тем же набором:
+//!
+//! - `prepare` — до всего остального, пока поток один;
+//! - `tune`, `build`, `adopt` — настроить построитель WebView, построить его в окне и добавить то,
+//!   чего не даёт wry; `PageKeeper` — что при этом надо держать, пока жива страница;
+//! - `set_memory_low` — страница скрыта: можно отдать память;
+//! - `show_context_menu`, `set_app_menu` — меню у курсора и строка меню программы;
+//! - `alert`, `confirm` — окна системы: сообщение и вопрос «да или нет»;
+//! - `prepare_child` — дочерняя программа: без окна консоли и без того, что поставил `prepare`;
+//! - `bundled_node` — Node, принесённый с Liver, в папке программы (console-core/platform/bundled.mjs);
+//! - `let_come_forward` — разрешить процессу вывести своё окно вперёд (второй запуск — первому);
+//! - `create_private_file` — файл, который прочтёт только этот человек.
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(target_os = "linux")]
+pub use linux::*;
+#[cfg(target_os = "macos")]
+pub use macos::*;
+#[cfg(unix)]
+pub use unix::*;
+#[cfg(windows)]
+pub use windows::*;

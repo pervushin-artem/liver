@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { parseLinuxUsage, parsePsTime, parsePsUsage, parseWindowsUsage, processUsage, treeOf } from "../console-core/platform/process-usage.mjs";
+import { ownMemory, parseLinuxUsage, parsePsTime, parsePsUsage, parseTopMemory, parseWebKitServices, parseWindowsUsage, processUsage, treeOf } from "../console-core/platform/process-usage.mjs";
 import { SUMMARY_HEADER, idleUsage, measureEnv, parseArgs, sizeOf, summaryLine, summaryRow } from "../tools/measure-window.mjs";
 
 test("снимок Windows: номер, родитель, рабочий набор, процессор (сотни нс → мс); мусор — мимо", () => {
@@ -37,6 +37,13 @@ test("снимок macOS: rss в КБ, время ps в любом виде", ()
   ]);
 });
 
+test("macOS: службы WebKit по полному пути, память из top в единицах", () => {
+  const path = "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit";
+  assert.deepEqual([...parseWebKitServices(`  301 ${path}.WebContent.xpc/Contents/MacOS/com.apple.WebKit.WebContent\n  302 ${path}.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU\n  303 /tmp/not-com.apple.WebKit.GPU\n  304 /bin/zsh\n`)], [301, 302]);
+  const MB = 1024 * 1024;
+  assert.deepEqual([...parseTopMemory("Processes: 2 total\nPID    MEM    COMMAND\n301    12M    com.apple.WebKit\n302    1536K+ liver-shell\n303    1.5G-  Google Chrome He\n304    N/A    x\n")], [[301, { bytes: 12 * MB, name: "com.apple.WebKit" }], [302, { bytes: 1.5 * MB, name: "liver-shell" }], [303, { bytes: 1536 * MB, name: "Google Chrome He" }]]);
+});
+
 test("дерево окна: корень и все потомки, чужие и петли — мимо; корня нет — пусто", () => {
   const rows = [{ pid: 10, ppid: 1 }, { pid: 11, ppid: 10 }, { pid: 12, ppid: 11 }, { pid: 20, ppid: 1 }, { pid: 30, ppid: 30 }];
   assert.deepEqual([...treeOf(rows, 10)].sort(), [10, 11, 12]);
@@ -53,12 +60,13 @@ test("итог замера: память дерева в конце, проце
     { pid: 13, ppid: 10, bytes: null, cpuMs: null }, { pid: 20, ppid: 1, bytes: 9999, cpuMs: 99_999 }];
   assert.deepEqual(idleUsage(before, after, 10), { processes: 4, bytes: 210, cpuMs: 500, unknown: 1 });
   assert.equal(idleUsage(before, after, 10, 10).processes, 3, "обёртка самого замера — не в счёт, её дети — в счёт");
+  assert.deepEqual(idleUsage(before, after, 10, null, [20, 77]), { processes: 5, bytes: 210 + 9999, cpuMs: 500 + 99_999, unknown: 1 }, "служба движка вне дерева — в счёт, уже вышедшая — нет");
 });
 
 test("строка итога и строка таблицы", () => {
-  const result = { label: "windows-latest", idleS: 60, usage: { processes: 5, bytes: 300 * 1024 * 1024, cpuMs: 1234, unknown: 0 }, packages: [{ path: join("package", "Liver-Setup-Windows.exe"), bytes: 150 * 1024 * 1024 }] };
-  assert.equal(summaryLine(result), "window windows-latest: memory 300.0 MB in 5 processes, idle CPU 1.23 s over 60 s, Liver-Setup-Windows.exe 150.0 MB");
-  assert.equal(summaryRow(result), "| windows-latest | 300.0 MB (5) | 1.23 s / 60 s | Liver-Setup-Windows.exe 150.0 MB |");
+  const result = { label: "windows-latest", idleS: 60, own: 200 * 1024 * 1024, usage: { processes: 5, bytes: 300 * 1024 * 1024, cpuMs: 1234, unknown: 0 }, packages: [{ path: join("package", "Liver-Setup-Windows.exe"), bytes: 150 * 1024 * 1024 }] };
+  assert.equal(summaryLine(result), "window windows-latest: memory 300.0 MB in 5 processes, 200.0 MB without shared pages, idle CPU 1.23 s over 60 s, Liver-Setup-Windows.exe 150.0 MB");
+  assert.equal(summaryRow(result), "| windows-latest | 300.0 MB (5) | 200.0 MB | 1.23 s / 60 s | Liver-Setup-Windows.exe 150.0 MB |");
   assert.equal(SUMMARY_HEADER.split("\n")[0].split("|").length, summaryRow(result).split("|").length, "столбцов столько же, сколько в заголовке");
   assert.match(summaryLine({ ...result, packages: [], usage: { ...result.usage, unknown: 2 } }), /, 2 processes not readable$/);
 });
@@ -71,6 +79,8 @@ test("параметры: папка, срок, пакеты, своя кома�
   assert.deepEqual(args.command, ["shell.exe", "--flag"], "аргументы окна — как есть");
   assert.equal(parseArgs([]).command, null, "без команды — Electron из <root>/desktop");
   assert.equal(parseArgs([]).idleS, 60);
+  assert.deepEqual([parseArgs([]).shell, parseArgs(["--shell", "--idle", "5"]).shell, parseArgs(["--shell", "--idle", "5"]).idleS], [false, true, 5]);
+  assert.throws(() => parseArgs(["--shell", "--", "x"]), /not both/);
   assert.throws(() => parseArgs(["--idle", "0"]), /--idle/);
   assert.throws(() => parseArgs(["--what", "1"]), /unknown option/);
   assert.throws(() => parseArgs(["--root"]), /no value/);
@@ -109,4 +119,6 @@ test("настоящий снимок этой машины: свой проце
     assert.ok(self.created > 0, "время запуска — для опознания сирот");
   }
   assert.ok(treeOf(rows, process.pid).has(process.pid));
+  const own = await ownMemory([process.pid]);
+  assert.ok(own.get(process.pid)?.bytes > 1024 * 1024, `без общих страниц: ${JSON.stringify(own.get(process.pid))}`);
 });

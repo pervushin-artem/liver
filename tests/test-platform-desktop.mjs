@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { join, resolve } from "node:path";
 
-import { appIconFile, electronBinary, electronNeedsAppArmor, hasAppMenu, headlessOzone, launcherKind, runsExecutable } from "../console-core/platform/desktop.mjs";
+import { appIconFile, electronBinary, electronNeedsAppArmor, hasAppMenu, headlessOzone, launcherKind, runsExecutable, shellBinary, shellProfileDir } from "../console-core/platform/desktop.mjs";
 import { electronBinary as installerElectron } from "../install/install-desktop.mjs";
 
 test("Electron и значок запуска — свои на каждой системе", () => {
@@ -18,6 +18,17 @@ test("Electron и значок запуска — свои на каждой с�
   assert.equal(launcherKind("linux"), "desktop-entry");
   assert.equal(appIconFile("win32"), "icon.ico");
   for (const platform of ["linux", "darwin"]) assert.equal(appIconFile(platform), "icon.png");
+});
+
+test("своя оболочка окна: программа и профиль — свои на каждой системе", () => {
+  const release = join("shell", "target", "release");
+  assert.equal(shellBinary("shell", "win32"), join(release, "liver-shell.exe"));
+  for (const platform of ["linux", "darwin"]) assert.equal(shellBinary("shell", platform), join(release, "liver-shell"));
+  assert.equal(shellProfileDir({ platform: "win32", env: { LOCALAPPDATA: "D:\\Local" }, home: "C:\\h" }), "D:\\Local\\Liver\\window");
+  assert.equal(shellProfileDir({ platform: "win32", env: {}, home: "C:\\h" }), "C:\\h\\AppData\\Local\\Liver\\window");
+  assert.equal(shellProfileDir({ platform: "darwin", env: { XDG_DATA_HOME: "/x" }, home: "/h" }), "/h/Library/Application Support/Liver/window");
+  assert.equal(shellProfileDir({ platform: "linux", env: { XDG_DATA_HOME: "/x" }, home: "/h" }), "/x/liver/window");
+  for (const env of [{}, { XDG_DATA_HOME: "" }, { XDG_DATA_HOME: "relative" }]) assert.equal(shellProfileDir({ platform: "linux", env, home: "/h" }), "/h/.local/share/liver/window");
 });
 
 test("меню программы — macOS; AppArmor и печать без экрана — Linux", () => {

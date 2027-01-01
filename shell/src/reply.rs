@@ -1,0 +1,157 @@
+//! Ответы Node (`host.mjs`) на вопросы оболочки. Непонятный ответ — ошибка разбора, а не догадка.
+
+use std::path::PathBuf;
+
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+pub struct Reply {
+    #[serde(flatten)]
+    pub action: Action,
+    /// Подписи и меню на языке панели: язык меняют в самой панели, поэтому они приходят с каждым входом.
+    pub ui: Option<Box<Ui>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "do", rename_all = "lowercase")]
+pub enum Action {
+    Exit,
+    Open(Box<Start>),
+    Load { url: String, origin: String },
+    Page { html: String, message: String },
+    Login,
+    Title { title: String },
+    Quit,
+    None,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Start {
+    pub profile: PathBuf,
+    /// Секрет связи второго запуска с первым.
+    pub secret: String,
+    /// Имя хранилища страницы там, где его задают не папкой (macOS): 32 шестнадцатеричных знака.
+    pub store_id: String,
+    pub window: WindowSize,
+    pub watch: WatchPace,
+    /// Адреса панели, переход на которые — просьба к оболочке, а не страница.
+    pub control_paths: Vec<String>,
+    pub user_agent: String,
+    pub pause_script: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowSize {
+    pub width: f64,
+    pub height: f64,
+    pub min_width: f64,
+    pub min_height: f64,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchPace {
+    pub shown_ms: u64,
+    pub hidden_ms: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ui {
+    pub title: String,
+    pub tooltip: String,
+    pub tray: Vec<Item>,
+    /// Строка меню; `None` — у системы её нет.
+    pub app_menu: Option<Vec<MenuColumn>>,
+    /// Меню правой кнопки: номер — «правится» × 2 + «выделено» × 1.
+    pub context: [Vec<Item>; 4],
+    pub dialog: DialogLabels,
+    pub uninstall: Question,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MenuColumn {
+    pub label: String,
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Item {
+    Separator,
+    Action {
+        id: String,
+        label: String,
+    },
+    Role {
+        role: Role,
+        label: String,
+        enabled: bool,
+    },
+}
+
+/// Пункты, которые исполняет сама система (имена — как в desktop/tray-menu.mjs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Role {
+    About,
+    Hide,
+    HideOthers,
+    Unhide,
+    Quit,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DialogLabels {
+    pub ok: String,
+    pub cancel: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Question {
+    pub title: String,
+    pub detail: String,
+    pub ok: String,
+    pub cancel: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn actions_by_name() {
+        let parse = |text: &str| serde_json::from_str::<Reply>(text).map(|reply| reply.action);
+        assert!(matches!(parse(r#"{"do":"quit"}"#), Ok(Action::Quit)));
+        assert!(matches!(
+            parse(r#"{"do":"load","url":"u","origin":"o"}"#),
+            Ok(Action::Load { .. })
+        ));
+        assert!(parse(r#"{"do":"load"}"#).is_err(), "no address");
+        assert!(parse(r#"{"do":"format-disk"}"#).is_err(), "unknown action");
+        assert!(parse("{}").is_err());
+    }
+
+    #[test]
+    fn menu_items() {
+        let items: Vec<Item> =
+            serde_json::from_str(r#"[{"kind":"separator"},{"kind":"action","id":"open","label":"Open"},{"kind":"role","role":"selectAll","label":"All","enabled":true}]"#).unwrap();
+        assert_eq!(items[0], Item::Separator);
+        assert!(matches!(
+            items[2],
+            Item::Role {
+                role: Role::SelectAll,
+                enabled: true,
+                ..
+            }
+        ));
+    }
+}

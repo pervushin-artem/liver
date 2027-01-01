@@ -1,0 +1,98 @@
+//! Своя оболочка окна Liver: окно с системным WebView, значок в трее и меню — одна программа на
+//! Windows, macOS и Linux. Она только исполняет: что открыть, что пустить и какими словами, решает
+//! Node (`host.mjs`), которого спрашивают коротким запуском на каждый вопрос.
+//!
+//! - `options` — командная строка, `reply` — ответы Node, `host` — вопросы к нему;
+//! - `app` — состояние окна и обработка событий, `page` — страница в WebView и мост к ней;
+//! - `access` — что страница может без спроса; `instance` — одна копия программы;
+//! - `watch` — отвечает ли сервер панели; `report` — строки для проверок;
+//! - `platform` — всё, чем отличаются системы. Вне его сравнений с именем системы нет.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod access;
+mod app;
+mod host;
+mod instance;
+mod menus;
+mod options;
+mod page;
+mod platform;
+mod reply;
+mod report;
+mod watch;
+
+use std::process::ExitCode;
+use std::thread;
+
+use serde_json::json;
+use tao::event_loop::EventLoopBuilder;
+
+use crate::app::{App, Event};
+use crate::host::Host;
+use crate::instance::Instance;
+use crate::options::Options;
+use crate::reply::Action;
+use crate::report::Report;
+
+fn main() -> ExitCode {
+    platform::prepare();
+    let report = Report::from_env();
+    match run(&report) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("liver-shell: {message}");
+            report.note(&json!({ "event": "error", "message": message }));
+            if !report.active() {
+                platform::alert(&host::broken_text(&message));
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Запуск: вопрос `start`, замок одной копии, цикл событий. Возвращается, только если окна не будет.
+fn run(report: &Report) -> Result<(), String> {
+    let options = Options::parse(std::env::args_os().skip(1), std::env::current_exe().ok())?;
+    let host = Host::new(&options.folder);
+    let reply = host.ask(
+        "start",
+        &json!({ "hidden": options.hidden, "viaTask": options.via_task }),
+    )?;
+    let (start, ui) = match reply.action {
+        Action::Exit => return Ok(()),
+        Action::Open(start) => (*start, reply.ui.ok_or("start: no texts")?),
+        other => return Err(format!("start: unexpected answer {other:?}")),
+    };
+    let command = report
+        .command()
+        .unwrap_or_else(|| if options.hidden { "login" } else { "reload" }.to_owned());
+    let Instance::First(mut first) = instance::claim(&start.profile, &start.secret, &command)?
+    else {
+        return Ok(());
+    };
+    let event_loop = EventLoopBuilder::<Event>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    if let Some(commands) = first.commands.take() {
+        let proxy = proxy.clone();
+        thread::spawn(move || {
+            for command in commands {
+                drop(proxy.send_event(Event::Command(command)));
+            }
+        });
+    }
+    let mut app = App::new(
+        &event_loop,
+        proxy,
+        host,
+        start,
+        ui,
+        options.hidden,
+        report.clone(),
+    )?;
+    event_loop.run(move |event, _, control_flow| {
+        // Место первой копии занято, пока живёт программа.
+        let _ = &first;
+        app.handle(event, control_flow);
+    })
+}

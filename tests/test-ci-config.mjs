@@ -9,14 +9,14 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 // console-host/runtime — установленные копии библиотек держателя консолей (не в git).
-const SKIP = new Set(["node_modules", ".git", "runtime", "dist"]);
+const SKIP = new Set(["node_modules", ".git", "runtime", "dist", "target"]);
 
-function packageDirs(dir = ROOT, out = []) {
+function packageDirs(dir = ROOT, out = [], manifest = "package.json") {
   for (const name of readdirSync(dir)) {
     if (SKIP.has(name)) continue;
     const full = join(dir, name);
-    if (statSync(full).isDirectory()) packageDirs(full, out);
-    else if (name === "package.json") out.push("/" + relative(ROOT, dir).replaceAll("\\", "/"));
+    if (statSync(full).isDirectory()) packageDirs(full, out, manifest);
+    else if (name === manifest) out.push("/" + relative(ROOT, dir).replaceAll("\\", "/"));
   }
   return out;
 }
@@ -34,6 +34,21 @@ test("каждый каталог с package.json под присмотром De
 
 test("в каждом npm-каталоге есть lock-файл (npm ci, воспроизводимая установка)", () => {
   for (const dir of packageDirs()) assert.ok(existsSync(join(ROOT, dir, "package-lock.json")), dir);
+});
+
+test("каждый каталог с Cargo.toml — с Cargo.lock и закреплённым Rust, под присмотром Dependabot; cargo в CI — с --locked", () => {
+  const watched = [...dependabot.matchAll(/package-ecosystem:\s*cargo\s*\n\s*directory:\s*(\S+)/g)].map((m) => m[1]);
+  const dirs = packageDirs(ROOT, [], "Cargo.toml");
+  assert.deepEqual(dirs, watched);
+  for (const dir of dirs) {
+    assert.ok(existsSync(join(ROOT, dir, "Cargo.lock")), dir);
+    assert.match(readFileSync(join(ROOT, dir, "rust-toolchain.toml"), "utf8"), /^channel = "\d+\.\d+\.\d+"$/m, dir);
+  }
+  const workflow = readFileSync(join(workflowsDir, "checks.yml"), "utf8");
+  const commands = workflow.match(/^\s*(?:run: )?cargo (?:clippy|test|build)\b.*$/gm) ?? [];
+  assert.ok(commands.length >= 3, "clippy, тесты и сборка");
+  for (const command of commands) assert.match(command, / --locked\b/, command);
+  assert.match(workflow, /cargo clippy .*-- -D warnings/);
 });
 
 test("действия GitHub Actions закреплены по SHA, права только на чтение", () => {
@@ -61,7 +76,7 @@ test("push пропускает проверки, только если ручн
   assert.match(gate, /runs\?head_sha=\$GITHUB_SHA&event=workflow_dispatch&status=success"/);
   assert.match(gate, /\|\| count=0$/m, "запрос не удался — проверки идут");
   // !cancelled(): gate пропущен (PR, расписание, вручную) или упал — задание всё равно идёт.
-  for (const name of ["audit", "linux", "test"]) {
+  for (const name of ["audit", "linux", "shell", "test"]) {
     assert.match(job(name), /^    needs: gate\n    if: \$\{\{ !cancelled\(\) && needs\.gate\.outputs\.checked != 'true' \}\}$/m, name);
   }
 });

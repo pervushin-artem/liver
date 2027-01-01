@@ -4,19 +4,22 @@
 // окно, которое не открылось, — валит (код 1).
 //
 //   node tools/measure-window.mjs [--root <папка app Liver>] [--idle <секунд>] [--label <имя>]
-//        [--package <файл или папка>]… [-- <программа окна> <аргументы>…]
+//        [--package <файл или папка>]… [--shell | -- <программа окна> <аргументы>…]
 //
 // Данные — временная папка (профиль, AGENT_CONSOLE_*), не настоящие. Сервер панели — в этом же
 // процессе (web-panel/server.mjs из --root, как в тестах): его процессор и память не в счёт,
 // окно получает ссылку входа от open.mjs, как обычно. Служба «работает» (свежий снимок с номером
 // этого процесса): open.mjs не поднимает настоящую. Окно — по умолчанию Electron из
-// <root>/desktop; новую оболочку передают командой после «--». Ей задаётся то же окружение:
+// <root>/desktop; --shell — своя оболочка из <root>/shell; другая — командой после «--». Ей то же окружение:
 // LIVER_TEST_REPORT=<файл> — свой профиль, на экран не выходить, строки JSON о загрузках
 // ({"event":"load","url":"http://127.0.0.1:…"} — окно открыло панель; {"event":"error"} — нет).
 // Проверочная копия ведёт себя как открытое окно (desktop/main.mjs): страница видима и опрашивает
 // сервер, но на экран окно не выходит и кадров не рисует — процессор открытого на экране окна
 // чуть выше. Память — полный рабочий набор (Windows) или RSS (Linux, macOS) каждого процесса окна:
-// общие страницы посчитаны у каждого процесса, с памятью агентов (приватный набор, Pss) не сравнивать.
+// общие страницы посчитаны у каждого процесса. Второе число — без общих страниц (ownMemory в
+// console-core/platform/process-usage.mjs): столько памяти вернётся, если окно закрыть; с памятью
+// агентов сравнивать его. Службы WebKit на macOS — не дети окна: у своей оболочки в счёт идут
+// появившиеся вместе с ней; у Electron их нет, а чужие за эту минуту могли бы появиться.
 // Итог — одна строка в журнал задания и строка таблицы в $GITHUB_STEP_SUMMARY.
 
 import { randomBytes } from "node:crypto";
@@ -26,9 +29,9 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { isMain } from "../console-core/platform/is-main.mjs";
-import { electronBinary } from "../console-core/platform/desktop.mjs";
+import { electronBinary, shellBinary } from "../console-core/platform/desktop.mjs";
 import { killTree, prepareTree, spawnTree, wrapperPid } from "../console-core/platform/process-tree.mjs";
-import { processUsage, treeOf } from "../console-core/platform/process-usage.mjs";
+import { detachedWebServices, ownMemory, processUsage, treeOf } from "../console-core/platform/process-usage.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const MB = 1024 * 1024;
@@ -37,14 +40,15 @@ const START_TIMEOUT_MS = 120_000;
 /** После загрузки панели — дать окну успокоиться до начала замера. */
 const SETTLE_MS = 10_000;
 
-/** Параметры командной строки → {root, idleS, label, packages, command}. */
+/** Параметры командной строки → {root, idleS, label, packages, shell, command}. */
 export function parseArgs(argv) {
-  const out = { root: REPO, idleS: 60, label: `${process.platform}-${process.arch}`, packages: [], command: null };
+  const out = { root: REPO, idleS: 60, label: `${process.platform}-${process.arch}`, packages: [], shell: false, command: null };
   const cut = argv.indexOf("--");
   const own = cut < 0 ? argv : argv.slice(0, cut);
   if (cut >= 0) out.command = argv.slice(cut + 1);
   for (let i = 0; i < own.length; i++) {
     const [name, value] = [own[i], own[i + 1]];
+    if (name === "--shell") { out.shell = true; continue; }
     if (value === undefined) throw new Error(`${name}: no value`);
     if (name === "--root") out.root = resolve(value);
     else if (name === "--idle") out.idleS = Number(value);
@@ -55,6 +59,7 @@ export function parseArgs(argv) {
   }
   if (!(out.idleS > 0)) throw new Error("--idle: seconds > 0");
   if (out.command && !out.command.length) throw new Error("-- without a program");
+  if (out.command && out.shell) throw new Error("--shell or --, not both");
   return out;
 }
 
@@ -74,14 +79,22 @@ export function measureEnv(home, base = process.env) {
   };
 }
 
+/** Номера процессов окна: дерево root без обёртки замера и процессы вне его дерева. */
+export function windowTree(rows, root, skip = null, extra = []) {
+  const tree = treeOf(rows, root);
+  tree.delete(skip);
+  for (const pid of extra) if (rows.some((r) => r.pid === pid)) tree.add(pid);
+  return tree;
+}
+
 /**
  * Итог по двум снимкам процессов (processUsage): дерево окна root в конце, его память и
  * процессор за время между снимками (процесс, которого в начале не было, — всё его время).
- * skip — номер обёртки самого замера (wrapperPid): она в дереве, но не в счёт.
+ * skip — номер обёртки самого замера (wrapperPid): она в дереве, но не в счёт. extra — процессы
+ * окна вне его дерева (detachedWebServices).
  */
-export function idleUsage(before, after, root, skip = null) {
-  const tree = treeOf(after, root);
-  tree.delete(skip);
+export function idleUsage(before, after, root, skip = null, extra = []) {
+  const tree = windowTree(after, root, skip, extra);
   const start = new Map(before.map((r) => [r.pid, r.cpuMs]));
   let bytes = 0, cpuMs = 0, unknown = 0;
   for (const r of after) {
@@ -103,18 +116,18 @@ export function sizeOf(path) {
 const mb = (bytes) => (bytes / MB).toFixed(1);
 
 /** Одна строка итога для журнала задания. */
-export function summaryLine({ label, usage, idleS, packages }) {
-  const parts = [`window ${label}: memory ${mb(usage.bytes)} MB in ${usage.processes} processes`, `idle CPU ${(usage.cpuMs / 1000).toFixed(2)} s over ${idleS} s`];
+export function summaryLine({ label, usage, own, idleS, packages }) {
+  const parts = [`window ${label}: memory ${mb(usage.bytes)} MB in ${usage.processes} processes`, `${mb(own)} MB without shared pages`, `idle CPU ${(usage.cpuMs / 1000).toFixed(2)} s over ${idleS} s`];
   for (const p of packages) parts.push(`${basename(p.path)} ${mb(p.bytes)} MB`);
   if (usage.unknown) parts.push(`${usage.unknown} processes not readable`);
   return parts.join(", ");
 }
 
 /** Строка таблицы $GITHUB_STEP_SUMMARY; header — заголовок таблицы (если файл ещё пуст). */
-export function summaryRow({ label, usage, idleS, packages }) {
-  return `| ${label} | ${mb(usage.bytes)} MB (${usage.processes}) | ${(usage.cpuMs / 1000).toFixed(2)} s / ${idleS} s | ${packages.map((p) => `${basename(p.path)} ${mb(p.bytes)} MB`).join(", ") || "—"} |`;
+export function summaryRow({ label, usage, own, idleS, packages }) {
+  return `| ${label} | ${mb(usage.bytes)} MB (${usage.processes}) | ${mb(own)} MB | ${(usage.cpuMs / 1000).toFixed(2)} s / ${idleS} s | ${packages.map((p) => `${basename(p.path)} ${mb(p.bytes)} MB`).join(", ") || "—"} |`;
 }
-export const SUMMARY_HEADER = "| Window | Memory (processes) | Idle CPU | Package |\n|---|---|---|---|";
+export const SUMMARY_HEADER = "| Window | Memory (processes) | Without shared pages | Idle CPU | Package |\n|---|---|---|---|---|";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Строка, которую окно ещё дописывает, — не событие: прочтётся следующим разом.
@@ -160,9 +173,11 @@ async function measure(options) {
     const secret = randomBytes(32).toString("base64url");
     server = await startServer({ env, port: 0, secret, startSupervisor: async () => {}, accounts, updater });
     writeFileSync(panelSettingsPath(env), JSON.stringify({ port: server.port, secret }));
-    const desktop = join(options.root, "desktop");
-    const [program, ...args] = options.command ?? [electronBinary(desktop), desktop];
+    const folder = join(options.root, options.shell ? "shell" : "desktop");
+    const [program, ...args] = options.command ?? [options.shell ? shellBinary(folder) : electronBinary(folder), folder];
     await prepareTree({ panelEnv: env });
+    const webServices = async () => (options.shell ? [...await detachedWebServices()] : []);
+    const servicesBefore = await webServices();
     app = spawnTree(program, args, { env, panelEnv: env, stdio: ["ignore", "ignore", "pipe"], windowsHide: true, bound: true });
     app.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-4000); });
     app.on("exit", (code, signal) => { exited = code ?? signal; });
@@ -182,8 +197,12 @@ async function measure(options) {
     await sleep(options.idleS * 1000);
     if (exited !== null) throw new Error(`the window exited (${exited}) while measuring`);
     const after = await processUsage();
-    const usage = idleUsage(before, after, app.pid, wrapperPid(app));
-    return { label: options.label, usage, idleS: options.idleS, packages: packageSizes(options.packages) };
+    const extra = (await webServices()).filter((pid) => !servicesBefore.includes(pid));
+    const usage = idleUsage(before, after, app.pid, wrapperPid(app), extra);
+    const each = [...(await ownMemory([...windowTree(after, app.pid, wrapperPid(app), extra)])).values()].sort((a, b) => b.bytes - a.bytes);
+    const own = each.reduce((sum, { bytes }) => sum + bytes, 0);
+    console.log(`window ${options.label}, without shared pages: ${each.map(({ bytes, name }) => `${name} ${mb(bytes)} MB`).join(", ")}`);
+    return { label: options.label, usage, own, idleS: options.idleS, packages: packageSizes(options.packages) };
   } catch (error) {
     if (stderr.trim()) error.message += `\n--- window stderr (tail) ---\n${stderr.trim()}`;
     throw error;

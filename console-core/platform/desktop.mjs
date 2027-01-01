@@ -4,7 +4,8 @@
 // Electron, и печать PDF (tests/test-platform-desktop.mjs). Сами запросы к системе —
 // desktop-processes.mjs.
 
-import { join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { join, posix, resolve, win32 } from "node:path";
 
 /** Путь к исполняемому Electron внутри <appDir>/node_modules. */
 export function electronBinary(appDir, platform = process.platform) {
@@ -12,6 +13,20 @@ export function electronBinary(appDir, platform = process.platform) {
   if (platform === "win32") return join(dist, "electron.exe");
   if (platform === "darwin") return join(dist, "Electron.app", "Contents", "MacOS", "Electron");
   return join(dist, "electron");
+}
+
+/** Своя оболочка окна, собранная cargo в папке shell/ (docs/АРХИТЕКТУРА.md, «Своя оболочка окна»). */
+export function shellBinary(shellDir, platform = process.platform) {
+  return join(shellDir, "target", "release", platform === "win32" ? "liver-shell.exe" : "liver-shell");
+}
+
+/** Профиль окна своей оболочки: хранилище страницы и замок одной копии. Только этого человека. */
+export function shellProfileDir({ platform = process.platform, env = process.env, home = homedir() } = {}) {
+  if (platform === "win32") return win32.join(env.LOCALAPPDATA || win32.join(home, "AppData", "Local"), "Liver", "window");
+  if (platform === "darwin") return posix.join(home, "Library", "Application Support", "Liver", "window");
+  // По правилам XDG относительный путь не считается.
+  const data = posix.isAbsolute(env.XDG_DATA_HOME ?? "") ? env.XDG_DATA_HOME : posix.join(home, ".local", "share");
+  return posix.join(data, "liver", "window");
 }
 
 /**

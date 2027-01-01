@@ -31,6 +31,15 @@ updates:
     groups:
       console-host:
         patterns: ["*"]
+  # Своя оболочка окна: wry, tao и tray-icon закреплены точно, обновляются вместе.
+  - package-ecosystem: cargo
+    directory: /shell
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      shell:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

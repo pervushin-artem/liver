@@ -62,6 +62,14 @@ jobs:
       - name: npm audit (desktop)
         working-directory: desktop
         run: npm audit --audit-level=high
+      # Библиотеки своей оболочки окна — по базе RustSec. Готовая программа сверена по SHA-256:
+      # сборка из исходников заняла бы несколько минут каждый прогон.
+      - name: cargo audit (shell)
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cargo-audit.tgz" "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz"
+          echo "b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  $RUNNER_TEMP/cargo-audit.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/cargo-audit.tgz" -C "$RUNNER_TEMP" --strip-components=1
+          "$RUNNER_TEMP/cargo-audit" audit --file shell/Cargo.lock
 
   # Перенос (docs/ПЕРЕНОС.md): все тесты Node, кроме известных отказов из
   # tools/portable-known-failures.json. Список только сокращается.
@@ -155,6 +163,73 @@ jobs:
         run: node tools/measure-storage.mjs --label "macOS"
       - name: Node tests (macOS)
         run: node tools/portable-tests.mjs
+
+  # Своя оболочка окна (shell/, docs/АРХИТЕКТУРА.md «Своя оболочка окна»): сборка из закреплённых
+  # версий, clippy без предупреждений, тесты, настоящее окно на экране этой машины и замер
+  # рядом с программой на Electron. Библиотеки — из кэша, пока Cargo.lock и версия Rust те же.
+  shell:
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.checked != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS — как у задания macos: раз в неделю и по запросу.
+        os: ${{ fromJSON((github.event_name == 'schedule' || inputs.macos == true) && '["windows-latest","ubuntu-latest","macos-15"]' || '["windows-latest","ubuntu-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            codex-bridge/package-lock.json
+            desktop/package-lock.json
+      # openbox — свернуть окно без оконного менеджера нельзя.
+      # Песочнице Electron на Ubuntu нужны пространства имён (docs/РАЗРАБОТКА.md).
+      - name: System libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libgtk-3-dev libwebkit2gtk-4.1-dev xvfb openbox
+          sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            shell/target
+          key: shell-${{ matrix.os }}-${{ hashFiles('shell/Cargo.lock', 'shell/Cargo.toml', 'shell/rust-toolchain.toml') }}
+      - name: Format, clippy, tests
+        working-directory: shell
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - name: Build
+        working-directory: shell
+        run: cargo build --release --locked
+      - name: npm ci (codex-bridge, desktop)
+        run: |
+          npm ci --prefix codex-bridge
+          npm ci --prefix desktop
+          cd desktop && node node_modules/electron/install.js
+      - name: Real window
+        run: tools/with-screen.sh node --import ./tests/helpers/sandbox.mjs --test --test-timeout=400000 tests/test-shell-window.mjs
+      # Тот же замер, что у Electron в release.yml. Только отчёт: числа сборку не валят.
+      # Своей оболочке окно показывают: не на экране WebKit считает страницу скрытой, и замер был бы льстивым.
+      - name: Measure window (Electron and shell)
+        env:
+          LIVER_TEST_SHOW: "1"
+        run: |
+          tools/with-screen.sh node tools/measure-window.mjs --label "Electron, ${{ matrix.os }}"
+          tools/with-screen.sh node tools/measure-window.mjs --label "shell, ${{ matrix.os }}" --shell
 
   # Установка с нуля, как у нового человека: в папку программ, с правами администратора там,
   # где они нужны. Затем панель поднимается из установленной папки, а данные — рядом с ней.

@@ -1,0 +1,47 @@
+//! Общее у Linux и macOS.
+
+use std::fs::{File, OpenOptions};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+/// Здесь система такого разрешения не спрашивает.
+pub fn let_come_forward(_pid: u32) {}
+
+pub fn bundled_node(program: &Path) -> PathBuf {
+    program
+        .join("runtime")
+        .join("node")
+        .join("bin")
+        .join("node")
+}
+
+pub fn create_private_file(path: &Path) -> std::io::Result<File> {
+    // Права действуют только при создании, поэтому прежний файл не дописывается, а удаляется.
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn private_file_is_private_even_over_an_open_one() {
+        let path = std::env::temp_dir().join(format!("liver-shell-private-{}", std::process::id()));
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let file = create_private_file(&path).unwrap();
+        let meta = file.metadata().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(meta.len(), 0);
+    }
+}
