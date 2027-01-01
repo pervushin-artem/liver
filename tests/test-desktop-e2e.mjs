@@ -43,7 +43,7 @@ const PAGE = `
   const until = async (check, what) => { if (!await soon(check, 60000)) throw new Error("не дождались: " + what); };`;
 
 /** Поднять панель на временных данных, пройти маршруты в окне Electron, вернуть отчёт. ready — чего ждать сверх отрисовки. */
-async function inApp(routes, { terminals, settings, drawn = DRAWN, ready, prepare, afterRoute, capture, width, textMax } = {}) {
+async function inApp(routes, { terminals, settings, drawn = DRAWN, ready, prepare, afterRoute, capture, width, textMax, failOnce } = {}) {
   const home = mkdtempSync(join(tmpdir(), "ac-e2e-"));
   const env = cleanEnv(home);
   if (settings) { mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true }); writeFileSync(join(env.AGENT_CONSOLE_HOME, "settings.json"), JSON.stringify(settings)); }
@@ -54,7 +54,7 @@ async function inApp(routes, { terminals, settings, drawn = DRAWN, ready, prepar
     const response = await fetch(`http://127.0.0.1:${server.port}/api/launch-code`, { method: "POST", headers: { Authorization: launchAuthorization(secret).header } });
     const { url } = await response.json();
     const jobFile = join(home, "job.json"), reportFile = join(home, "report.json");
-    writeFileSync(jobFile, JSON.stringify({ url, routes, ready: ready ? `${drawn} && ${ready}` : drawn, waitMs: 500, afterRoute, capture, textMax, width: width ?? (Number(process.env.LIVER_E2E_WIDTH) || undefined) }));
+    writeFileSync(jobFile, JSON.stringify({ url, routes, ready: ready ? `${drawn} && ${ready}` : drawn, waitMs: 500, afterRoute, capture, textMax, failOnce, width: width ?? (Number(process.env.LIVER_E2E_WIDTH) || undefined) }));
     await promisify(execFile)(ELECTRON, [HARNESS, jobFile, reportFile], { windowsHide: true, timeout: 150_000 });
     const { pages } = JSON.parse(readFileSync(reportFile, "utf8"));
     // Окно не дошло до страниц (desktop-e2e.cjs, «(load)») — его ошибка в тексте отказа.
@@ -337,13 +337,22 @@ test("страница ошибки: «Попробовать снова» до�
   } finally { removeTestDir(dir); }
 });
 
+// Опросы страницы заводятся после первых данных: сорвался один их запрос — без повтора окно осталось бы
+// с ошибкой навсегда и не спросило бы сервер ни о чём, даже о входе заново.
+for (const failOnce of ["/api/i18n", "/api/state"]) test(`первый запрос страницы сорвался (${failOnce}) — она повторяет его сама и открывается`, { skip, timeout: 180_000 }, async () => {
+  const [page] = await inApp(["/"], { settings: { language: "ru", consoles: "liver" }, failOnce });
+  assert.equal(page.cut, true, "запрос и правда сорван");
+  assert.deepEqual(page.errors.filter((e) => !/ERR_BLOCKED_BY_CLIENT/.test(e)), [], "других ошибок нет");
+  assert.doesNotMatch(page.text, /Failed to fetch/, "ошибка ушла вместе с причиной");
+});
+
 // Сама программа (desktop/main.mjs) на временных данных: свой профиль (LIVER_TEST_REPORT),
 // окно не показывается (--hidden), о входах и загрузках она пишет строки JSON в отчёт.
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function waitFor(check, what, ms = 60_000) {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) { if (check()) return; await sleep(250); }
-  assert.fail(`не дождались: ${what}`);
+  assert.fail(`не дождались: ${typeof what === "function" ? what() : what}`);
 }
 
 test("программа Liver входит заново сама: после ошибки — вторым запуском, после перезапуска сервера — по ответу 401", { skip, timeout: 240_000 }, async () => {
@@ -368,25 +377,27 @@ test("программа Liver входит заново сама: после о
   writeFileSync(join(panelHome, "web-panel.json"), JSON.stringify({ port, secret }));
   const events = () => (existsSync(report) ? readFileSync(report, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
   const count = (event, url) => events().filter((e) => e.event === event && (!url || e.url === url)).length;
+  // Отказ говорит, на чём остановилась программа: её события, мс от первого.
+  const trail = (what) => () => `${what}; события программы: ${events().map(({ at, event, ...rest }) => `${at - events()[0].at} ${event}${Object.keys(rest).length ? ` ${JSON.stringify(rest)}` : ""}`).join(" | ") || "нет"}`;
   const panelUrl = `http://127.0.0.1:${port}/`;
   const desktop = join(ROOT, "desktop");
   let server = null;
   const app = spawn(ELECTRON, [desktop, "--hidden"], { windowsHide: true, env, stdio: "ignore" });
   try {
-    await waitFor(() => count("load", "data:") >= 1, "страница ошибки");
+    await waitFor(() => count("load", "data:") >= 1, trail("страница ошибки"));
     assert.match(events().find((e) => e.event === "error").message, new RegExp(`${port}`), "в ошибке — порт и что не так");
     await new Promise((r) => foreign.close(r));
     server = await startServer({ env, port, secret, ...cleanPanelOptions(), startSupervisor: async () => {} });
     // Ярлык «Liver» ещё раз: вторая копия не запускается, первая входит заново.
     const second = spawn(ELECTRON, [desktop], { windowsHide: true, env, stdio: "ignore" });
     await new Promise((r) => second.once("exit", r));
-    await waitFor(() => count("login") >= 1 && count("load", panelUrl) >= 1, "вход после второго запуска");
+    await waitFor(() => count("login") >= 1 && count("load", panelUrl) >= 1, trail("вход после второго запуска"));
     // Сервер перезапущен (обновление, сбой): прежней сессии он не знает, страница получает 401.
     await sleep(11_000);   // раньше программа сочла бы это отказом во входе (RELOGIN_MIN_MS)
     server.server.closeAllConnections();
     await new Promise((r) => server.server.close(r));
     server = await startServer({ env, port, secret, ...cleanPanelOptions(), startSupervisor: async () => {} });
-    await waitFor(() => count("relogin") >= 1 && count("login") >= 2 && count("load", panelUrl) >= 2, "вход заново после 401");
+    await waitFor(() => count("relogin") >= 1 && count("login") >= 2 && count("load", panelUrl) >= 2, trail("вход заново после 401"));
     assert.equal(count("error"), 1, "после первой ошибки — без ошибок");
     // Заголовок окна самой программы — с версией и на странице ошибки, и на панели.
     const titles = events().filter((e) => e.event === "title").map((e) => e.title);

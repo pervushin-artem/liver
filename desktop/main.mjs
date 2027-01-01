@@ -101,14 +101,16 @@ function load() {
   if (!win) return Promise.resolve();
   loading ??= (async () => {
     refreshTray();
+    note({ event: "link" });
     try {
       const url = await panelLoginUrl({ electronPath: process.execPath });
       origin = new URL(url).origin;
       if (pageDeferred) return;   // сервер поднят; ссылку — заново при показе (show)
       note({ event: "login" });
       // Сбой загрузки показывает did-fail-load; прерванная загрузка (новый переход) — не сбой.
-      await win.loadURL(url).catch(() => {});
+      await win.loadURL(url).catch((error) => note({ event: "load-rejected", code: error?.code ?? String(error) }));
       lastLogin = Date.now();
+      note({ event: "entered" });
     } catch (error) {
       showError(error.message);
     }
@@ -120,7 +122,7 @@ function load() {
 // Страница просит войти заново. Пока идёт вход, просьбы прежней страницы (её запросы ещё
 // получают 401) — не новые: вход уже идёт.
 function relogin() {
-  note({ event: "relogin" });
+  note({ event: "relogin", busy: Boolean(loading) });
   if (loading) return;
   if (Date.now() - lastLogin < RELOGIN_MIN_MS) showError(t("desktop.error.login_rejected"));
   else load();

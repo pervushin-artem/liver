@@ -64,7 +64,12 @@ export function writeService(env) {
 
 export const fakeAccounts = () => ({ status: async () => ({ claude: { installed: true, connected: true, plan: "max" }, codex: { installed: true, connected: true, plan: "plus" } }) });
 
-export async function inApp(routes, { lang, afterRoute, width, height, shot, login = true, waitMs = 2500 }) {
+// Страница готова: нарисована нужная (app.js, routePath) и получила данные, которые попросила (quiet в
+// desktop-e2e.cjs). Сколько это занимает, зависит от машины. Без входа — страница сервера, без app.js.
+const DRAWN = 'typeof routePath !== "undefined" && routePath === route.split("?")[0]';
+const LOADED = 'document.readyState === "complete"';
+
+export async function inApp(routes, { lang, afterRoute, width, height, shot, login = true }) {
   const home = mkdtempSync(join(tmpdir(), "ac-ux-"));
   const env = cleanEnv(home);
   mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true });
@@ -84,7 +89,7 @@ export async function inApp(routes, { lang, afterRoute, width, height, shot, log
     const jobFile = join(home, "job.json"), reportFile = join(home, "report.json");
     const capture = SHOTS && shot ? join(SHOTS, `ux-${shot}-{i}.png`) : undefined;
     if (capture) mkdirSync(SHOTS, { recursive: true });
-    writeFileSync(jobFile, JSON.stringify({ url, routes, waitMs, afterRoute, capture, width, height }));
+    writeFileSync(jobFile, JSON.stringify({ url, routes, ready: login ? DRAWN : LOADED, quiet: true, afterRoute, capture, width, height }));
     await promisify(execFile)(ELECTRON, [HARNESS, jobFile, reportFile], { windowsHide: true, timeout: 170_000 });
     const { pages } = JSON.parse(readFileSync(reportFile, "utf8"));
     // Окно не дошло до страниц (desktop-e2e.cjs, «(load)») — его ошибка в тексте отказа.

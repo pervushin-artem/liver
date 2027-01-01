@@ -315,7 +315,7 @@ function dockScenario(lang, width) {
 }
 for (const lang of ["ru", "en"]) for (const width of [1440, 760, 700]) {
   test(`${lang}, ${width} px: ящик «Работа агента» — только на обзоре и странице агента, без выбора не разворачивается, «Пониже» по умолчанию и рядом с карточкой, в самом узком окне не закрывает`, { skip, timeout: 180_000 }, async () => {
-    const pages = await inApp(DOCK_ROUTES, { lang, width, height: width > 720 ? 900 : 844, afterRoute: dockScenario(lang, width), shot: `dock-${lang}-${width}`, waitMs: 1500 });
+    const pages = await inApp(DOCK_ROUTES, { lang, width, height: width > 720 ? 900 : 844, afterRoute: dockScenario(lang, width), shot: `dock-${lang}-${width}` });
     assert.deepEqual(problems(pages), [], "ошибки на странице");
     for (const page of pages.slice(3)) assert.equal(page.dock, "", `${page.route}: ящика нет`);
   });

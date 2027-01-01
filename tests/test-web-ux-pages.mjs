@@ -71,7 +71,7 @@ function edgeScenario(width) {
 }
 for (const width of [2560, 1600, 1280, 760, 700]) {
   test(`${width} px: шапка, ящик и карточка — до правого края окна, на короткой и длинной странице`, { skip, timeout: 180_000 }, async () => {
-    const pages = await inApp(EDGE_ROUTES, { lang: "en", width, height: width > 720 ? 900 : 844, afterRoute: edgeScenario(width), shot: `edge-${width}`, waitMs: 1500 });
+    const pages = await inApp(EDGE_ROUTES, { lang: "en", width, height: width > 720 ? 900 : 844, afterRoute: edgeScenario(width), shot: `edge-${width}` });
     assert.deepEqual(problems(pages), [], "ошибки на странице");
   });
 }
@@ -87,7 +87,7 @@ for (const [lang, width] of [["ru", 1440], ["en", 700]]) test(`${lang}, ${width}
     if (!dev || dev.open || !dev.textContent.includes("open.mjs --browser")) fail("команды не под «Для разработчика»");
     if (document.documentElement.scrollWidth > document.documentElement.clientWidth + 1) fail("страница шире окна");
   })()`;
-  const pages = await inApp(["/"], { lang, width, height: width > 720 ? 900 : 844, login: false, afterRoute, shot: `${lang}-${width}-signin`, waitMs: 1200 });
+  const pages = await inApp(["/"], { lang, width, height: width > 720 ? 900 : 844, login: false, afterRoute, shot: `${lang}-${width}-signin` });
   // Ошибка консоли «401» — ответ самой страницы входа, она и ожидается.
   assert.deepEqual(pages.flatMap((p) => p.errors.filter((e) => !/401/.test(e))), [], "ошибки на странице");
 });
@@ -381,7 +381,7 @@ function pagesScenario(lang, width) {
 }
 for (const lang of ["ru", "en"]) for (const width of [1440, 1000, 760]) {
   test(`${lang}, ${width} px: «Проекты», «Место», «Доступ», «Настройки» — без путей, id и техники на виду, не шире окна, пустое и ошибка — с подсказкой и кнопкой`, { skip, timeout: 180_000 }, async () => {
-    const pages = await inApp(PAGE_ROUTES, { lang, width, height: 900, afterRoute: pagesScenario(lang, width), shot: `pages-${lang}-${width}`, waitMs: 1500 });
+    const pages = await inApp(PAGE_ROUTES, { lang, width, height: 900, afterRoute: pagesScenario(lang, width), shot: `pages-${lang}-${width}` });
     assert.deepEqual(problems(pages), [], "ошибки на странице");
   });
 }

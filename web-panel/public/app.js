@@ -229,15 +229,34 @@ window.addEventListener("hashchange", async (e) => {
   clearTimeout(slow);
   render(); });
 
+/** Сколько страница ждёт до новой попытки, если первые данные не пришли. */
+const START_RETRY_MS = 3000;
+/**
+ * Первые данные страницы: словарь, язык, состояние. Не пришли (сервер перезапускается, связь
+ * оборвалась) — ошибка на виду и новая попытка, пока не придут: опросы заводятся только после них,
+ * и без повтора страница не узнала бы ни что сервер вернулся, ни что он требует войти заново (401).
+ */
+async function firstData() {
+  for (;;) {
+    try {
+      await loadI18n();
+      // Язык ещё не выбран — сначала он, до любого другого интерфейса.
+      if (!i18n.language) await chooseLanguage({ first: true });
+      await Promise.all([refresh(), refreshFleet()]);
+      return;
+    } catch (error) {
+      $view.replaceChildren(h("div", { class: "callout danger", role: "alert" }, error.message));
+      await new Promise((again) => LiverPolls.later(START_RETRY_MS, again));
+    }
+  }
+}
+
 (async () => {
   try {
     // Без токена страницы (окно перезагрузили, вкладку открыли руками) программа входит
     // заново сама; браузер уходит на страницу «нужен вход» сервера.
     if (!csrf) { relogin(); return; }
-    await loadI18n();
-    // Язык ещё не выбран — сначала он, до любого другого интерфейса.
-    if (!i18n.language) await chooseLanguage({ first: true });
-    await Promise.all([refresh(), refreshFleet()]);
+    await firstData();
     render();
     refreshAccounts().catch(() => {});
     refreshUpdate();
