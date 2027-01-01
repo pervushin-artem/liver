@@ -21,7 +21,8 @@ import {
 } from "../console-core/model-import.mjs";
 import { hashWithProgress, localModelsStatus, MIN_AGENT_CONTEXT, ownModelPlan, recommend, removeLocalModel, useExternalModel } from "../console-core/model-install.mjs";
 import { checkModel, configFile, engineArgs, enginesRoot, modelCheckFile, modelsRoot, readConfig, stopModelServer } from "../console-core/model-server/index.mjs";
-import { engineConfigKey, runDaemon } from "../console-core/model-server/daemon.mjs";
+import { engineConfigKey } from "../console-core/model-server/daemon-settings.mjs";
+import { runDaemon } from "../console-core/model-server/daemon.mjs";
 import { messageOf, translator } from "../console-core/i18n.mjs";
 import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 

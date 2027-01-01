@@ -924,9 +924,9 @@ test("учёт: сбой самого шлюза после ответа про�
 });
 
 test("учёт и ключ: spend.json пишется раньше копии; неудачное чтение ключа повторяется", () => {
-  const daemon = readFileSync(new URL("../console-core/model-server/daemon.mjs", import.meta.url), "utf8");
-  assert.ok(daemon.indexOf("writeFileAtomic(spendFile(env), text); writeFileAtomic(`${spendFile(env)}.bak`, text);") > 0, "сначала основной файл, потом копия");
-  assert.match(daemon, /keyStamp = key \|\| stamp === "none" \? stamp : null;/);
+  const sourceOf = (name) => readFileSync(new URL(`../console-core/model-server/${name}`, import.meta.url), "utf8");
+  assert.ok(sourceOf("daemon-spend.mjs").indexOf("writeFileAtomic(spendFile(env), text); writeFileAtomic(`${spendFile(env)}.bak`, text);") > 0, "сначала основной файл, потом копия");
+  assert.match(sourceOf("daemon-gateways.mjs"), /keyStamp = key \|\| stamp === "none" \? stamp : null;/);
 });
 
 test("цены DeepSeek в docs/ЛОКАЛЬНЫЕ-МОДЕЛИ.md совпадают с каталогом console-core/deepseek.json", () => {

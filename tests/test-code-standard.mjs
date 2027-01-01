@@ -48,7 +48,7 @@ const LAYERS = [
   ["службы", (f) => f.startsWith("console-core/service/")
     || /^console-core\/launch-[^/]+\.mjs$/.test(f) && f !== "console-core/launch-plan.mjs"
     || f === "console-core/launcher.mjs" || f === "console-core/claude-shim.mjs"
-    || /^console-core\/model-server\/(daemon|engine|guard)\.mjs$/.test(f)
+    || /^console-core\/model-server\/(daemon(-[^/]+)?|engine|guard)\.mjs$/.test(f)
     || /^(panel|agents)\//.test(f)],
   ["ядро", (f) => f.startsWith("console-core/")],
   ["мосты", (f) => /^(claude-router|codex-bridge|secretary-bridge)\//.test(f)],
@@ -125,7 +125,7 @@ test("слои: каждый файл кода — в одном слое, яд�
   assert.equal(layerOf("console-core/platform/programs.mjs"), "ядро");
   assert.equal(layerOf("console-core/launch-plan.mjs"), "ядро", "план запуска — расчёт, не лаунчер");
   assert.equal(layerOf("console-core/model-server/index.mjs"), "ядро", "клиент сервера моделей — ядро");
-  for (const f of ["console-core/service/service.mjs", "console-core/launch-codex.mjs", "console-core/launcher.mjs", "console-core/model-server/daemon.mjs"]) assert.equal(layerOf(f), "службы", f);
+  for (const f of ["console-core/service/service.mjs", "console-core/launch-codex.mjs", "console-core/launcher.mjs", "console-core/model-server/daemon.mjs", "console-core/model-server/daemon-spend.mjs"]) assert.equal(layerOf(f), "службы", f);
   assert.equal(layerOf("web-panel/server.mjs"), "веб-сервер");
   assert.equal(layerOf("web-panel/public/app.js"), "страница");
   const files = repoFiles((f) => /\.(mjs|js|cjs)$/.test(f) && !f.startsWith("tests/"));
@@ -656,7 +656,6 @@ const SILENT_CATCHES = new Map(Object.entries({
   "console-core/computer-lease.mjs": 1,
   "console-core/download.mjs": 2,
   "console-core/hardware.mjs": 1,
-  "console-core/model-server/daemon.mjs": 4,
   "console-core/service/service.mjs": 1,
   "console-core/service/sleep.mjs": 1,
   "console-host/start.mjs": 1,

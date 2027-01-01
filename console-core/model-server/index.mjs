@@ -53,7 +53,7 @@ export const logFile = (env = process.env) => join(modelServerDir(env), "daemon.
 const lockFile = (env = process.env) => join(modelServerDir(env), "claim.lock");
 /** Расход DeepSeek за сутки по агентам (токены, оценка в долларах) — пишет демон. */
 export const spendFile = (env = process.env) => join(modelServerDir(env), "spend.json");
-// Откат CUDA → Vulkan, переживающий перезапуск демона: {engine, fallbackEngine, kind, at, config} (daemon.mjs).
+// Откат CUDA → Vulkan, переживающий перезапуск демона: {engine, fallbackEngine, kind, at, config} (daemon-cuda.mjs).
 export const cudaFallbackFile = (env = process.env) => join(modelServerDir(env), "cuda-fallback.json");
 export const enginesRoot = (env = process.env) => runtimeDir("llama", env);
 export const modelsRoot = (env = process.env, config = null) => (config?.modelsDir ? resolve(config.modelsDir) : runtimeDir("models", env));
@@ -201,9 +201,10 @@ function externalFields(raw) {
 /** Нужен ли демон: включены локальные модели или DeepSeek (его шлюз живёт в том же демоне). */
 export function modelServerWanted(env = process.env) {
   try { statSync(configFile(env)); } catch { return false; }
-  const config = readConfig(env);
-  return config?.enabled === true || config?.deepseek?.enabled === true;
+  return serverWanted(readConfig(env));
 }
+/** Настройка включает хоть одно: локальные модели или DeepSeek. */
+export const serverWanted = (config) => config?.enabled === true || config?.deepseek?.enabled === true;
 
 // --- движок -------------------------------------------------------------------------------
 //

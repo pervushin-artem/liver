@@ -1,7 +1,7 @@
 // «Тестовый вопрос» агенту на модели этой машины или DeepSeek (docs/ЛОКАЛЬНЫЕ-МОДЕЛИ.md,
 // «Тестовый вопрос»): панель спрашивает модель агента одним неизменным вопросом тем же путём,
 // что его ходы, — шлюз сервера моделей с разовым ключом от имени агента (control probe,
-// console-core/model-server/daemon.mjs). Без сети: DeepSeek — tests/fixtures/fake-deepseek.mjs,
+// console-core/model-server/daemon-probe.mjs). Без сети: DeepSeek — tests/fixtures/fake-deepseek.mjs,
 // llama-server — tests/fixtures/fake-llama.mjs. Telegram — поддельный Bot API, к которому не
 // должно прийти ничего.
 
@@ -16,7 +16,8 @@ import { join } from "node:path";
 
 import { createModelGateway, newGatewayKey } from "../console-core/model-gateway/index.mjs";
 import { CONSENT_VERSION, configFile, stopModelServer } from "../console-core/model-server/index.mjs";
-import { askGateway, probeAnswer, probeGateway, runDaemon } from "../console-core/model-server/daemon.mjs";
+import { askGateway, probeAnswer, probeGateway } from "../console-core/model-server/daemon-probe.mjs";
+import { runDaemon } from "../console-core/model-server/daemon.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { startFakeDeepseek } from "./fixtures/fake-deepseek.mjs";
 import { startFakeLlama } from "./fixtures/fake-llama.mjs";

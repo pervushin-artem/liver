@@ -45,7 +45,7 @@ export function kindOfLine(line) {
   return null;
 }
 // Сбой CUDA держится до выхода: за ним движок пишет и «failed to load model» — причина всё равно
-// CUDA. Перебивают его только нехватка памяти и занятый порт: у них свой путь (daemon.mjs).
+// CUDA. Перебивают его только нехватка памяти и занятый порт: у них свой путь (daemon-cuda.mjs).
 const nextKind = (was, kind) => (was === "cuda_failed" && !["out_of_memory", "port_busy"].includes(kind) ? was : kind);
 
 /** Свободный порт на 127.0.0.1 (занять и отпустить). */

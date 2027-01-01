@@ -21,7 +21,13 @@ import {
   stateFile, stopModelServer, threadsFor, tokenFile, verifyEngine,
 } from "../console-core/model-server/index.mjs";
 import { kindOfLine } from "../console-core/model-server/engine.mjs";
-import { engineEnv, runDaemon } from "../console-core/model-server/daemon.mjs";
+import { runDaemon } from "../console-core/model-server/daemon.mjs";
+import { parseAgents } from "../console-core/model-server/daemon-agents.mjs";
+import { noteFits, recentCrashes } from "../console-core/model-server/daemon-cuda.mjs";
+import { latestError } from "../console-core/model-server/daemon-health.mjs";
+import { engineEnv, launchSettings, ownDevice } from "../console-core/model-server/daemon-launch.mjs";
+import { configChanges, engineConfigKey } from "../console-core/model-server/daemon-settings.mjs";
+import { parseSpend, summarizeSpend } from "../console-core/model-server/daemon-spend.mjs";
 import { GATEWAY_DEFAULTS, createModelGateway, gatewayKeyDigest, newGatewayKey } from "../console-core/model-gateway/index.mjs";
 import { pidAlive } from "../console-core/platform/processes.mjs";
 import { messageOf, translator } from "../console-core/i18n.mjs";
@@ -617,6 +623,60 @@ test("CLI: агенту недоступен, ключ — только в по�
   assert.deepEqual(JSON.parse(readFileSync(out, "utf8")), { result: "disabled" });
   assert.equal(await runCli(["issue-key", "--agent", "helper", "--json-out", out], s.env, io), 1);
   assert.match(lines.join(""), /не пишет ключ в файл/);
+});
+
+// --- решения демона: чистые функции его модулей ------------------------------------------------
+
+test("новая настройка: что открыть заново — движок, шлюз, DeepSeek", () => {
+  const was = { enabled: true, engine: "a", parallel: 1, modelId: "m", deepseek: { enabled: true, model: "x", dailyCapUsd: 1 } };
+  const changes = (edit) => configChanges(was, { ...was, ...edit });
+  assert.deepEqual(changes({}), { engine: false, gateway: false, cloud: false });
+  assert.deepEqual(changes({ parallel: 2 }), { engine: true, gateway: true, cloud: false });
+  assert.deepEqual(changes({ modelId: "n" }), { engine: false, gateway: true, cloud: false });
+  assert.deepEqual(changes({ enabled: false }), { engine: true, gateway: false, cloud: false });
+  assert.deepEqual(changes({ deepseek: { ...was.deepseek, dailyCapUsd: 2 } }), { engine: false, gateway: false, cloud: false }, "предел читается на ходу");
+  assert.deepEqual(changes({ deepseek: { ...was.deepseek, model: "y" } }), { engine: false, gateway: false, cloud: true });
+});
+
+test("запуск движка: устройство — только своего вида; заданное — как есть, остальное — по железу", () => {
+  assert.equal(ownDevice("Vulkan0", "vulkan"), "Vulkan0");
+  assert.equal(ownDevice("Vulkan0", "cuda"), null);
+  assert.equal(ownDevice("CUDA0", "vulkan"), null);
+  assert.equal(ownDevice("none", "cuda"), "none");
+  assert.equal(ownDevice("любое", "metal"), "любое");
+  assert.equal(ownDevice(null, "vulkan"), null);
+  const c = { threads: 3, sleepIdleSeconds: null, cacheRamMiB: 7, contextSize: 4096, parallel: 2 };
+  const launch = launchSettings(c, { engine: { backend: "vulkan" }, device: "Vulkan0", hw: null });
+  assert.deepEqual(launch, { backend: "vulkan", build: null, threads: 3, sleepIdleSeconds: sleepSecondsFor(null), cacheRamMiB: 7, device: "Vulkan0", contextSize: 4096, parallel: 2 });
+  assert.equal(launchSettings({ ...c, cacheRamMiB: null }, { engine: { backend: "cpu" }, device: null, hw: null }).cacheRamMiB, null, "память не узнали — без предела кэша");
+});
+
+test("откат CUDA: запись — про эту настройку и не старше недели; падения считаются за окно", () => {
+  const config = { engine: "cuda", fallbackEngine: "vulkan" };
+  const now = Date.now();
+  const note = { config: engineConfigKey(config), at: new Date(now - 1000).toISOString() };
+  assert.equal(noteFits(note, config, now), true);
+  assert.equal(noteFits(note, { ...config, parallel: 2 }, now), false);
+  assert.equal(noteFits({ ...note, at: new Date(now - 8 * 24 * 3600_000).toISOString() }, config, now), false);
+  assert.equal(noteFits({ ...note, at: "когда-то" }, config, now), false);
+  assert.deepEqual(recentCrashes([0, 50, 90], 100, 60), [50, 90, 100]);
+});
+
+test("файлы демона: ключи агентов и расход — чужое и битое отброшено; последняя ошибка — самая новая", () => {
+  const hash = sha("x");
+  assert.deepEqual(parseAgents({ agents: { old: hash, cloud: { sha256: hash, engine: "deepseek" }, short: "ab", alien: { sha256: hash, engine: "нет" }, "../x": hash } }),
+    { old: { sha256: hash, engine: "local" }, cloud: { sha256: hash, engine: "deepseek" } });
+  for (const empty of [null, {}, { agents: 5 }]) assert.deepEqual(parseAgents(empty), {});
+
+  const spend = parseSpend({ date: "2026-01-02", agents: { a: { usd: 1.5, requests: 2 }, b: { usd: 0.25, inputTokens: 3 } } });
+  assert.deepEqual(spend.agents.a, { usd: 1.5, requests: 2, inputTokens: 0, cachedTokens: 0, outputTokens: 0, estimated: 0 });
+  for (const bad of [null, [], { agents: {} }, { date: "d", agents: null }, { date: "d", agents: { a: { usd: "1" } } }, { date: "d", agents: { a: { usd: 1, requests: -1 } } }, { date: "d", agents: { a: { usd: 1, requests: null } } }]) assert.equal(parseSpend(bad), null, JSON.stringify(bad));
+  const total = summarizeSpend(spend, false);
+  assert.deepEqual([total.usd, total.requests, total.inputTokens, total.unreadable], [1.75, 2, 3, false]);
+  assert.deepEqual(total.agents, { a: { usd: 1.5, requests: 2 }, b: { usd: 0.25, requests: 0 } });
+
+  assert.equal(latestError(null, undefined), null);
+  assert.deepEqual(latestError({ kind: "old", at: "2026-01-01" }, { kind: "new", at: "2026-01-02", status: 502 }), { kind: "new", at: "2026-01-02" });
 });
 
 // --- связка с супервизорами -------------------------------------------------------------------

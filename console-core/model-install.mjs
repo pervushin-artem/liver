@@ -13,7 +13,7 @@
 // когда hardware.mjs pickBackend даёт acceleration (NVIDIA, драйвер и compute capability): два
 // архива (сборка llama.cpp и cudart) тем же путём, проба должна увидеть устройство CUDA. В настройке
 // сервера моделей engine становится CUDA-сборкой, fallbackEngine — прежней Vulkan: не запустилась
-// CUDA у демона — он сам откатывается на fallbackEngine (daemon.mjs). Убрать ускорение
+// CUDA у демона — он сам откатывается на fallbackEngine (daemon-cuda.mjs). Убрать ускорение
 // (removeLocalModel what: "acceleration") — engine снова Vulkan, папки CUDA всех сборок стираются.
 // Ускорение узнаётся по настройке (engine — папка сборки CUDA), а не по номеру сборки каталога:
 // после обновления llama.cpp прежнее ускорение видно и убирается. Переустановка модели на новой

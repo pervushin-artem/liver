@@ -4,13 +4,14 @@
 const MAX_UPSTREAM_JSON = 16 * 1024 * 1024;
 const MAX_ERROR_BODY = 64 * 1024;
 
+/** Запрос послал браузер: сам он этих заголовков не убирает. */
+export const fromBrowser = (headers) => headers.origin !== undefined || headers.referer !== undefined || Object.keys(headers).some((name) => name.startsWith("sec-fetch-"));
+
 /** Браузер или чужое имя хоста: "host" | "origin", свой запрос — null. */
 export function foreignReason(headers, port) {
   const host = String(headers.host ?? "").toLowerCase();
   if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return "host";
-  if (headers.origin !== undefined || headers.referer !== undefined) return "origin";
-  if (Object.keys(headers).some((name) => name.startsWith("sec-fetch-"))) return "origin";
-  return null;
+  return fromBrowser(headers) ? "origin" : null;
 }
 
 export function readBody(req, maxBytes) {
