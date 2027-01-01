@@ -5,7 +5,8 @@
 //      команда роняет набор, функции супервизора берутся все сразу, а не поимённо;
 //   4–10. сканеры исходников: решения по системе — через console-core/platform/; PowerShell
 //      из Node — полным путём и с windowsPowerShellEnv(); один адрес Bot API; readJson и
-//      pidAlive — в одном месте; пустой catch — с причиной; решения — по коду состояния.
+//      pidAlive — в одном месте; пустой catch — с причиной; решения — по коду состояния;
+//   11–12. размер файла кода; экспорты без потребителей.
 //
 // Отступления, которые ещё не исправлены, записаны здесь же списком исключений, у каждого —
 // причина. Список только сокращается: запись, которая больше ничего не находит, — ошибка.
@@ -491,7 +492,7 @@ test("каждый запуск powershell.exe из Node — с windowsPowerShel
   assert.ok(all.flatMap(([, l]) => l).filter((l) => l.clean).length > 15, "запуски видны");
   const found = new Map(all.map(([f, l]) => [f, l.filter((x) => !x.clean).length]).filter(([, n]) => n));
   const { grew, stale } = ratchet(found, new Map(POWERSHELL_WITHOUT_ENV.map((e) => [e.file, e.count])));
-  assert.deepEqual(grew, [], "запуск powershell.exe — с env: windowsPowerShellEnv(…) (docs/ЭТАЛОН-КОДА.md, «powershell.exe из Node»)");
+  assert.deepEqual(grew, [], "запуск powershell.exe — с env: windowsPowerShellEnv(…) (docs/ЭТАЛОН-КОДА.md, «powershell.exe из Node — с windowsPowerShellEnv()»)");
   assert.deepEqual(stale, [], "запуск переведён — поправить POWERSHELL_WITHOUT_ENV");
   assert.ok(POWERSHELL_WITHOUT_ENV.every((e) => e.why && /^(tests|tools)\//.test(e.file)), "в коде продукта исключений нет; у исключения — причина");
   // Негатив-контроль: вызов, объект запуска и чистые формы.
@@ -714,7 +715,7 @@ test("пустой catch — только с комментарием-причи
   const files = productFiles((f) => isJs(f) || isPs(f));
   const found = new Map(files.map((f) => [f, silentCatches(f, source(f)).length]).filter(([, n]) => n));
   const { grew, stale } = ratchet(found, SILENT_CATCHES);
-  assert.deepEqual(grew, [], "пустой catch — с причиной в комментарии: catch { /* почему можно молчать */ } (docs/ЭТАЛОН-КОДА.md, «Ошибки не глотаются молча»)");
+  assert.deepEqual(grew, [], "пустой catch — с причиной в комментарии: catch { /* почему можно молчать */ } (docs/ЭТАЛОН-КОДА.md, «Ошибка не глотается молча»)");
   assert.deepEqual(stale, [], "причину вписали или ошибку обработали — поправить SILENT_CATCHES");
   assert.deepEqual(silentCatches("x.mjs", "try { a(); } catch {}\np.catch(() => {});\ntry { b(); } catch (e) { }\nq.catch(() => null);"), [1, 2, 3, 4], "негатив-контроль JS");
   assert.deepEqual(silentCatches("x.mjs", "try { a(); } catch { /* нет файла — норма */ }\np.catch(() => {}); // уже закрыт\nconst s = \"catch {}\";\ntry { b(); } catch (e) { log(e); }"), [], "с причиной, в строке и с обработкой — не пустые");
@@ -798,4 +799,50 @@ test(`файл кода продукта — не больше ${MAX_LINES} ст
   assert.equal(lineCount("a\nb"), 2);
   assert.equal(lineCount(""), 0);
   assert.ok(VENDORED("web-panel/vendor/qrcode-generator.cjs") && VENDORED("web-panel/public/xterm.js") && !VENDORED("web-panel/server.mjs"), "чужой код — вне правила");
+});
+
+// --- 12. экспорты без потребителей --------------------------------------------------------------
+//
+// «Экспортируется только то, что зовут снаружи» («Размер и форма модулей»). Мёртв экспорт, имени
+// которого нет ни в одном другом файле продукта и который не нужен и своему файлу: зовёт его только
+// тест или никто. Сверяется имя, а не импорт: файл, назвавший его как угодно (динамический импорт,
+// сценарий PowerShell, строка), — потребитель, поэтому живое мёртвым не назовут.
+const TEST_ONLY_EXPORTS = new Map(Object.entries({
+  "console-core/agent-history.mjs historyKeys": "полный список ключей истории — по нему тест сверяет словари",
+  "console-core/console-input.mjs createConsoleInputs": "ввод в консоли для службы Node на Windows: пока его ведёт супервизор PowerShell",
+  "console-core/paths.mjs claudeChannelsRoot": "песочнице тестов: настоящие каталоги данных, которых тест не должен коснуться",
+  "console-core/platform/process-memory.mjs forTests": "разбор /proc на подставных файлах",
+  "console-core/stop-request.mjs withdrawStop": "отзыв просьбы для службы Node на Windows: пока отзывает супервизор PowerShell",
+  "console-core/timers-console.mjs markConsoleUnclear": "неясный ввод для службы Node на Windows: пока его отмечает супервизор PowerShell",
+}));
+const EXPORT_LIST_RE = /^export\s*\{[^}]*\}(?:\s*from\s*["'][^"']+["'])?;?/gm;
+const EXPORT_RE = /^export\s+(?:async\s+)?(?:function\*?|const|let|class)\s+([\w$]+)/gm;
+
+/** Экспорты без потребителей: sources — Map «файл продукта → текст». Возвращает «файл имя». */
+export function deadExports(sources) {
+  const words = new Map(); // файл → Map «имя → сколько раз»; перечни export { … } — не потребители
+  const holders = new Map(); // имя → в скольких файлах
+  for (const [file, text] of sources) {
+    const code = isJs(file) ? codeOnly(text, { strings: false }).replace(EXPORT_LIST_RE, "") : text;
+    const counts = new Map();
+    for (const [word] of code.matchAll(/[A-Za-z_$][\w$]*/g)) counts.set(word, (counts.get(word) ?? 0) + 1);
+    words.set(file, counts);
+    for (const word of counts.keys()) holders.set(word, (holders.get(word) ?? 0) + 1);
+  }
+  return [...sources].filter(([file]) => isJs(file)).flatMap(([file, text]) => [...codeOnly(text, { strings: false }).matchAll(EXPORT_RE)]
+    .map((m) => m[1]).filter((name) => words.get(file).get(name) === 1 && holders.get(name) === 1).map((name) => `${file} ${name}`));
+}
+
+test("экспорт без потребителей в продукте — удалить вместе с тестом на него; нужные тестам — списком с причиной", () => {
+  const workflows = readdirSync(join(root, ".github", "workflows")).map((name) => `.github/workflows/${name}`);
+  const files = [...productFiles((f) => /\.(mjs|js|cjs|ps1|psm1|cmd|sh|html|iss)$/.test(f) && !VENDORED(f)), ...workflows];
+  const dead = deadExports(new Map(files.map((f) => [f, source(f)])));
+  assert.deepEqual(dead.filter((entry) => !TEST_ONLY_EXPORTS.has(entry)), [], "мёртвый экспорт (docs/ЭТАЛОН-КОДА.md, «Размер и форма модулей»)");
+  assert.deepEqual([...TEST_ONLY_EXPORTS.keys()].filter((entry) => !dead.includes(entry)), [], "исключение больше не нужно — убрать строку");
+  // Негатив-контроль: только объявлен, назван в комментарии, перечислен в чужом export { … } — мёртв.
+  assert.deepEqual(deadExports(new Map([
+    ["a.mjs", "export const gone = 1;\nexport function own() {}\nown();\nexport const used = 2;\nexport const dynamic = 3;\nexport class Listed {}\n"],
+    ["b.mjs", 'import { used } from "./a.mjs"; // gone\nexport { Listed } from "./a.mjs";\nexport const fromPs = (await import("./a.mjs")).dynamic;\n'],
+    ["c.ps1", "node -e 'import(\"./b.mjs\").then((m) => m.fromPs)'"],
+  ])), ["a.mjs gone", "a.mjs Listed"]);
 });

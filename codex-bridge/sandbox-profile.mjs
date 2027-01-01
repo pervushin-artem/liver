@@ -103,14 +103,8 @@ const isFileOnDisk = (path) => { try { return statSync(path).isFile(); } catch {
  * это именно отказ доступа, а не пустота.
  *
  * request — app-server JSON-RPC (method, params) → result. Возвращает
- * { ok, checked, problems } и не бросает: решение принимает вызывающий.
+ * { ok, checked, issues } (проблемы — ключами словаря) и не бросает: решение принимает вызывающий.
  */
-export async function verifyIsolation(options) {
-  const { ok, checked, issues } = await checkIsolation(options);
-  return { ok, checked, problems: issues.map((item) => issueText(item)) };
-}
-
-/** То же, что verifyIsolation, но проблемы — ключами словаря: { ok, checked, issues }. */
 export async function checkIsolation({ request, permissions, workspace, existingPaths, isFile = isFileOnDisk }) {
   const problems = [];
   const denied = deniedPaths(permissions).filter((path) => existingPaths.has(path));

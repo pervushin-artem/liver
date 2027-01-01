@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   CONSOLE_READY_MS, GIVE_UP_MS, PENDING_CAP_BYTES, RELAUNCH_MS, SWEEP_MS, createDurableSchedule, dueVerdicts, handledInSession, isoRoundTrip, jobKey, markJobRun,
-  jobPrompt, mergeDurableSchedule, readScanOffset, readStore, readTranscriptCronJobs, refreshAgentSchedule, runScheduleCommand, selectFirableJobs, sharedTranscriptPath,
+  jobPrompt, mergeDurableSchedule, readStore, readTranscriptCronJobs, refreshAgentSchedule, runScheduleCommand, selectFirableJobs, sharedTranscriptPath,
   storePath, sweepSchedules, writeStore,
 } from "../console-core/durable-schedule.mjs";
 import { translator } from "../console-core/i18n.mjs";
@@ -34,6 +34,8 @@ const wakeupLater = '{"type":"assistant","timestamp":"2026-09-03T04:30:00.000Z",
 const wakeupStop = '{"type":"assistant","timestamp":"2026-09-03T05:00:00.000Z","message":{"content":[{"type":"tool_use","id":"toolu_W3","name":"ScheduleWakeup","input":{"stop":true}}]}}';
 
 const NOW = Date.parse("2026-09-03T12:00:00Z");
+/** Докуда транскрипт разобран — поле файла расписания; PowerShell пишет его с меткой BOM. */
+const readScanOffset = (dir) => (existsSync(storePath(dir)) ? JSON.parse(readFileSync(storePath(dir), "utf8").replace(/^\uFEFF/, "")).scanOffset : 0);
 
 function withDir(run) {
   const dir = mkdtempSync(join(tmpdir(), "durable-schedule-"));

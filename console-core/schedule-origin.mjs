@@ -25,7 +25,6 @@ import { isMain } from "./platform/is-main.mjs";
 import { resolveAgent } from "./timers.mjs";
 
 export const SCHEDULE_TOOLS = Object.freeze(["CronCreate", "ScheduleWakeup"]);
-export const SCHEDULE_TOOL_MATCHER = SCHEDULE_TOOLS.join("|");
 export const ORIGIN_FILE = "schedule-origin.json";
 /** Сколько пометок держать: копия расписания истекает за 7 дней, пометка — за 8. */
 const KEEP = 200;

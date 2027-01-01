@@ -11,9 +11,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { updateAccess } from "./helpers/access.mjs";
 import {
   addAgent, addProject, applyCodexImport, codexAgentStateDir, codexModels, createCodexAgent, emptyConfig,
-  codexTokenPath, hasCodexToken, loadConfig, planCodexImport, readCodexToken, readAccess, readPrompt, removeAgent, saveConfig, updateAccess,
+  codexTokenPath, hasCodexToken, loadConfig, planCodexImport, readCodexToken, readAccess, readPrompt, removeAgent, saveConfig,
   updateAgent, validateConfig, withAllowedUser, withDmPolicy, withGroup, writeCodexToken,
 } from "../console-core/index.mjs";
 import { startServer } from "../web-panel/server.mjs";

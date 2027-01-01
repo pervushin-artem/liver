@@ -10,12 +10,13 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
+import { verifyIsolation } from "./helpers/codex-checks.mjs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import readline from "node:readline";
 
 import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
-import { appServerPermissionArgs, parsePermissions, PERMISSION_PROFILE_ID, verifyIsolation } from "../codex-bridge/sandbox-profile.mjs";
+import { appServerPermissionArgs, parsePermissions, PERMISSION_PROFILE_ID } from "../codex-bridge/sandbox-profile.mjs";
 
 const skip = process.platform !== "linux" ? "только Linux"
   : !existsSync(bundledCodexPath()) ? "нет Codex моста (npm ci в codex-bridge)" : false;

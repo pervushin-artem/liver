@@ -26,7 +26,7 @@ export function createAppServerLifecycle(bridge) {
     reportTrouble, runLifecycleTransition, saveState, sendText, slotNotSaved, stateNotSaved,
   } = late(bridge, "мост Codex");
 
-  // Изоляция проверяется исполнением на каждом старте (см. verifyIsolation): запрет,
+  // Изоляция проверяется исполнением на каждом старте (см. checkIsolation): запрет,
   // которого нет на деле, не должен выглядеть включённым. Провал — мост не стартует,
   // а причина остаётся в launch.log и в state.isolation для панели. client — поднимающийся
   // app-server: ходам он ещё не виден, проверка идёт его собственными запросами.

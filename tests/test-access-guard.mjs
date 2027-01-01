@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import {
-  LOCKOUT_MS, MAX_FAILURES, accessStatus, approvalTarget, approveAccess, approveAccessVerified, beginEnrollment, changeAccessApproved, changeAccessWithCode, changeManyWithCode,
+  LOCKOUT_MS, MAX_FAILURES, accessStatus, approvalTarget, approveAccess, approveAccessVerified, beginEnrollment, changeAccessApproved, changeManyWithCode,
   approvalStore, confirmEnrollment, describeChangeItems, disableAccess, enforceAtLaunch, forgetReach, getApproval, isEnrolled, readPending, readProjection, readReach, renderText, restrictToCurrentUser, revertAccess,
   KINDS, snapshotAll, verifyCode, writeApproval,
 } from "../console-core/guard.mjs";
@@ -23,6 +23,8 @@ import { translator } from "../console-core/i18n.mjs";
 import { withAllowedUser, withGroup, withoutAllowedUser, withoutGroup } from "../console-core/access.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+/** Одно изменение с кодом — как его делает guard-cli grant с одним агентом. */
+const changeAccessWithCode = (kind, id, code, transform, options) => changeManyWithCode([{ kind, id, transform }], code, options)[0];
 const OWNER = "1001";
 const STRANGER = "6666";
 const TOKEN = "123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";

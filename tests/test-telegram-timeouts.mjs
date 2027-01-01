@@ -10,7 +10,7 @@ import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { LONG_POLL_GRACE_MS, NO_TIMEOUTS, TELEGRAM_API, attemptTimeout, createTelegramApi } from "../console-core/telegram-api.mjs";
+import { LONG_POLL_GRACE_MS, TELEGRAM_API, attemptTimeout, createTelegramApi } from "../console-core/telegram-api.mjs";
 import { createBridgeTelegramApi } from "../codex-bridge/telegram-client.mjs";
 import { Secretary } from "../secretary-bridge/bridge.mjs";
 import { DEFAULT_CONFIG } from "../secretary-bridge/schedule.mjs";
@@ -85,9 +85,9 @@ test("мост Codex: зависший Bot API — каждая попытка �
 test("мост Codex берёт клиент со сроками, а не свой без сроков", () => {
   const bridge = readFileSync(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8");
   assert.match(bridge, /const tg = createBridgeTelegramApi\(token, /);
-  assert.doesNotMatch(bridge, /NO_TIMEOUTS|createTelegramApi\(/, "второго клиента у моста нет");
+  assert.doesNotMatch(bridge, /createTelegramApi\(/, "второго клиента у моста нет");
   const secretary = readFileSync(new URL("../secretary-bridge/bridge.mjs", import.meta.url), "utf8");
-  assert.doesNotMatch(secretary, /NO_TIMEOUTS|timeouts:/);
+  assert.doesNotMatch(secretary, /timeouts:/);
 });
 
 test("секретарь: зависший Bot API — опрос обрывается сроком дольше своих 50 с, а не висит", { timeout: 20_000 }, async () => {
@@ -118,7 +118,7 @@ test("негатив-контроль: клиент без сроков срок
   await withTimeoutsOnArrival({}, async (asked) => {
     let signal = "нет вызова";
     const fetchImpl = async (_url, init) => { signal = init.signal; return new Response(JSON.stringify({ ok: true, result: [] })); };
-    await createTelegramApi("1:test", { fetchImpl, timeouts: NO_TIMEOUTS }).call("getUpdates", { timeout: 25 });
+    await createTelegramApi("1:test", { fetchImpl, timeouts: { call: 0 } }).call("getUpdates", { timeout: 25 });
     assert.equal(signal, undefined);
     assert.deepEqual(asked, []);
   });

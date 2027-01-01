@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { MOTION_KINDS, SPOKEN_KINDS, motionNote, prepareMotion, sheetPathFor } from "../console-core/motion-note.mjs";
+import { SPOKEN_KINDS, motionNote, prepareMotion, sheetPathFor } from "../console-core/motion-note.mjs";
 import {
   MOTION_MARK, applyAccessPatch, applyAlbumPatch, applyCaptionPatch, applyFloodPatch, applyInboundPatch, applyMotionPatch, applyPermissionPatch, applyReplyPatch, applyVideoPatch, applyVoicePatch,
 } from "../console-core/plugin-reply-patch.mjs";
@@ -26,7 +26,6 @@ test("пометка: кадры по порядку, путь к листу и 
   assert.match(motionNote({ clip: "/in/a.mp4", sheet: null }), /^\[ролик — кадры собрать не вышло\. Сам ролик: \/in\/a\.mp4/);
   assert.equal(sheetPathFor("C:\\in\\a.mp4"), "C:\\in\\a-frames.png");
   assert.equal(sheetPathFor("inbox/v-video_note"), "inbox/v-video_note-frames.png", "без расширения — дописывается");
-  assert.deepEqual(MOTION_KINDS, ["animation", "video", "video_note"]);
   assert.ok(SPOKEN_KINDS.includes("video_note") && !SPOKEN_KINDS.includes("video"), "речь расшифровывается у кружка, не у видео");
 });
 

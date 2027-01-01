@@ -16,7 +16,7 @@ import {
   FOREIGN_LOG_FILE, FOREIGN_WINDOW_MS, KEEP_ENTRIES, cleanName, readForeignLog, createForeignLog, foreignOrigin, hasForeign, isOwnerMessage, mergeOrigin, provenanceLine, splitProvenance,
 } from "../console-core/foreign-log.mjs";
 import { agentKey } from "../console-core/timers.mjs";
-import { ORIGIN_FILE, SCHEDULE_TOOL_MATCHER, preToolOutput, scheduleOriginMap } from "../console-core/schedule-origin.mjs";
+import { ORIGIN_FILE, SCHEDULE_TOOLS, preToolOutput, scheduleOriginMap } from "../console-core/schedule-origin.mjs";
 import { SCHEDULE_HOOK_MATCHER, claudeSessionSettings } from "../console-core/agent-session.mjs";
 import { jobPrompt, mergeDurableSchedule, readStore, refreshAgentSchedule } from "../console-core/durable-schedule.mjs";
 import { addTimer, fireNow, formatPrompt, listTimers, updateTimer } from "../console-core/timers.mjs";
@@ -358,16 +358,16 @@ test("пометка, слияние и строка: без сообщений 
 });
 
 test("хуки сессии: PreToolUse на свои расписания у Linux, macOS и Windows — тот же инструмент", () => {
-  assert.equal(SCHEDULE_HOOK_MATCHER, SCHEDULE_TOOL_MATCHER);
+  assert.equal(SCHEDULE_HOOK_MATCHER, SCHEDULE_TOOLS.join("|"));
   const s = sandbox();
   try {
     const settings = claudeSessionSettings(loadConfig(join(s.env.AGENT_CONSOLE_HOME, "config.json")), "mail", { env: s.env, platform: "linux" });
     const [entry] = settings.hooks.PreToolUse;
-    assert.equal(entry.matcher, SCHEDULE_TOOL_MATCHER);
+    assert.equal(entry.matcher, SCHEDULE_HOOK_MATCHER);
     assert.match(entry.hooks[0].command, /schedule-origin\.mjs' pretool --agent mail --home /);
   } finally { s.done(); }
   const ps = readFileSync(join(root, "panel", "agent-timer-hooks.ps1"), "utf8");
-  assert.ok(ps.includes(`matcher = '${SCHEDULE_TOOL_MATCHER}'`));
+  assert.ok(ps.includes(`matcher = '${SCHEDULE_HOOK_MATCHER}'`));
   assert.match(ps, /console-core\\schedule-origin\.mjs'\)\), \$AgentId/);
   const read = (path) => readFileSync(join(root, path), "utf8");
   assert.match(read("agents/claude/launch.ps1"), /\$env:AGENT_CONSOLE_FOREIGN_LOG_MODULE = Join-Path \$repoRoot 'console-core\\foreign-log\.mjs'/);

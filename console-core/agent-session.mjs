@@ -22,7 +22,7 @@ const TIMER_HOOK_SECONDS = 1_900_000;
 // Аргумент команды для оболочки — console-core/platform/shell.mjs; здесь — для прежних импортов.
 export { shellArg };
 
-/** Инструменты хука PreToolUse — SCHEDULE_TOOL_MATCHER из schedule-origin.mjs (сверяет тест). */
+/** Инструменты хука PreToolUse — SCHEDULE_TOOLS из schedule-origin.mjs через «|» (сверяет тест). */
 export const SCHEDULE_HOOK_MATCHER = "CronCreate|ScheduleWakeup";
 
 // flags — флаги Node перед скриптом (у слушателя таймеров — timer-listener-flags.mjs).

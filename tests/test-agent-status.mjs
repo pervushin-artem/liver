@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import {
-  AGENT_STATES, NAVIGATION_KEYS, PANEL_ACTIONS, agentLogTail, claudeTranscriptEntries, codexRolloutEntries,
+  AGENT_STATES, PANEL_ACTIONS, agentLogTail, claudeTranscriptEntries, codexRolloutEntries,
   commandsDir, enqueueCommand, ensureSupervisor, maskSecrets, parseAgentKey, readFleetStatus, resultsDir,
   statusPath, summarizeStates, supervisorLaunchCommand, validateCommand,
 } from "../console-core/index.mjs";
@@ -109,7 +109,7 @@ test("действия супервизора, клавиши консоли и 
   // Клавиши: сама консоль обрабатывает только навигацию, остальное — через каталог.
   const loop = launchAll.slice(launchAll.indexOf("switch ([string]$key.Key)"));
   const own = new Set([...loop.slice(0, loop.indexOf("default {")).matchAll(/^\s{16}'([A-Za-z]+)'\s*\{/gm)].map((m) => m[1]));
-  assert.deepEqual([...own].sort(), [...NAVIGATION_KEYS].sort());
+  assert.deepEqual([...own].sort(), JSON.parse(readFileSync(join(root, "console-core", "panel-actions.json"), "utf8")).navigationKeys.sort());
   assert.match(loop, /Resolve-ConsoleKeyAction \(\[string\]\$key\.Key\)/);
   // Клавиша есть у каждого действия, КРОМЕ действий чата: строк чатов в консоли нет
   // (docs/ЧАТЫ.md), их кнопки — только в вебе. Равенством, а не «у кого-то есть».

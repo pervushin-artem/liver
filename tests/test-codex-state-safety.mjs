@@ -14,9 +14,10 @@ import readline from "node:readline";
 import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
 import { appServerPermissionArgs, parsePermissions, PERMISSION_PROFILE_ID } from "../codex-bridge/sandbox-profile.mjs";
 import { PROJECT_READONLY_DIRS } from "../console-core/isolation.mjs";
-import { assertNoPlantedLinks, makeDirCommand, verifyWriteLimits } from "../codex-bridge/state-safety.mjs";
+import { assertNoPlantedLinks, makeDirCommand } from "../codex-bridge/state-safety.mjs";
 import { codexElevatedSandbox, codexIsolationPlan } from "../console-core/isolation.mjs";
 import { bridgeSource } from "./helpers/bridge-source.mjs";
+import { verifyWriteLimits } from "./helpers/codex-checks.mjs";
 
 function withState(run) {
   const root = mkdtempSync(join(tmpdir(), "state-safety-"));

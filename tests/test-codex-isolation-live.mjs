@@ -25,8 +25,9 @@ import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import test from "node:test";
 
+import { verifyIsolation } from "./helpers/codex-checks.mjs";
 import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
-import { appServerPermissionArgs, parsePermissions, PERMISSION_PROFILE_ID, verifyIsolation } from "../codex-bridge/sandbox-profile.mjs";
+import { appServerPermissionArgs, parsePermissions, PERMISSION_PROFILE_ID } from "../codex-bridge/sandbox-profile.mjs";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
 const codex = bundledCodexPath();

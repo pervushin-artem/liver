@@ -12,7 +12,7 @@
 // - без 2FA плагин перечитывает файл на каждом сообщении; с 2FA лаунчер ставит
 //   ему TELEGRAM_ACCESS_MODE=static, и изменение действует со следующего запуска;
 // - менять списки — через guard.mjs (changeAccessApproved): второй фактор и
-//   одобренная копия; прямой updateAccess оставлен для тестов и переезда.
+//   одобренная копия.
 //
 // БЕЗОПАСНОСТЬ. Каждый, кто попал в allowFrom (лички или группы), командует
 // агентом с ЕГО полными правами. Ответ «yes xxxxx» текстом плагин принимает от
@@ -29,10 +29,6 @@ import { TextError, translator } from "./i18n.mjs";
 import { normalizeGroupId, normalizeUserId } from "./ids.mjs";
 
 export const DM_POLICIES = ["pairing", "allowlist", "disabled"];
-// Мост Codex (codex-bridge/telegram-access.mjs) читает тот же формат, но умеет
-// меньше плагина: только личку и только список допущенных. Спаривания у него нет
-// (посторонний не получит кода), групп тоже (сообщения не из лички он отвергает).
-export const CODEX_DM_POLICIES = engineOf("codex").dmPolicies;
 
 export function accessPath(stateDir) {
   return join(stateDir, "access.json");
@@ -117,14 +113,6 @@ export function checkAccessForEngine(engine, access) {
       if (!Array.isArray(group?.allowFrom) || group.allowFrom.length === 0) throw new TextError("registry.access.weak_open_group", { id });
     }
   }
-}
-
-/** Прочитать — преобразовать — записать атомарно. */
-export function updateAccess(stateDir, transform, { engine = "claude" } = {}) {
-  const next = transform(readAccess(stateDir, { engine }));
-  checkAccessForEngine(engine, next);
-  writeAccess(stateDir, next);
-  return next;
 }
 
 /**

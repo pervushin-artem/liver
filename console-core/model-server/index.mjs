@@ -75,8 +75,6 @@ const intIn = (value, min, max, fallback) => (Number.isInteger(value) && value >
 
 /** Версия текста согласия DeepSeek: новый текст — новое согласие (старое не считается). */
 export const CONSENT_VERSION = 1;
-/** Адрес DeepSeek по умолчанию и единственный, что принимается в живой работе. */
-export const DEEPSEEK_BASE_URL = "https://api.deepseek.com";
 
 /**
  * Раздел "deepseek" настройки (облачная модель по ключу, console-core/deepseek.mjs): включён ли
@@ -198,12 +196,6 @@ function externalFields(raw) {
     modelSize: Number.isSafeInteger(raw.modelSize) && raw.modelSize > 0 ? raw.modelSize : null,
     modelMtimeMs: Number.isFinite(raw.modelMtimeMs) ? raw.modelMtimeMs : null,
   };
-}
-
-/** Включены ли локальные модели. Дёшево: без файла — сразу нет. */
-export function localModelsEnabled(env = process.env) {
-  try { statSync(configFile(env)); } catch { return false; }
-  return readConfig(env)?.enabled === true;
 }
 
 /** Нужен ли демон: включены локальные модели или DeepSeek (его шлюз живёт в том же демоне). */

@@ -69,7 +69,6 @@ export class TelegramError extends Error {
  * держало мост Codex и секретаря навсегда. 0 — без срока (только тесты).
  */
 export const DEFAULT_TIMEOUTS = Object.freeze({ call: 30_000, upload: 600_000, album: 600_000, download: 120_000 });
-export const NO_TIMEOUTS = Object.freeze({ call: 0, upload: 0, album: 0, download: 0 });
 
 /**
  * getUpdates — длинный опрос: Telegram держит ответ до payload.timeout секунд. Срок попытки —

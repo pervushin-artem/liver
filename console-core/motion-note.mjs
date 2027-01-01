@@ -16,9 +16,6 @@ import { FRAME_COUNT, MAX_MOTION_BYTES, makeFrameSheet } from "./motion-frames.m
 import { isMain } from "./platform/is-main.mjs";
 export { FRAME_COUNT, MAX_MOTION_BYTES };
 
-/** Виды вложений, у которых есть сам ролик (стикер — только видео-стикер, решает вызывающий). */
-export const MOTION_KINDS = ["animation", "video", "video_note"];
-
 /** Голос в ролике расшифровывается только у кружка: у видео и GIF звук — чаще фон, а не речь. */
 export const SPOKEN_KINDS = ["voice", "audio", "video_note"];
 

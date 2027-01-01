@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   CODEX_PROVIDER_LIMITS, CONTROL_PIPE_HOST, DAEMON_SCRIPT, controlEndpoint, ModelServerError, agentsFile, cacheRamFor, configFile, controlRequest, engineArgs, engineFile,
-  ensureModelServer, issueAgentKey, localModelsEnabled, logFile, modelServerStatus, readConfig, readModelServer, sleepSecondsFor,
+  ensureModelServer, issueAgentKey, logFile, modelServerStatus, readConfig, readModelServer, sleepSecondsFor,
   stateFile, stopModelServer, threadsFor, tokenFile, verifyEngine,
 } from "../console-core/model-server/index.mjs";
 import { kindOfLine } from "../console-core/model-server/engine.mjs";
@@ -188,7 +188,7 @@ test("нет настройки — локальные модели выключ
   let spawned = 0;
   const spawnImpl = () => { spawned++; return { once() {}, unref() {} }; };
   assert.equal(readConfig(s.env), null);
-  assert.equal(localModelsEnabled(s.env), false);
+  assert.equal(modelServerWanted(s.env), false);
   assert.equal(ensureModelServer(s.env, { spawnImpl }), "disabled");
   s.writeConfig({ enabled: false });
   assert.equal(ensureModelServer(s.env, { spawnImpl }), "disabled");
@@ -197,7 +197,7 @@ test("нет настройки — локальные модели выключ
   assert.equal(ensureModelServer(s.env, { spawnImpl }), "disabled");
   for (const bad of [{ engine: "../escape" }, { model: "..\\x.gguf" }, { template: "../../etc" }, { engine: null }]) {
     s.writeConfig(bad);
-    assert.equal(localModelsEnabled(s.env), false, JSON.stringify(bad));
+    assert.equal(modelServerWanted(s.env), false, JSON.stringify(bad));
   }
   assert.equal(spawned, 0);
   s.writeConfig();

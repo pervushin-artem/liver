@@ -33,7 +33,6 @@ import { pidAlive } from "../console-core/platform/processes.mjs";
 
 const run = promisify(execFile);
 export const HOST_DIR = dirname(fileURLToPath(import.meta.url));
-export const RUNTIME_ROOT = join(HOST_DIR, "runtime");
 const READY = ".ready";
 
 /** Есть ли держатель консолей на этой системе вообще. */

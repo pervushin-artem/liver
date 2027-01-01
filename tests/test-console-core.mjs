@@ -9,10 +9,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
+import { updateAccess } from "./helpers/access.mjs";
 import {
   accessRisks, accessWarnings, addAgent, addProject, createClaudeAgent, emptyConfig, hasBotToken, idFromName, idProblem,
   isValidId, loadConfig, normalizeConfig, normalizeGroupId, readAccess, readBotToken, readPrompt, saveConfig,
-  updateAccess, updateAgent, updateProject, validateConfig, withAllowedUser, withGroup, withoutAllowedUser,
+  updateAgent, updateProject, validateConfig, withAllowedUser, withGroup, withoutAllowedUser,
   withoutGroup, writeBotToken, writePrompt, consoleHome, agentStateDir,
 } from "../console-core/index.mjs";
 

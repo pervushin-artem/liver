@@ -21,7 +21,7 @@ import {
 } from "../console-core/model-gateway/chat-completions.mjs";
 import {
   CONSENT_VERSION, costOf, deepseekAgentModel, deepseekKeyPath, deepseekSettings, enableDeepseek, forgetDeepseekAgent, hasDeepseekKey, isPeak,
-  isPlausibleDeepseekKey, openDeepseekKey, openDeepseekKeyAsync, readDeepseekCatalog, recordDeepseekConsent, removeDeepseekKey, setDeepseekCap, writeDeepseekKey,
+  isPlausibleDeepseekKey, openDeepseekKeyAsync, readDeepseekCatalog, recordDeepseekConsent, removeDeepseekKey, setDeepseekCap, writeDeepseekKey,
 } from "../console-core/deepseek.mjs";
 import { ENGINE_TABLE, engineOf } from "../console-core/engines.mjs";
 import { modelIssue } from "../console-core/config.mjs";
@@ -240,7 +240,7 @@ function tempHome(t) {
 test("ключ: в каталоге консоли, зашифрован (Windows) или 0600 (posix), неверный вид — отказ без самого ключа в тексте", async (t) => {
   const { env } = tempHome(t);
   assert.equal(hasDeepseekKey({ env }), false);
-  assert.equal(openDeepseekKey({ env }), "");
+  assert.equal(await openDeepseekKeyAsync({ env }), "");
   assert.throws(() => writeDeepseekKey("not-a-key-but-secret-text", { env }), (e) => e.key === "deepseek.key.bad_format" && !String(e.message).includes("secret-text"));
   writeDeepseekKey(KEY, { env });
   const path = deepseekKeyPath({ env });
@@ -248,7 +248,6 @@ test("ключ: в каталоге консоли, зашифрован (Window
   assert.equal(hasDeepseekKey({ env }), true);
   if (process.platform === "win32") assert.ok(!readFileSync(path, "utf8").includes(KEY), "на Windows — DPAPI, не открытым текстом");
   else assert.equal(statSync(path).mode & 0o077, 0, "0600");
-  assert.equal(openDeepseekKey({ env }), KEY);
   assert.equal(await openDeepseekKeyAsync({ env }), KEY, "демон читает тот же ключ, не останавливая процесс");
   removeDeepseekKey({ env });
   assert.equal(hasDeepseekKey({ env }), false);

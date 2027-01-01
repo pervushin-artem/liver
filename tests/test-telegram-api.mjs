@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import test from "node:test";
 
 import {
-  DEFAULT_TIMEOUTS, NO_TIMEOUTS, TELEGRAM_API, TelegramError, apiBaseFromEnv, assertBotToken, createTelegramApi, hideToken,
+  DEFAULT_TIMEOUTS, TELEGRAM_API, TelegramError, apiBaseFromEnv, assertBotToken, createTelegramApi, hideToken,
 } from "../console-core/telegram-api.mjs";
 import { isConnectFailure, isNetworkFailure } from "../console-core/telegram-delivery.mjs";
 
@@ -72,7 +72,7 @@ test("ошибка сети с адресом в тексте — токен с�
   assert.equal(hideToken(`x ${TOKEN} y ${TOKEN}`, TOKEN), "x ••• y •••");
 });
 
-test("срок: зависший запрос обрывается; NO_TIMEOUTS — без срока; свой signal и срок действуют вместе", async () => {
+test("срок: зависший запрос обрывается; 0 — без срока; свой signal и срок действуют вместе", async () => {
   // Таймер AbortSignal.timeout не держит процесс — «зависший» запрос держит его сам до обрыва.
   const hang = (_, init) => new Promise((_, reject) => {
     const alive = setInterval(() => {}, 1000);
@@ -95,10 +95,10 @@ test("срок: зависший запрос обрывается; NO_TIMEOUTS 
   assert.equal((await stopped)?.message, "остановка", "остановка — сразу, не дожидаясь срока");
 
   let signal = "unset";
-  await createTelegramApi(TOKEN, { fetchImpl: async (_, init) => { signal = init.signal; return json(200, { ok: true, result: true }); }, timeouts: NO_TIMEOUTS }).call("getMe");
+  await createTelegramApi(TOKEN, { fetchImpl: async (_, init) => { signal = init.signal; return json(200, { ok: true, result: true }); }, timeouts: { call: 0 } }).call("getMe");
   assert.equal(signal, undefined, "без срока (только тесты) — без сигнала");
   const own = new AbortController();
-  await createTelegramApi(TOKEN, { fetchImpl: async (_, init) => { signal = init.signal; return json(200, { ok: true, result: true }); }, timeouts: NO_TIMEOUTS }).call("getMe", {}, { signal: own.signal });
+  await createTelegramApi(TOKEN, { fetchImpl: async (_, init) => { signal = init.signal; return json(200, { ok: true, result: true }); }, timeouts: { call: 0 } }).call("getMe", {}, { signal: own.signal });
   assert.equal(signal, own.signal, "без срока — только свой signal");
   assert.deepEqual(DEFAULT_TIMEOUTS, { call: 30_000, upload: 600_000, album: 600_000, download: 120_000 });
 });

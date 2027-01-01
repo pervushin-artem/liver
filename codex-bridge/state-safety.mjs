@@ -5,14 +5,14 @@
 //
 // До этой правки весь state был доступен на запись, поэтому при старте проверяется:
 // 1. не осталось ли подложенных ссылок (assertNoPlantedLinks);
-// 2. действует ли запрет записи — исполнением команды под песочницей (verifyWriteLimits):
+// 2. действует ли запрет записи — исполнением команды под песочницей (checkWriteLimits):
 //    на Windows прежнее разрешение могло остаться в правах папки.
 
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
 
-import { PERMISSION_PROFILE_ID, issue, issueText } from "./sandbox-profile.mjs";
+import { PERMISSION_PROFILE_ID, issue } from "./sandbox-profile.mjs";
 import { makeDirCommand } from "../console-core/platform/shell.mjs";
 
 // Папки, куда мост пишет сам. В outbox пишет агент, и мост туда не пишет ничего.
@@ -64,13 +64,8 @@ export { makeDirCommand };
  * Под песочницей запись в protectedDir не проходит, а в writableDir проходит. Второе —
  * контроль: иначе «не записалось» могло бы значить, что команды вообще не исполняются.
  * Решает наличие папки на диске, а не только код команды. writableDir = "" — песочница
- * только для чтения. Возвращает список проблем и не бросает.
+ * только для чтения. Возвращает список проблем — ключами словаря ({ key, params }) — и не бросает.
  */
-export async function verifyWriteLimits(options) {
-  return (await checkWriteLimits(options)).map((item) => issueText(item));
-}
-
-/** То же, что verifyWriteLimits, но проблемы — ключами словаря ({ key, params }). */
 export async function checkWriteLimits({ request, workspace, protectedDirs, writableDir, sandboxPolicy = null }) {
   const problems = [];
   const errorText = (error) => (error instanceof Error ? error.message : String(error));

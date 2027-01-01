@@ -104,8 +104,6 @@ function loadStore(stateDir, { repair = false, onCorrupt = () => {} } = {}) {
 }
 
 export const readStore = (stateDir) => loadStore(stateDir).jobs;
-/** Докуда транскрипт уже разобран; хранится в том же файле, что и задания. */
-export const readScanOffset = (stateDir) => loadStore(stateDir).scanOffset;
 
 /** Через временный файл: обрыв записи оставил бы расписание нечитаемым. */
 export function writeStore(stateDir, jobs, scanOffset = 0) {

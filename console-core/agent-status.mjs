@@ -28,7 +28,6 @@ export const AGENT_STATES = Object.freeze(readJsonRequired(join(here, "agent-sta
 const ACTION_CATALOG = readJsonRequired(join(here, "panel-actions.json"));
 /** Каталог действий пульта: [{ id, scope, label, consoleKeys }]. */
 export const PANEL_ACTIONS = Object.freeze(ACTION_CATALOG.actions.map((a) => Object.freeze({ ...a })));
-export const NAVIGATION_KEYS = Object.freeze([...ACTION_CATALOG.navigationKeys]);
 // Виды строк флота: движки таблицы (engines.json) и секретарь.
 export const AGENT_KINDS = Object.freeze([...ENGINES, "secretary"]);
 

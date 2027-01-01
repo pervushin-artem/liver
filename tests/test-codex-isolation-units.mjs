@@ -10,8 +10,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { verifyIsolation } from "./helpers/codex-checks.mjs";
 import { createAccessGate } from "../codex-bridge/telegram-access.mjs";
-import { appServerPermissionArgs, checkIsolation, deniedPaths, issueText, listCommand, parsePermissions, readCommand, verifyIsolation } from "../codex-bridge/sandbox-profile.mjs";
+import { appServerPermissionArgs, checkIsolation, deniedPaths, issueText, listCommand, parsePermissions, readCommand } from "../codex-bridge/sandbox-profile.mjs";
 import { TextError, messageOf, translator } from "../console-core/i18n.mjs";
 import { bridgeFile, bridgeSource } from "./helpers/bridge-source.mjs";
 import {

@@ -25,7 +25,7 @@ import {
   CODEX_EFFORTS, DEFAULT_CLAUDE_MODEL, DEFAULT_CODEX_MODEL, ENGINES as CONFIG_ENGINES, addAgent, checkChatRouting, defaultModelFor,
   effortIssue, emptyConfig, modelIssue, normalizeConfig, promptTemplate, updateAgent, validateConfig,
 } from "../console-core/config.mjs";
-import { CODEX_DM_POLICIES, DM_POLICIES, checkAccessForEngine, readAccess } from "../console-core/access.mjs";
+import { DM_POLICIES, checkAccessForEngine, readAccess } from "../console-core/access.mjs";
 import { chatLogRoot } from "../console-core/chat-log.mjs";
 import { limitService } from "../console-core/usage-limit.mjs";
 import { panelKeyOf, switchedRecord } from "../console-core/engine-switch.mjs";
@@ -99,7 +99,7 @@ test("claude и codex: значения таблицы — прежнее пов
   // Доступ (access.mjs): дефолт пустого файла, политики, группы.
   assert.equal(readAccess(join(tmpdir(), "нет-такого-каталога-engines"), { engine: "claude" }).dmPolicy, "pairing");
   assert.equal(readAccess(join(tmpdir(), "нет-такого-каталога-engines"), { engine: "codex" }).dmPolicy, "allowlist");
-  assert.deepEqual([...CODEX_DM_POLICIES], ["allowlist", "disabled"]);
+  assert.deepEqual([...engineOf("codex").dmPolicies], ["allowlist", "disabled"]);
   const groups = { dmPolicy: "allowlist", allowFrom: [], groups: { "-100": {} } };
   assert.doesNotThrow(() => checkAccessForEngine("claude", groups));
   assert.doesNotThrow(() => checkAccessForEngine("claude", { dmPolicy: "pairing", groups: {} }));

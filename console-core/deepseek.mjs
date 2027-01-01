@@ -15,7 +15,7 @@ import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readF
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { dpapiProtect, dpapiUnprotect, dpapiUnprotectAsync } from "./codex-token.mjs";
+import { dpapiProtect, dpapiUnprotectAsync } from "./codex-token.mjs";
 import { readJsonRequired, writeFileAtomic } from "./fsutil.mjs";
 import { TextError } from "./i18n.mjs";
 import { isValidId } from "./ids.mjs";
@@ -110,18 +110,9 @@ export function writeDeepseekKey(key, { env = process.env, platform = process.pl
   return true;
 }
 
-/** Ключ открытым текстом — ТОЛЬКО для демона сервера моделей. Нет или не вышло — "". */
-export function openDeepseekKey({ env = process.env, platform = process.platform, powershell } = {}) {
-  const path = deepseekKeyPath({ env, platform });
-  if (!secretsViaDpapi(platform)) { try { return readPosixKey(path); } catch { return ""; } }
-  if (!hasDeepseekKey({ env, platform })) return "";
-  const key = dpapiUnprotect(readFileSync(path, "ascii"), { env, ...(powershell ? { powershell } : {}) });
-  return isPlausibleDeepseekKey(key) ? key : "";
-}
-
 /**
- * То же, что openDeepseekKey, без остановки процесса (DPAPI на Windows — через PowerShell, до
- * минуты): так читает ключ демон, у которого в это время работают шлюзы.
+ * Ключ открытым текстом — ТОЛЬКО для демона сервера моделей. Нет или не вышло — "". Без остановки
+ * процесса (DPAPI на Windows — через PowerShell, до минуты): у демона в это время работают шлюзы.
  */
 export async function openDeepseekKeyAsync({ env = process.env, platform = process.platform, powershell } = {}) {
   const path = deepseekKeyPath({ env, platform });
