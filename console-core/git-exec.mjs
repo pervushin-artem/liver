@@ -47,7 +47,7 @@ const NETWORK_RE = new RegExp([
   "failed to connect", "couldn't connect", "connection (timed out|refused|reset|was reset|aborted)", "operation timed out",
   "timeout was reached", "timed out", "network is unreachable", "no route to host", "\\bssl", "\\btls\\b", "schannel", "gnutls",
   "certificate", "recv failure", "send failure", "empty reply", "transfer closed", "http/2 stream", "early eof",
-  "remote end hung up", "rpc failed", "unexpected disconnect", "proxy", "returned error: 5\\d\\d",
+  "remote end hung up", "rpc failed", "failure when receiving", "failed sending data", "operation too slow", "getaddrinfo", "unexpected disconnect", "proxy", "returned error: 5\\d\\d",
 ].join("|"), "i");
 
 /** Сбой git из-за сети (нет связи, прокси, TLS, предел времени), а не из-за самой копии. */

@@ -99,7 +99,7 @@ test("установка не закончена: панель доделыва�
   const timers = { set: (fn, ms) => { delays.push(ms); return 1; }, clear: () => {} };
   let online = false;
   const installed = [];
-  const auto = createAutoUpdater({ env, timers, check: async () => (online ? info() : { failed: true }), install: async (t) => { installed.push(t); } });
+  const auto = createAutoUpdater({ env, timers, check: async () => (online ? info() : { failed: true, offline: true }), install: async (t) => { installed.push(t); } });
   assert.equal(auto.enabled(), false);
   auto.start();
   assert.deepEqual(delays, [5_000], "сразу после запуска, а не через минуту");
@@ -141,7 +141,7 @@ test("установка не доделалась не из-за сети — �
 test("конец установки: пометка снимается только при успехе; нет сети — «offline»", () => withHome(async (home) => {
   const { finishInstall, installPending } = await import("../console-core/install-finish.mjs");
   const env = { AGENT_CONSOLE_HOME: home };
-  const offline = { checkForUpdate: async () => { throw new Error("could not resolve host"); }, applyUpdate: async () => assert.fail("не ставить") };
+  const offline = { checkForUpdate: async () => { throw Object.assign(new Error("could not resolve host"), { offline: true }); }, applyUpdate: async () => assert.fail("не ставить") };
   assert.equal((await finishInstall({ env, update: offline })).reason, "offline");
   assert.equal(installPending(env), true);
   const applied = [];
@@ -253,6 +253,19 @@ test("«нет связи» помнится 10 минут, а не сутки; 
   world.time += 23 * 3600_000;
   await view();
   assert.equal(world.checks, 3);
+}));
+
+test("неизвестный сбой проверки — не «нет связи»: причина видна, частых повторов нет, незаконченная установка ждёт сутки", () => withHome(async (home) => {
+  const { finishInstall } = await import("../console-core/install-finish.mjs");
+  const broken = () => Promise.reject(new Error("index file corrupt"));
+  const { world, update, view } = serverUpdate(home, broken);
+  update.startAutoUpdate();
+  const shown = await view();
+  assert.deepEqual([shown.failed, shown.offline, shown.error], [true, false, "index file corrupt"]);
+  world.time += 23 * 3600_000;
+  await view();
+  assert.deepEqual([world.checks, world.armed], [1, []]);
+  assert.equal((await finishInstall({ env: { AGENT_CONSOLE_HOME: home }, update: { checkForUpdate: broken } })).reason, "failed");
 }));
 
 test("проверки разом — один запрос к GitHub на всех, и на кнопку тоже; после неё кнопка спрашивает заново", () => withHome(async (home) => {

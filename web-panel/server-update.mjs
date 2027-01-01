@@ -35,10 +35,10 @@ export function createUpdate({ env, clock, tr }, { updater, restartAfterUpdate, 
   async function checkOnce() {
     try { return await updater.check({ fetch: true }); }
     catch (error) {
-      // offline: false — GitHub ответил, но git отказал (метка, права на папку): причина словами
-      // панели, повтор через сутки; иначе — «нет связи с GitHub» (update.mjs fetchUpdates), повтор скоро.
+      // offline: true — нет связи с GitHub (говорит только update.mjs fetchUpdates), повтор скоро. Всё
+      // иное (метка, права на папку, неизвестный сбой) само не пройдёт: причина словами, повтор через сутки.
       const key = typeof error?.key === "string" ? { errorKey: error.key, errorParams: error.params ?? {} } : {};
-      return { supported: true, current: currentVersion(), latest: null, available: false, notes: "", target: null, failed: true, offline: error?.offline !== false, error: messageOf(error, panelTranslator(env)), ...key };
+      return { supported: true, current: currentVersion(), latest: null, available: false, notes: "", target: null, failed: true, offline: error?.offline === true, error: messageOf(error, panelTranslator(env)), ...key };
     }
   }
   async function updateView(force) {
@@ -54,7 +54,7 @@ export function createUpdate({ env, clock, tr }, { updater, restartAfterUpdate, 
     return withAuto(await checking.result);
   }
   function remember(value) {
-    const offline = value.failed === true && value.offline;
+    const offline = value.failed === true && value.offline === true;
     updateCache = { at: clock(), ttl: offline ? OFFLINE_TTL_MS : UPDATE_TTL_MS, value };
     if (offline) retryWhenOnline();
   }

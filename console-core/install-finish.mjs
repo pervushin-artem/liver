@@ -61,7 +61,7 @@ export async function finishInstall({ env = process.env, update } = {}) {
   let info;
   try { info = await checkForUpdate({ fetch: true }); }
   catch (error) {
-    if (error?.offline === false) return failed(error);
+    if (error?.offline !== true) return failed(error);
     return { ok: false, reason: "offline", error: text(error) };
   }
   // Не клон или git папку не читает (чужой владелец — «dubious ownership»): «готово» было бы

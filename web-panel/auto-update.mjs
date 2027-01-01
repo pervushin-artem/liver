@@ -53,7 +53,7 @@ export function createAutoUpdater({ env = process.env, check, install, busy = ()
    */
   async function finishInstall(info) {
     // Не из-за сети: fetch отказал (метка, права) или git не читает папку — как у install-finish.mjs.
-    const refused = info?.failed && info.offline === false
+    const refused = info?.failed && info.offline !== true
       ? { message: info.error ?? "", key: info.errorKey, params: info.errorParams }
       : info && !info.failed && info.supported === false
         ? (info.problem ? { message: info.problem, key: "update.git_broken", params: { error: info.problem } } : { message: "not a git install", key: "update.not_git", params: {} })

@@ -530,6 +530,9 @@ test("fetch: нет сети — offline (повтор скоро); иная о�
   assert.equal(isNetworkError({ stderr: "fatal: unable to access 'https://github.com/x/': Could not resolve host: github.com" }), true);
   assert.equal(isNetworkError({ stderr: "fatal: unable to access 'https://github.com/x/': schannel: failed to receive handshake, SSL/TLS connection failed" }), true);
   assert.equal(isNetworkError({ killed: true, stderr: "" }), true, "предел времени");
+  for (const said of ["curl 56 Failure when receiving data from the peer", "curl 55 Failed sending data to the peer", "Operation too slow. Less than 1000 bytes/sec", "getaddrinfo() thread failed to start"]) {
+    assert.equal(isNetworkError({ stderr: `error: ${said}` }), true, said);
+  }
   assert.equal(isNetworkError({ stderr: " ! [rejected]        v1.1.0     -> v1.1.0  (would clobber existing tag)" }), false);
   assert.equal(isNetworkError({ stderr: "fatal: detected dubious ownership in repository at '/opt/Liver/app'" }), false);
   assert.equal(isNetworkError({ code: "ENOENT", message: "spawn git ENOENT" }), false);
