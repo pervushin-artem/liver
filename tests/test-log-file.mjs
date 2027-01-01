@@ -4,7 +4,7 @@
 // частей и только сколько нужно; из журнала событий безопасности старое уходит не молча.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { appendFileSync, closeSync, existsSync, mkdtempSync, openSync, readFileSync, readdirSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { createLevelLog } from "../codex-bridge/bridge-log.mjs";
 import { logEvent } from "../console-core/guard.mjs";
-import { LOG_MAX_BYTES, appendLog, linesFromEnd, trimHeldLog } from "../console-core/log-file.mjs";
+import { LOG_MAX_BYTES, appendLog, followLog, linesFromEnd, trimHeldLog } from "../console-core/log-file.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
@@ -44,6 +44,40 @@ test("журнал занят посреди ротации: строка зап
   for (const line of ["1111", "2222", "3333", "4444", "5555", "6666"]) assert.ok(all.includes(line), line);
   appendLog(file, "7777\n", { maxBytes: 4, keep: 3 });
   assert.deepEqual(parts(file, 1), ["7777\n", "3333\n4444\n5555\n6666\n"], "освободился — ротация доведена");
+}));
+
+test("журнал занят на миг — строка дописана повтором; запись об ушедшей части не удалась — сама строка на месте", () => inTemp((_dir, file) => {
+  const busy = () => Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+  let refusals = 2;
+  withFs("appendFileSync", (original) => (...args) => { if (refusals-- > 0) throw busy(); return original(...args); }, () => appendLog(file, "1111\n"));
+  assert.deepEqual([text(file), refusals], ["1111\n", -1]);
+  for (const line of ["2222\n", "3333\n"]) appendLog(file, line, { maxBytes: 4 });
+  const onDrop = () => "ушло\n";
+  withFs("appendFileSync", (original) => (path, data, ...rest) => { if (data === "ушло\n") throw busy(); return original(path, data, ...rest); }, () => appendLog(file, "4444\n", { maxBytes: 4, onDrop }));
+  assert.deepEqual(parts(file, 1), ["4444\n", "3333\n"]);
+  assert.throws(() => withFs("appendFileSync", () => () => { throw busy(); }, () => appendLog(file, "5\n")), /EBUSY/, "не освободился — решает тот, кто пишет");
+}));
+
+test("следить за журналом: только дописанное, остаток прежней части, недописанная строка — потом, чужой файл — с этого места", () => inTemp((dir) => {
+  const file = join(dir, "a.log");
+  const rotate = () => renameSync(file, `${file}.1`);
+  const next = followLog(file, { maxBytes: 1000 });
+  assert.deepEqual(next(), [], "журнала ещё нет");
+  writeFileSync(file, "раз\nдв");
+  assert.deepEqual([next(), next()], [["раз"], []]);
+  appendFileSync(file, "а\nтри\nобор");
+  assert.deepEqual(next(), ["два", "три"]);
+  appendFileSync(file, "вано\nчетыре\nхвост");
+  rotate();
+  writeFileSync(file, "новая\n");
+  assert.deepEqual([next(), next()], [["оборвано", "четыре", "новая"], []]);
+  appendFileSync(file, `${"я".repeat(1000)}\n`);
+  assert.deepEqual(next(), [], "больше предела — с этого места");
+  appendFileSync(file, "дальше\n");
+  assert.deepEqual(next(), ["дальше"]);
+  writeFileSync(file, "x\n");
+  assert.deepEqual(next(), [], "обрезан и переписан — с этого места");
+  assert.deepEqual(followLog(file, { maxBytes: 1000 })(), [], "следят с этого мига");
 }));
 
 test("несколько процессов пишут и ротируют один журнал — ни одна строка не потеряна", { timeout: 120_000 }, () => inTemp(async (_dir, file) => {
@@ -124,7 +158,7 @@ test("сценарии PowerShell: предел и замок ротации —
   assert.ok(ps.includes('"$Path.rotate.lock"') && node.includes("`${file}.rotate.lock`"));
   // Своей ротации у сценариев нет.
   const own = ["agents/claude/launch.ps1", "agents/codex/launch.ps1", "agents/secretary/launch.ps1", "panel/agent-status.ps1", "panel/supervisor-wake-sleep.ps1", "panel/wake-agent.ps1"]
-    .filter((name) => { const source = readFileSync(join(root, name), "utf8"); return !/\b(?:Limit-LogFile|Write-ProgramLog)\b/.test(source) || /\.Length -gt (?:\d+MB|\$script:)/.test(source); });
+    .filter((name) => { const source = readFileSync(join(root, name), "utf8"); return !/\b(?:Add-LogText|Limit-LogFile|Invoke-LoggedProgram)\b/.test(source) || /\.Length -gt (?:\d+MB|\$script:)/.test(source); });
   assert.deepEqual(own, []);
 });
 
@@ -132,7 +166,7 @@ test("PowerShell исполнением: Limit-LogFile и вывод прогр�
   const q = (path) => `'${path.replaceAll("'", "''")}'`;
   const script = join(dir, "t.ps1");
   const child = join(dir, "child.mjs");
-  writeFileSync(child, 'console.log("out-1"); console.error("err-1"); console.error(""); console.log("out-2"); process.exitCode = 7;\n');
+  writeFileSync(child, 'console.log("out-1 вывод"); console.error("err-1 сбой"); console.error(""); console.log("out-2"); process.exitCode = 7;\n');
   const [log, held, locked, out, err] = ["a.log", "held.log", "locked.log", "out.log", "err.log"].map((name) => join(dir, name));
   writeFileSync(log, "новое"); writeFileSync(`${log}.1`, "прежнее");
   writeFileSync(held, "новое"); writeFileSync(`${held}.1`, "прежнее");
@@ -147,7 +181,9 @@ $stream = New-Object IO.FileStream(${q(held)}, [IO.FileMode]::Append, [IO.FileAc
 Limit-LogFile ${q(held)} 3
 $stream.Dispose()
 Limit-LogFile ${q(locked)} 3
-& ${q(process.execPath)} ${q(child)} 2>&1 | Write-ProgramLog -ErrorLog ${q(err)} -OutLog ${q(out)}
+try { [Console]::OutputEncoding = [Text.Encoding]::GetEncoding(437) } catch { }
+$program = ${q(process.execPath)}; $script = ${q(child)}
+Invoke-LoggedProgram { & $program $script } -ErrorLog ${q(err)} -OutLog ${q(out)}
 "code=$LASTEXITCODE"
 `, "utf8");
   const printed = execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script], { encoding: "utf8", env: windowsPowerShellEnv(process.env), windowsHide: true });
@@ -155,10 +191,44 @@ Limit-LogFile ${q(locked)} 3
   assert.deepEqual(parts(log, 1), [null, "новое"]);
   assert.deepEqual(parts(held, 1), ["новое", "прежнее"], "занятый журнал и его архив целы");
   assert.deepEqual(parts(locked, 1), ["новое", null], "ротирует другой процесс");
-  assert.deepEqual([text(out), text(`${out}.1`).length], ["out-1\r\nout-2\r\n", LOG_MAX_BYTES + 1]);
-  assert.equal(text(err), "err-1\r\n\r\n", "пустая строка stderr — пустая");
+  assert.deepEqual([text(out), text(`${out}.1`).length], ["out-1 вывод\r\nout-2\r\n", LOG_MAX_BYTES + 1]);
+  assert.equal(text(err), "err-1 сбой\r\n\r\n", "пустая строка stderr — пустая");
   // Node уважает замок сценария, а сценарий — замок Node: файл один.
   appendFileSync(`${held}.rotate.lock`, "");
   appendLog(held, "ещё\n", { maxBytes: 3 });
   assert.equal(text(held), "новоеещё\n");
+}));
+
+test("Node и PowerShell разом пишут в один журнал через ротацию — ни одна строка не потеряна и не затёрта", { skip: process.platform !== "win32" && "только Windows: PowerShell 5.1", timeout: 120_000 }, () => inTemp(async (dir) => {
+  const file = join(dir, "launch.log");
+  const go = join(dir, "go");
+  writeFileSync(file, `${"x".repeat(LOG_MAX_BYTES - 20_000)}\n`); // одна ротация — примерно посередине
+  const url = pathToFileURL(join(root, "console-core", "log-file.mjs")).href;
+  const node = `import { existsSync } from "node:fs"; const { appendLog } = await import(${JSON.stringify(url)}); const [file, go] = process.argv.slice(1);`
+    + ' console.log("ready"); while (!existsSync(go)) await new Promise((r) => setTimeout(r, 5));'
+    + ' for (let i = 0; i < 300; i++) { appendLog(file, `node-${i} строка ${"y".repeat(40)}\\n`); await new Promise((r) => setTimeout(r, 1)); }';
+  const script = join(dir, "w.ps1");
+  writeFileSync(script, `\ufeffparam($File, $Go)
+$ErrorActionPreference = 'Stop'
+. '${join(root, "panel", "log-file.ps1").replaceAll("'", "''")}'
+[Console]::Out.WriteLine('ready')
+while (-not [IO.File]::Exists($Go)) { Start-Sleep -Milliseconds 5 }
+for ($i = 0; $i -lt 300; $i++) { Add-LogText $File ("ps-$i строка " + ('z' * 40) + "\`n") }
+`, "utf8");
+  const run = (program, args) => {
+    const child = spawn(program, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: windowsPowerShellEnv(process.env) });
+    let err = "";
+    child.stderr.on("data", (d) => { err += d; });
+    return { ready: new Promise((r) => child.stdout.once("data", r)), done: new Promise((done, fail) => { child.on("error", fail); child.on("exit", (code) => (code === 0 ? done() : fail(new Error(err || `exit ${code}`)))); }) };
+  };
+  const ps = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, file, go];
+  const all = [run(process.execPath, ["--input-type=module", "-e", node, file, go]), run(windowsProgram("powershell.exe"), ps)];
+  const finished = Promise.all(all.map((child) => child.done));
+  await Promise.race([finished, Promise.all(all.map((child) => child.ready))]);
+  writeFileSync(go, "");
+  await finished;
+  const lines = [...linesFromEnd(file)].filter((line) => !line.startsWith("x"));
+  assert.equal(lines.length, 600);
+  for (const [who, tail] of [["node", "y"], ["ps", "z"]]) for (let i = 0; i < 300; i++) assert.ok(lines.includes(`${who}-${i} строка ${tail.repeat(40)}`), `${who}-${i}`);
+  assert.ok(existsSync(`${file}.1`), "ротация была");
 }));

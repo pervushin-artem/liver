@@ -8,7 +8,8 @@
 //   trimHeldLog — журнал, который держит открытым чужой вывод (stdout службы и агентов на Linux и
 //                 macOS): переименованный писался бы дальше под новым именем, поэтому копия в .1 и
 //                 обрезка до нуля. Строка, дописанная между ними, теряется;
-//   linesFromEnd — чтение с конца, через границу частей: столько, сколько нужно тому, кто читает.
+//   linesFromEnd — чтение с конца, через границу частей: столько, сколько нужно тому, кто читает;
+//   followLog    — дописанное с прошлого раза, через ротацию.
 //
 // Ротирует один (замок <файл>.rotate.lock); остальные в этот миг дописывают в прежний файл. Файл
 // держит открытым антивирус или редактор — запись идёт дальше, ротацию повторит следующая.
@@ -25,14 +26,18 @@ export const LOG_MAX_BYTES = 1024 * 1024;
 const ROTATE_STALE_MS = 60_000;
 const CHUNK_BYTES = 64 * 1024;
 
+/** Запись: файл на миг держит антивирус или редактор — короткий повтор, а не потерянная строка. */
+const APPEND_RETRY = { attempts: 4, stepMs: 10 };
+
 const sizeOf = (file) => statSync(file, { throwIfNoEntry: false })?.size ?? 0;
 const partOf = (file, n) => (n ? `${file}.${n}` : file);
 
 function append(file, text, mode) {
-  try { appendFileSync(file, text, { encoding: "utf8", mode }); } catch (error) {
+  const write = () => retryTransient(() => appendFileSync(file, text, { encoding: "utf8", mode }), APPEND_RETRY);
+  try { write(); } catch (error) {
     if (error?.code !== "ENOENT") throw error;
     mkdirSync(dirname(file), { recursive: true }); // каталога ещё нет — только тогда
-    appendFileSync(file, text, { encoding: "utf8", mode });
+    write();
   }
 }
 
@@ -69,7 +74,7 @@ export function appendLog(file, text, { maxBytes = LOG_MAX_BYTES, keep = 1, mode
         if (n === free) dropped = note;
       }
     });
-    if (dropped) append(file, dropped, mode);
+    if (dropped) try { append(file, dropped, mode); } catch { /* запись об ушедшей части не важнее самой строки: её пишем в любом случае */ }
   }
   append(file, text, mode);
 }
@@ -124,4 +129,57 @@ export function* linesFromEnd(file, { keep = 1 } = {}) {
       yield* linesBack(fd, Number(size));
     } finally { closeSync(fd); }
   }
+}
+
+const idOf = ({ dev, ino }) => `${dev}:${ino}`;
+
+/** Целые строки открытой части с offset: { lines, next } — next за последней целой строкой. */
+function readOn(fd, offset, size) {
+  const bytes = Buffer.alloc(size - offset);
+  let got = 0;
+  while (got < bytes.length) {
+    const n = readSync(fd, bytes, got, bytes.length - got, offset + got);
+    if (!n) break; // файл обрезали, пока читали
+    got += n;
+  }
+  const end = bytes.lastIndexOf(10, got - 1) + 1;
+  return { lines: got ? bytes.toString("utf8", 0, end).split("\n").filter(Boolean) : [], next: offset + (got ? end : 0) };
+}
+
+/**
+ * Следить за журналом: вызов ответа — строки, дописанные с прошлого вызова (с создания — для
+ * первого), по порядку. Журнал ушёл в .1 — сначала остаток прежней части, потом новая с начала: часть
+ * узнаётся по самому файлу, а не по размеру. Недописанная последняя строка ждёт следующего вызова; у
+ * ушедшей части её уже не допишут. Файл подменён или дописано больше maxBytes — с этого места.
+ */
+export function followLog(file, { maxBytes }) {
+  const end = () => { const stat = statSync(file, { bigint: true, throwIfNoEntry: false }); return stat ? { id: idOf(stat), offset: Number(stat.size) } : { id: null, offset: 0 }; };
+  let at = end();
+  return () => {
+    const fds = [];
+    const look = (path) => {
+      let fd;
+      try { fd = retryTransient(() => openSync(path, "r"), { attempts: 3, stepMs: 20 }); } catch (error) { if (error?.code === "ENOENT") return null; throw error; }
+      fds.push(fd);
+      const stat = fstatSync(fd, { bigint: true });
+      return { fd, id: idOf(stat), size: Number(stat.size) };
+    };
+    try {
+      const now = look(file);
+      const same = now?.id === at.id || at.id === null;
+      const old = same ? null : look(partOf(file, 1));
+      const moved = old?.id === at.id;
+      const from = moved ? 0 : at.offset;
+      const size = now?.size ?? 0;
+      if (!(same || moved) || size < from || (moved && old.size < at.offset) || size - from + (moved ? old.size - at.offset : 0) > maxBytes) {
+        at = { id: now?.id ?? null, offset: size };
+        return [];
+      }
+      const rest = moved ? readOn(old.fd, at.offset, old.size) : { lines: [], next: 0 };
+      // Новая часть ещё не начата: место — в прежней (или журнала всё ещё нет).
+      const added = now ? readOn(now.fd, from, size) : { lines: [], next: rest.next };
+      at = { id: now?.id ?? old?.id ?? null, offset: added.next };
+      return [...rest.lines, ...added.lines];
+    } finally { for (const fd of fds) closeSync(fd); }
+  };
 }

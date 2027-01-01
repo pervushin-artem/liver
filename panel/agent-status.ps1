@@ -204,7 +204,6 @@ function Add-AgentHistoryEvent([string]$AgentId, [string]$Kind, $Params, [dateti
         $dir = Get-AgentHistoryDir
         if (-not [IO.Directory]::Exists($dir)) { [void][IO.Directory]::CreateDirectory($dir) }
         $path = Join-Path $dir ($AgentId + '.jsonl')
-        Limit-LogFile $path $script:agentHistoryMaxBytes
         $ms = [DateTimeOffset]::new($Now.ToUniversalTime()).ToUnixTimeMilliseconds()
         $entry = [ordered]@{
             id     = '{0}-{1}' -f (ConvertTo-HistoryBase36 $ms), [guid]::NewGuid().ToString('N').Substring(0, 6)
@@ -213,7 +212,7 @@ function Add-AgentHistoryEvent([string]$AgentId, [string]$Kind, $Params, [dateti
             params = $(if ($Params) { $Params } else { [ordered]@{} })
         }
         $line = ConvertTo-Json -InputObject $entry -Compress -Depth 4
-        [IO.File]::AppendAllText($path, $line + "`n", (New-Object Text.UTF8Encoding $false))
+        Add-LogText $path ($line + "`n") $script:agentHistoryMaxBytes
         return $entry
     }
     catch { return $null }   # история — удобство: её сбой не должен ронять пульт

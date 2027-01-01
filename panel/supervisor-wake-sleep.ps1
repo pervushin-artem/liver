@@ -57,8 +57,7 @@ function Write-SupervisorLog([string]$Text) {
         $dir = Get-PanelRuntimeDir
         if (-not [IO.Directory]::Exists($dir)) { [void][IO.Directory]::CreateDirectory($dir) }
         $path = Join-Path $dir 'supervisor.log'
-        Limit-LogFile $path
-        [IO.File]::AppendAllText($path, ('{0} {1}{2}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'), $Text, [Environment]::NewLine), (New-Object Text.UTF8Encoding $false))
+        Add-LogText $path ('{0} {1}{2}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'), $Text, [Environment]::NewLine)
     }
     catch { }   # журнал вспомогательный: его сбой не должен ронять пульт
 }

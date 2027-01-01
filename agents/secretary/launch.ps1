@@ -113,7 +113,7 @@ try {
     if ($Background) {
         $out = Join-Path $AgentDir 'bridge.log'
         Remove-Item -LiteralPath "$out.old" -Force -ErrorAction SilentlyContinue   # прежняя часть под именем прежних версий
-        node $bridge $AgentDir 2>&1 | Write-ProgramLog -ErrorLog $log -OutLog $out
+        Invoke-LoggedProgram { node $bridge $AgentDir } -ErrorLog $log -OutLog $out
     }
     else { node $bridge $AgentDir 2>> $log }
     "[$(Get-Date -Format s)] мост завершился с кодом $LASTEXITCODE" | Out-File -Encoding utf8 -Append $log

@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { agentStateDir, codexAgentStateDir, consoleHome, codexChannelsRoot, secretaryRoot } from "./paths.mjs";
 import { ENGINES, engineOf, knownEngine } from "./engines.mjs";
 import { readJsonRequired, writeFileAtomic } from "./fsutil.mjs";
+import { linesFromEnd } from "./log-file.mjs";
 import { pidAlive } from "./platform/processes.mjs";
 import { TextError, translator } from "./i18n.mjs";
 
@@ -347,8 +348,16 @@ export function agentLogTail(env, key, { limit = 40, t = translator("ru") } = {}
     // Переписка секретаря — в Telegram, ход службы — в её окне. В файл лаунчер пишет
     // только запуски, коды завершения и stderr моста (причину аварии).
     const path = join(secretaryRoot(env), parsed.name, "launch.log");
-    if (!existsSync(path)) return { available: false, reason: t("registry.log.no_secretary_log"), entries: [] };
-    return { available: true, entries: secretaryLaunchEntries(tailLines(path)).slice(-limit) };
+    // Запись — одна строка; журнал, только что ушедший в .1, читается вместе с ней.
+    const entries = [];
+    let found = false;
+    for (const line of linesFromEnd(path)) {
+      found = true;
+      entries.push(...secretaryLaunchEntries([line.replace(/\r$/, "")]));
+      if (entries.length >= limit) break;
+    }
+    if (!found && !existsSync(path)) return { available: false, reason: t("registry.log.no_secretary_log"), entries: [] };
+    return { available: true, entries: entries.reverse() };
   }
   const claudeLog = engineOf(parsed.kind).harness === "claude";
   const path = claudeLog ? findClaudeTranscript(env, parsed.name) : findCodexRollout(env, parsed.name);

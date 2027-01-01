@@ -1,4 +1,4 @@
-// Запуск помощника перезапуска (web-panel/restart.mjs) сервером панели перед выходом.
+// Запуск помощника перезапуска (web-panel/restart.mjs) сервером панели перед выходом и его замок.
 //
 // Сервер выходит, а помощник должен его пережить: дождаться выхода, поднять новый сервер и
 // службу. Если помощник не запустился или умер сразу, панели не остаётся вовсе, а окно
@@ -23,9 +23,11 @@ import { existsSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { tryFileLock } from "../console-core/file-lock.mjs";
 import { readJsonOrDefault } from "../console-core/fsutil.mjs";
 import { TextError } from "../console-core/i18n.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
+import { pidAlive } from "../console-core/platform/processes.mjs";
 import { detachTool, nodeChildEnv } from "../console-core/platform/programs.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { encodedCommand, startHidden } from "../console-core/platform/start-process.mjs";
@@ -35,6 +37,17 @@ export const RESTART_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "res
 
 /** Метка готовности помощника: { token, pid }. */
 export const restartReadyFile = (env = process.env) => join(consoleHome(env), "runtime", "restart-ready.json");
+
+// Замок старше этого — от упавшего помощника, даже если его pid достался другому процессу.
+const LOCK_STALE_MS = 10 * 60_000;
+
+/**
+ * Замок «помощник один за раз» (общий, file-lock.mjs). Функция, которая его снимает, — взят;
+ * null — работает другой помощник (живой pid, замок свежий). Брошенный замок упавшего помощника
+ * берёт ровно один из пришедших разом. Свой номер в чужом замке — от умершего: помощник берёт замок один раз.
+ */
+export const takeRestartLock = (file, { isAlive = pidAlive } = {}) =>
+  tryFileLock(file, { staleMs: LOCK_STALE_MS, alive: (pid) => pid !== process.pid && isAlive(pid) });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

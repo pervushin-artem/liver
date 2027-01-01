@@ -10,13 +10,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFile
 import { exited, pidGone, removeTestDir } from "./helpers/cleanup.mjs";
 import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { launchRestartHelper, restartMethods, restartReadyFile, startProcessCommand } from "../web-panel/restart-launch.mjs";
+import { launchRestartHelper, restartMethods, restartReadyFile, startProcessCommand, takeRestartLock } from "../web-panel/restart-launch.mjs";
 import { openRestartLog } from "../web-panel/restart-log.mjs";
-import { restartLogName, runRestart, takeRestartLock } from "../web-panel/restart.mjs";
+import { restartLogName, runRestart } from "../web-panel/restart.mjs";
 
 const FIXTURE = fileURLToPath(new URL("./fixtures/restart-ready.mjs", import.meta.url));
 const RESTART = fileURLToPath(new URL("../web-panel/restart.mjs", import.meta.url));
@@ -213,6 +213,23 @@ test("настоящий restart.mjs: порт занят чужим — сер�
       }
       assert.equal(JSON.parse(readFileSync(restartReadyFile(env), "utf8")).token, "tokreal", "метка готовности — до перезапуска");
     } finally { foreign.close(); }
+  });
+});
+
+test("новый модуль панели не загрузился — и это в restart.log: сам restart.mjs держится только на node:", async () => {
+  const imports = (path) => [...readFileSync(path, "utf8").matchAll(/^import [^;]*? from "([^"]+)"/gm)].map((m) => m[1]).filter((from) => !from.startsWith("node:"));
+  assert.deepEqual(imports(RESTART), ["../console-core/platform/is-main.mjs"]);
+  assert.deepEqual(imports(join(dirname(RESTART), "..", "console-core", "platform", "is-main.mjs")), []);
+  await withHome(async ({ env }) => {
+    // file-lock.mjs сломан: его берут и общий журнал, и замок помощника.
+    const hook = 'export async function load(url, context, next) { if (url.endsWith("/file-lock.mjs")) throw new Error("сломанный модуль"); return next(url, context); }';
+    const register = `data:text/javascript,${encodeURIComponent(`import { register } from "node:module"; register("data:text/javascript,${encodeURIComponent(hook)}");`)}`;
+    const code = await new Promise((resolve) => {
+      execFile(process.execPath, ["--import", register, RESTART, "--no-browser"], { env, timeout: 60_000, windowsHide: true }, (error) => resolve(error ? error.code : 0));
+    });
+    assert.equal(code, 1);
+    const log = readFileSync(join(env.AGENT_CONSOLE_HOME, restartLogName), "utf8");
+    for (const step of ["error: log module: Error: сломанный модуль", "start: node", "error: modules: Error: сломанный модуль"]) assert.ok(log.includes(step), `в журнале «${step}»:\n${log}`);
   });
 });
 

@@ -730,16 +730,14 @@ const APPENDS = new Map(Object.entries({
   "console-core/claude-shim.mjs": "launch.log держит вывод claude: предел ведёт служба (trimHeldLog)",
   "console-core/timers-events.mjs": "история таймеров агента: последние строки по числу",
   "desktop/main.mjs": "отчёт проверки окна, только в тестах",
-  "panel/agent-status.ps1": "Limit-LogFile перед записью",
-  "panel/supervisor-wake-sleep.ps1": "Limit-LogFile перед записью",
-  "panel/wake-agent.ps1": "Limit-LogFile перед записью",
+  "web-panel/restart.mjs": "restart.log до загрузки модулей панели: сломанный импорт тоже виден",
 }));
 export const appendsToFile = (file, text) => (isPs(file) ? /\bAdd-Content\b|::AppendAllText\(/.test(powershellCode(text)) : /\bappendFile(?:Sync)?\(/.test(codeOnly(text)));
 
 test("дописывание в файл — через общую ротацию журналов; прочее — списком с причиной", () => {
   const files = productFiles((f) => (isJs(f) || isPs(f)) && !f.startsWith("tools/") && !["console-core/log-file.mjs", "panel/log-file.ps1"].includes(f));
   const found = files.filter((f) => appendsToFile(f, source(f)));
-  assert.deepEqual(found.filter((f) => !APPENDS.has(f)), [], "журнал — appendLog (console-core/log-file.mjs) или Limit-LogFile (panel/log-file.ps1)");
+  assert.deepEqual(found.filter((f) => !APPENDS.has(f)), [], "журнал — appendLog (console-core/log-file.mjs) или Add-LogText (panel/log-file.ps1)");
   assert.deepEqual([...APPENDS.keys()].filter((f) => !found.includes(f)), [], "больше не дописывает — убрать запись");
   assert.ok(appendsToFile("x.mjs", "appendFileSync(log, line);") && appendsToFile("x.ps1", "Add-Content -LiteralPath $log -Value 'x'"), "негатив-контроль");
   assert.ok(!appendsToFile("x.mjs", "// appendFileSync(log, line)") && !appendsToFile("x.ps1", "# Add-Content"));

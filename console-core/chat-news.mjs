@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { mediaLabel } from "./chat-log.mjs";
 import { LEASE_IDLE_MS } from "./computer-lease.mjs";
 import { writeFileAtomic } from "./fsutil.mjs";
+import { followLog, linesFromEnd } from "./log-file.mjs";
 import { claudeProjectsRoot } from "./session-state.mjs";
 import { findTranscript } from "./transcript-activity.mjs";
 
@@ -80,14 +81,14 @@ export function createShownSet(keep = SHOWN_KEEP) {
 // его записывает: во вставку он не идёт. Правило — как PERMISSION_REPLY_RE Telegram-плагина.
 const PERMISSION_REPLY = /^\s*(y|yes|n|no)\s+([a-km-z]{5})\s*$/i;
 
-/** Строка ленты chat-log.mjs → сообщение для вставки (withAt — и время прихода, мс); не входящее (своё, правка, реакция) — null. */
-function inboundOf(line, withAt = false) {
+/** Строка ленты chat-log.mjs → сообщение для вставки (at — время прихода, мс); не входящее (своё, правка, реакция) — null. */
+function inboundOf(line) {
   let entry;
   try { entry = JSON.parse(line); } catch { return null; }
   if (!entry || entry.event || entry.mine || !Number.isFinite(entry.id)) return null;
   if (!entry.media && PERMISSION_REPLY.test(String(entry.text ?? ""))) return null;
   const media = entry.media?.kind ? `[${mediaLabel(entry.media)}]` : "";
-  return { id: entry.id, from: entry.from ?? "", text: [media, entry.text].filter(Boolean).join(" "), ...(withAt ? { at: Date.parse(entry.at ?? "") || 0 } : {}) };
+  return { id: entry.id, from: entry.from ?? "", text: [media, entry.text].filter(Boolean).join(" "), at: Date.parse(entry.at ?? "") || 0 };
 }
 
 /** Байты файла с from до size. */
@@ -109,47 +110,39 @@ function readRange(path, from, size) {
  * запоминается: дважды — никогда.
  */
 export function createChatLogNews({ file, delivered = null, gapMs = NEWS_RUN_GAP_MS, lookbackMs = NEWS_LOOKBACK_MS, now = Date.now }) {
-  let offset = null;
+  let log = null; // { path, next } — лента этой работы (followLog)
   let lastAt = 0;
   const shown = createShownSet();
-  const sizeOf = (path) => { try { return statSync(path).size; } catch { return 0; } };
+  const fresh = (messages) => shown.fresh(messages).map(({ at, ...message }) => message);
+  /** Недавнее из конца ленты (обеих её частей), чего ход ещё не получил. */
+  const missed = (path, since) => {
+    const found = [];
+    let bytes = 0;
+    for (const line of linesFromEnd(path)) {
+      bytes += Buffer.byteLength(line);
+      if (bytes > LOOKBACK_BYTES) break;
+      const message = inboundOf(line);
+      if (message && message.at >= since && !delivered(message.id)) found.push(message);
+    }
+    return found.reverse();
+  };
   return {
     /** Пришедшее с прошлого вызова: [{ id, from, text }]. */
     take() {
       const path = file();
       const t = now();
-      const fresh = offset === null || t - lastAt > gapMs;
+      const began = log === null || log.path !== path || t - lastAt > gapMs;
       lastAt = t;
-      if (!path) { offset = null; return []; }
-      const size = sizeOf(path);
-      if (fresh) {
-        // Начало работы: недавнее, чего ход ещё не получил (пришло посреди хода до первого вызова).
-        offset = size;
-        if (!delivered || !size) return [];
-        const from = Math.max(0, size - LOOKBACK_BYTES);
-        const lines = readRange(path, from, size).toString("utf8").split("\n").slice(from > 0 ? 1 : 0);
-        const recent = lines.map((line) => inboundOf(line, true)).filter((m) => m && t - m.at <= lookbackMs);
-        return shown.fresh(recent.filter((m) => !delivered(m.id))).map(({ at, ...m }) => m);
+      if (!path) { log = null; return []; }
+      if (began) {
+        // Место в ленте — до взгляда назад: пришедшее между ними увидит хотя бы один из них.
+        log = { path, next: followLog(path, { maxBytes: TAIL_MAX }) };
+        return delivered ? fresh(missed(path, t - lookbackMs)) : [];
       }
-      // Лента по пределу ушла в прежнюю часть (chat-log.mjs): её остаток, затем новая с начала.
-      const old = `${path}.1`;
-      const left = size < offset ? sizeOf(old) - offset : 0;
-      const moved = size < offset && left >= 0 && left <= TAIL_MAX;
-      const rest = moved ? readRange(old, offset, offset + left) : Buffer.alloc(0);
-      if (moved) offset = 0;
-      // Переписана целиком или выросла чересчур — с этого места.
-      if (size < offset || size - offset > TAIL_MAX) { offset = size; return []; }
-      if (size === offset && !rest.length) return [];
-      const bytes = Buffer.concat([rest, readRange(path, offset, size)]);
-      // Последняя строка ещё дописывается — её возьмёт следующий вызов.
-      const end = bytes.lastIndexOf(0x0a);
-      if (end < 0) return [];
-      offset += end + 1 - rest.length;
-      const lines = bytes.subarray(0, end).toString("utf8").split("\n");
-      return shown.fresh(lines.map((line) => inboundOf(line)).filter(Boolean));
+      return fresh(log.next().map(inboundOf).filter(Boolean));
     },
     /** Работа за компьютером кончилась (computer_done): следующая начнётся заново. */
-    end() { offset = null; },
+    end() { log = null; },
   };
 }
 

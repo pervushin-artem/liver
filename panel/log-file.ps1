@@ -2,8 +2,9 @@
 # журнал больше предела уходит в <файл>.1 (прежний .1 пропадает), замок ротации — общий файл
 # <файл>.rotate.lock: launch.log и историю агента пишут и сценарии, и Node.
 #
+#   Add-LogText $path $text         # дописать (с ротацией); не вышло — исключение
 #   Limit-LogFile $path             # перед записью: журнал дописывает сам вызывающий
-#   node … 2>&1 | Write-ProgramLog -ErrorLog $log -OutLog $out   # вывод программы — в журналы
+#   Invoke-LoggedProgram { node … } -ErrorLog $log -OutLog $out   # вывод программы — в журналы
 #
 # Перенаправление `2>> $log` держит файл открытым, пока программа работает, и ротировать его в это
 # время нельзя: у программы, которая живёт неделями, журнал рос бы без предела.
@@ -26,14 +27,41 @@ function Limit-LogFile([string]$Path, [long]$MaxBytes = 1MB) {
     catch { }   # журнал держат открытым или его ротирует другой процесс: повторит следующая запись
 }
 
+# Дописать текст одним действием: журнал в этот же миг дописывает другой процесс (Node или сценарий) —
+# его строка не затирается. AppendAllText так не может: файл он открывает, запрещая чужую запись, и
+# из двух пишущих разом один получал отказ. Файл на миг держит антивирус — короткий повтор.
+function Add-LogText([string]$Path, [string]$Text, [long]$MaxBytes = 1MB) {
+    Limit-LogFile $Path $MaxBytes
+    $bytes = (New-Object Text.UTF8Encoding $false).GetBytes($Text)
+    for ($attempt = 1; ; $attempt++) {
+        try {
+            $stream = New-Object IO.FileStream($Path, [IO.FileMode]::Append, [Security.AccessControl.FileSystemRights]::AppendData,
+                ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete), 4096, [IO.FileOptions]::None)
+            try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+            return
+        }
+        catch { if ($attempt -ge 5) { throw } }   # занят — ещё раз
+        Start-Sleep -Milliseconds 15
+    }
+}
+
 # Строки программы из конвейера: stderr (ErrorRecord) — в ErrorLog, остальное — в OutLog.
 function Write-ProgramLog([string]$ErrorLog, [string]$OutLog) {
     process {
         # Пустая строка stderr у ErrorRecord печатается именем исключения, поэтому текст — из него самого.
         if ($_ -is [Management.Automation.ErrorRecord]) { $path = $ErrorLog; $line = $_.Exception.Message }
         else { $path = $OutLog; $line = "$_" }
-        Limit-LogFile $path
-        try { [IO.File]::AppendAllText($path, $line + [Environment]::NewLine, (New-Object Text.UTF8Encoding $false)) }
+        try { Add-LogText $path ($line + [Environment]::NewLine) }
         catch { }   # журнал занят или диск полон: программа важнее своей строки в журнале
     }
+}
+
+# Выполнить программу, её вывод — в журналы. Node пишет в UTF-8, а PowerShell 5.1 читает вывод
+# программы в кодировке консоли: без переключения русская строка в журнале была бы нечитаемой.
+function Invoke-LoggedProgram([scriptblock]$Program, [string]$ErrorLog, [string]$OutLog) {
+    $saved = $null
+    try { $saved = [Console]::OutputEncoding; [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false }
+    catch { }   # консоли нет: строки латиницей всё равно целы
+    try { & $Program 2>&1 | Write-ProgramLog -ErrorLog $ErrorLog -OutLog $OutLog }
+    finally { if ($saved) { try { [Console]::OutputEncoding = $saved } catch { <# консоль уже закрыта #> } } }
 }

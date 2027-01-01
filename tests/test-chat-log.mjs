@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 
 import { CHAT_HISTORY_DESCRIPTION, CHAT_HISTORY_PROPERTIES, PAGE_CHARS, chatLogChatIds, chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
 import { CHATLOG_MARK, applyChatLogPatch, patchPluginServer } from "../console-core/plugin-reply-patch.mjs";
-import { PLUGIN_SERVER, BUN } from "./helpers/plugin.mjs";
+import { PLUGIN_FORCED, PLUGIN_SERVER, BUN } from "./helpers/plugin.mjs";
 import { executeChatHistory } from "../codex-bridge/chat-history-tool.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
 
@@ -179,7 +179,7 @@ async function waitFor(fn, what) {
   throw new Error(`не дождались: ${what}`);
 }
 
-test("настоящий плагин: агент видит свой кружок в чате, листает чат и получает реакцию", { skip: !bun || !existsSync(modules) || !hasFfmpeg ? "нет bun, плагина или ffmpeg" : false, timeout: 120_000 }, () => withDir(async (root) => {
+test("настоящий плагин: агент видит свой кружок в чате, листает чат и получает реакцию", { skip: !PLUGIN_FORCED && (!bun || !existsSync(modules) || !hasFfmpeg) ? "нет bun, плагина или ffmpeg" : false, timeout: 120_000 }, () => withDir(async (root) => {
   const dir = join(root, ".claude", "plugins", "cache", "claude-plugins-official", "telegram", "9.9.9");
   const state = join(root, "state");
   mkdirSync(dir, { recursive: true });

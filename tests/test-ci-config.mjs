@@ -98,6 +98,8 @@ test("тесты плагина находят его и bun только чер
   }
   const workflow = readFileSync(join(workflowsDir, "checks.yml"), "utf8");
   assert.match(workflow, /PLUGIN_SERVER_TS="\$RUNNER_TEMP\/server\.ts" node (?:--import \S+ )?--test --test-concurrency=1 \$\(grep -l 'helpers\/plugin\.mjs' tests\/\*\.mjs\)/);
+  // Настоящему плагину под bun (test-chat-log.mjs) нужны его зависимости: без них тест упал бы.
+  assert.match(workflow, /for file in server\.ts package\.json bun\.lock;[^]*bun install --frozen-lockfile --ignore-scripts[^]*ffmpeg/);
 });
 
 // Установка запускает powershell.exe и с правами администратора: по имени его нашёл бы PATH.

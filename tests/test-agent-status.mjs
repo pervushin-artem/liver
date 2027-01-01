@@ -10,7 +10,7 @@
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -288,6 +288,11 @@ test("журнал: коротко, без токенов, по виду аге�
     assert.deepEqual(sec.entries.map((e) => `${e.at}|${e.who}|${e.text}`), [
       "2026-11-01T03:00:00|service|запуск: лаунчер pid 1", "|error|Error: boom •••", "2026-11-01T03:00:05|service|мост завершился с кодом 1",
     ]);
+    // Журнал только что ушёл в .1: последние записи — из обеих частей, старые — первыми.
+    renameSync(join(secDir, "launch.log"), join(secDir, "launch.log.1"));
+    assert.deepEqual(agentLogTail(env, "secretary:x").entries, sec.entries);
+    writeFileSync(join(secDir, "launch.log"), "[2026-11-01T04:00:00] запуск: лаунчер pid 2\r\n");
+    assert.deepEqual(agentLogTail(env, "secretary:x", { limit: 2 }).entries.map((e) => e.at), ["2026-11-01T03:00:05", "2026-11-01T04:00:00"]);
     assert.throws(() => agentLogTail(env, "claude:.."), /неверный агент/);
   } finally { removeTestDir(dir); }
 });

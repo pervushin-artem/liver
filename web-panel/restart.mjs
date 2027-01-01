@@ -21,35 +21,23 @@
 //
 // Каждый шаг и каждая ошибка — в журнале restart.log каталога консоли (рядом с service.log):
 // вывода у помощника нет (запущен без окна и без stdio), и без журнала его сбой не виден.
-// Модули панели грузятся уже после того, как журнал открыт: сломанный импорт тоже попадает туда.
+// Модули панели, и сам общий журнал тоже, грузятся уже после того, как журнал открыт: сломанный
+// импорт попадает туда же. Поэтому вверху — только node: и is-main.mjs, у которого своих импортов нет.
 //
 //   node web-panel/restart.mjs [--wait-pid <pid>] [--ready <токен>] [--no-browser]
 //   (--no-browser — не трогать окно)
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { tryFileLock } from "../console-core/file-lock.mjs";
 import { isMain } from "../console-core/platform/is-main.mjs";
-import { pidAlive } from "../console-core/platform/processes.mjs";
-import { openRestartLog } from "./restart-log.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// Замок старше этого — от упавшего помощника, даже если его pid достался другому процессу.
-const LOCK_STALE_MS = 10 * 60_000;
 
 export const restartLogName = "restart.log";
 
 const detail = (error) => String(error?.stack || error?.message || error);
-
-/**
- * Замок «помощник один за раз» (общий, file-lock.mjs). Функция, которая его снимает, — взят;
- * null — работает другой помощник (живой pid, замок свежий). Брошенный замок упавшего помощника
- * берёт ровно один из пришедших разом. Свой номер в чужом замке — от умершего: помощник берёт замок один раз.
- */
-export const takeRestartLock = (file, { isAlive = pidAlive } = {}) =>
-  tryFileLock(file, { staleMs: LOCK_STALE_MS, alive: (pid) => pid !== process.pid && isAlive(pid) });
 
 async function defaultDeps() {
   const core = await import("../console-core/index.mjs");
@@ -72,11 +60,15 @@ async function defaultDeps() {
 export async function runRestart({ env = process.env, argv = process.argv, log, deps, serverWaitMs = 30_000, exitWaitMs = 20_000 } = {}) {
   log("start", `node ${process.version}, ${process.platform}, args ${JSON.stringify(argv.slice(2))}`);
   let d;
-  try { d = deps ?? await defaultDeps(); } catch (error) { log("error: modules", detail(error)); return false; }
+  try {
+    const { takeRestartLock } = await import("./restart-launch.mjs");
+    const { pidAlive } = await import("../console-core/platform/processes.mjs");
+    d = { takeRestartLock, pidAlive, ...(deps ?? await defaultDeps()) };
+  } catch (error) { log("error: modules", detail(error)); return false; }
   const lock = join(dirname(d.readyFile(env)), "restart.lock");
   let release;
   try {
-    release = takeRestartLock(lock);
+    release = d.takeRestartLock(lock);
     if (!release) { log("another restart is running, leaving"); return false; }
   } catch (error) { log("error: lock", detail(error)); return false; }
   try { return await restartSteps({ env, argv, log, d, serverWaitMs, exitWaitMs }); } finally { release(); }
@@ -116,10 +108,10 @@ async function restartSteps({ env, argv, log, d, serverWaitMs, exitWaitMs }) {
   const pid = Number(arg("--wait-pid"));
   if (Number.isInteger(pid) && pid > 0) {
     const deadline = Date.now() + exitWaitMs;
-    while (pidAlive(pid) && Date.now() < deadline) await sleep(200);
+    while (d.pidAlive(pid) && Date.now() < deadline) await sleep(200);
     // Сервер не вышел — он не дождался этого помощника и отказался от перезапуска: работающую
     // панель не трогаем.
-    if (pidAlive(pid)) { log("old server still running: restart cancelled", String(pid)); return false; }
+    if (d.pidAlive(pid)) { log("old server still running: restart cancelled", String(pid)); return false; }
     log("old server gone", String(pid));
   }
 
@@ -186,16 +178,21 @@ async function startViaTask(name, { env, log, d, serverWaitMs }) {
 }
 
 if (isMain(import.meta.url)) {
-  let log = () => {};
-  try {
-    const { consoleHome } = await import("../console-core/paths.mjs");
-    log = openRestartLog(join(consoleHome(process.env), restartLogName));
-  } catch (error) {
-    log = openRestartLog(join(tmpdir(), "liver-restart.log"));
-    log("error: console home", detail(error));
-  }
+  let file = join(tmpdir(), "liver-restart.log");
+  // Запись без модулей панели — пока общий журнал (restart-log.mjs) не загружен; строка та же.
+  let log = (step, text = "") => {
+    try { appendFileSync(file, `${new Date().toISOString()} [${process.pid}] ${step}${text ? `: ${text}` : ""}\n`, { mode: 0o600 }); } catch { /* журнал не пишется — перезапуск важнее */ }
+  };
   process.on("uncaughtException", (error) => { log("error: uncaught", detail(error)); process.exit(1); });
   process.on("unhandledRejection", (error) => { log("error: unhandled", detail(error)); process.exit(1); });
+  try {
+    const { consoleHome } = await import("../console-core/paths.mjs");
+    file = join(consoleHome(process.env), restartLogName);
+  } catch (error) { log("error: console home", detail(error)); }
+  try {
+    const { openRestartLog } = await import("./restart-log.mjs");
+    log = openRestartLog(file);
+  } catch (error) { log("error: log module", detail(error)); }
   const ok = await runRestart({ log });
   process.exit(ok ? 0 : 1);
 }

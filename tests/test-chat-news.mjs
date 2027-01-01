@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -158,6 +158,29 @@ test("лента ушла в прежнюю часть посреди работ
   assert.deepEqual(news.take().map((m) => m.text.slice(0, 11)), ["z".repeat(11), "новая часть"]);
   log.received(inbound(OWNER, "следом"));
   assert.deepEqual(news.take().map((m) => m.text), ["следом"]);
+}));
+
+test("начало работы сразу после ротации: недавнее — и из прежней части; её оборванная строка с новой частью не склеивается", () => withDir((dir) => {
+  const log = pluginLog(dir);
+  const file = chatLogFile(dir, OWNER);
+  const rotate = () => renameSync(file, `${file}.1`);
+  log.received(inbound(OWNER, "до ротации"));
+  rotate();
+  const start = (delivered) => createChatLogNews({ file: () => file, delivered });
+  assert.deepEqual(start(() => false).take().map((m) => m.text), ["до ротации"], "новой части ещё нет");
+  log.received(inbound(OWNER, "после"));
+  assert.deepEqual(start(() => false).take().map((m) => m.text), ["до ротации", "после"]);
+
+  const news = start(null);
+  assert.deepEqual(news.take(), []);
+  appendFileSync(file, '{"id":77,"text":"обор');
+  assert.deepEqual(news.take(), []);
+  rotate();
+  assert.deepEqual(news.take(), [], "новой части ещё нет");
+  log.received(inbound(OWNER, "первая строка новой части"));
+  assert.deepEqual(news.take().map((m) => m.text), ["первая строка новой части"]);
+  log.received(inbound(OWNER, "вторая"));
+  assert.deepEqual(news.take().map((m) => m.text), ["вторая"]);
 }));
 
 test("чужой: лента не пишется для чата вне списка, вставка его не показывает", () => withDir((dir) => {
