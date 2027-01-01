@@ -170,7 +170,7 @@ export function createAgents({ env, tr, path, loadOrEmpty, findAgent }, { state,
     }],
     // «Тестовый вопрос» агенту на модели этой машины или DeepSeek: один неизменный вопрос
     // (probe.prompt) его модели тем же путём, что его ходы, — его шлюз, согласие и предел
-    // расходов (control probe, model-server/daemon.mjs). Без переписки, инструментов и
+    // расходов (control probe, model-server/daemon-probe.mjs). Без переписки, инструментов и
     // Telegram: ответ — только сюда. Только владелец (сессия, CSRF и Origin — как у всех
     // /api); без 2FA: ничего не меняет и никого не допускает. Один вопрос за раз.
     ["POST", /^\/api\/agents\/([a-z0-9-]+)\/probe$/, async (_, [id]) => {

@@ -2,7 +2,7 @@
 // открыть, закрыть, раздать ключи агентов (daemon.mjs — корень демона).
 import { deepseekKeyPath, isPlausibleDeepseekKey, readDeepseekCatalog } from "../deepseek.mjs";
 import { createModelGateway } from "../model-gateway/index.mjs";
-import { fileStamp } from "./daemon-settings.mjs";
+import { fileVersion } from "./daemon-settings.mjs";
 
 /** Открыть шлюз на прежнем порту, занят — на любом свободном. make(порт) → шлюз. */
 async function listenNear(preferPort, make) {
@@ -37,7 +37,7 @@ export function createGateways(daemon, { enginePort, deepseekKey }) {
   // сохранил новый) — не на каждый reload: на Windows это PowerShell с DPAPI, до минуты.
   // Чтение асинхронное: шлюзы в это время работают.
   let keyStamp = null;
-  const keyFileStamp = () => fileStamp(deepseekKeyPath({ env }));
+  const keyFileStamp = () => fileVersion(deepseekKeyPath({ env }));
   async function readKey() {
     // Отметка файла — только после удачного чтения: сбой DPAPI (занятый Windows, срок)
     // иначе оставил бы DeepSeek без ключа до ручной проверки — следующий reload повторит.

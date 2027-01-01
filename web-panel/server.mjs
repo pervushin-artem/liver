@@ -95,7 +95,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
     alive: (e) => readModelServer(e).alive, ensure: (e) => ensureModelServer(e), reload: (e) => controlRequest(e, "reload"),
     stop: (e) => stopModelServer(e), check: (e) => controlRequest(e, "deepseek-check", {}, { timeoutMs: 30_000 }),
   },
-  // «Тестовый вопрос» модели агента — через сервер моделей (control probe, daemon.mjs).
+  // «Тестовый вопрос» модели агента — через сервер моделей (control probe, model-server/daemon-probe.mjs).
   probeModel = (e, body) => controlRequest(e, "probe", body, { timeoutMs: PROBE_TIMEOUT_MS + 30_000 }),
   platform = process.platform,
   startProjectsMove = defaultProjectsMove(env),

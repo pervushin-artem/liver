@@ -26,7 +26,7 @@ export function configChanges(was, next) {
 }
 
 /** Отметка файла: сменилась — файл переписали; нет файла — "none". */
-export function fileStamp(path) {
+export function fileVersion(path) {
   try { const st = statSync(path); return `${st.mtimeMs}:${st.size}:${st.ino}`; } catch { return "none"; }
 }
 
@@ -40,7 +40,7 @@ export function createDeepseekSettings(env) {
   let stamp = null;
   let section = null;
   return () => {
-    const now = fileStamp(configFile(env));
+    const now = fileVersion(configFile(env));
     if (now !== stamp || !section) {
       stamp = now;
       try { section = readConfig(env)?.deepseek ?? null; } catch { section = null; }
