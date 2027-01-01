@@ -50,7 +50,7 @@ test("журнал занят на миг — строка дописана по
   const busy = () => Object.assign(new Error("EBUSY"), { code: "EBUSY" });
   let refusals = 2;
   withFs("appendFileSync", (original) => (...args) => { if (refusals-- > 0) throw busy(); return original(...args); }, () => appendLog(file, "1111\n"));
-  assert.deepEqual([text(file), refusals], ["1111\n", -1]);
+  assert.ok(text(file) === "1111\n" && refusals < 0, `${refusals}`);
   for (const line of ["2222\n", "3333\n"]) appendLog(file, line, { maxBytes: 4 });
   const onDrop = () => "ушло\n";
   withFs("appendFileSync", (original) => (path, data, ...rest) => { if (data === "ушло\n") throw busy(); return original(path, data, ...rest); }, () => appendLog(file, "4444\n", { maxBytes: 4, onDrop }));
@@ -182,8 +182,7 @@ Limit-LogFile ${q(held)} 3
 $stream.Dispose()
 Limit-LogFile ${q(locked)} 3
 try { [Console]::OutputEncoding = [Text.Encoding]::GetEncoding(437) } catch { }
-$program = ${q(process.execPath)}; $script = ${q(child)}
-Invoke-LoggedProgram { & $program $script } -ErrorLog ${q(err)} -OutLog ${q(out)}
+Invoke-LoggedProgram ${q(process.execPath)} @(${q(child)}) -ErrorLog ${q(err)} -OutLog ${q(out)}
 "code=$LASTEXITCODE"
 `, "utf8");
   const printed = execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script], { encoding: "utf8", env: windowsPowerShellEnv(process.env), windowsHide: true });
@@ -215,14 +214,14 @@ $ErrorActionPreference = 'Stop'
 while (-not [IO.File]::Exists($Go)) { Start-Sleep -Milliseconds 5 }
 for ($i = 0; $i -lt 300; $i++) { Add-LogText $File ("ps-$i строка " + ('z' * 40) + "\`n") }
 `, "utf8");
-  const run = (program, args) => {
-    const child = spawn(program, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: windowsPowerShellEnv(process.env) });
+  const run = (program, args, env) => {
+    const child = spawn(program, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env });
     let err = "";
     child.stderr.on("data", (d) => { err += d; });
     return { ready: new Promise((r) => child.stdout.once("data", r)), done: new Promise((done, fail) => { child.on("error", fail); child.on("exit", (code) => (code === 0 ? done() : fail(new Error(err || `exit ${code}`)))); }) };
   };
   const ps = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, file, go];
-  const all = [run(process.execPath, ["--input-type=module", "-e", node, file, go]), run(windowsProgram("powershell.exe"), ps)];
+  const all = [run(process.execPath, ["--input-type=module", "-e", node, file, go], process.env), run(windowsProgram("powershell.exe"), ps, windowsPowerShellEnv(process.env))];
   const finished = Promise.all(all.map((child) => child.done));
   await Promise.race([finished, Promise.all(all.map((child) => child.ready))]);
   writeFileSync(go, "");

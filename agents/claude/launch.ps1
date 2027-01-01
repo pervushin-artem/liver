@@ -258,7 +258,7 @@ if ($perChat) {
     $PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'
     Write-Host (Get-PanelText 'ps.launcher.router_mode' @{ id = $AgentId; log = (Join-Path $stateDir 'router\router.log') }) -ForegroundColor DarkGray
     # Своего вывода в окно у роутера нет: ход работы он пишет в router.log, сбои — в stderr.
-    Invoke-LoggedProgram { node $routerScript --spec $specFile } -ErrorLog $log -OutLog $log
+    Invoke-LoggedProgram node @($routerScript, '--spec', $specFile) -ErrorLog $log -OutLog $log
     $exitCode = $LASTEXITCODE
     "[$(Get-Date -Format s)] роутер чатов завершился с кодом $exitCode" | Out-File -Encoding utf8 -Append $log
     Exit-AgentInstanceLock $instanceLock

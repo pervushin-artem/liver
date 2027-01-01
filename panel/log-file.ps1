@@ -4,7 +4,7 @@
 #
 #   Add-LogText $path $text         # дописать (с ротацией); не вышло — исключение
 #   Limit-LogFile $path             # перед записью: журнал дописывает сам вызывающий
-#   Invoke-LoggedProgram { node … } -ErrorLog $log -OutLog $out   # вывод программы — в журналы
+#   Invoke-LoggedProgram node @(…) -ErrorLog $log -OutLog $out   # вывод программы — в журналы
 #
 # Перенаправление `2>> $log` держит файл открытым, пока программа работает, и ротировать его в это
 # время нельзя: у программы, которая живёт неделями, журнал рос бы без предела.
@@ -58,10 +58,10 @@ function Write-ProgramLog([string]$ErrorLog, [string]$OutLog) {
 
 # Выполнить программу, её вывод — в журналы. Node пишет в UTF-8, а PowerShell 5.1 читает вывод
 # программы в кодировке консоли: без переключения русская строка в журнале была бы нечитаемой.
-function Invoke-LoggedProgram([scriptblock]$Program, [string]$ErrorLog, [string]$OutLog) {
+function Invoke-LoggedProgram([string]$Program, [string[]]$Arguments, [string]$ErrorLog, [string]$OutLog) {
     $saved = $null
     try { $saved = [Console]::OutputEncoding; [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false }
     catch { }   # консоли нет: строки латиницей всё равно целы
-    try { & $Program 2>&1 | Write-ProgramLog -ErrorLog $ErrorLog -OutLog $OutLog }
+    try { & $Program @Arguments 2>&1 | Write-ProgramLog -ErrorLog $ErrorLog -OutLog $OutLog }
     finally { if ($saved) { try { [Console]::OutputEncoding = $saved } catch { <# консоль уже закрыта #> } } }
 }
