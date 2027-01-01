@@ -278,6 +278,7 @@ const source = (file) => readFileSync(join(root, file), "utf8").replace(/^\uFEFF
 const lineAt = (text, index) => text.slice(0, index).split("\n").length;
 const isJs = (f) => /\.(mjs|js|cjs)$/.test(f);
 const isPs = (f) => /\.(ps1|psm1)$/i.test(f);
+const isRust = (f) => f.endsWith(".rs");
 // Чужой код, вложенный в репозиторий как есть: его правила — не наши.
 const FOREIGN = new Set(["web-panel/public/xterm.js"]);
 /** Код продукта: всё, кроме тестов и чужого. */
@@ -731,15 +732,19 @@ const APPENDS = new Map(Object.entries({
   "console-core/timers-events.mjs": "история таймеров агента: последние строки по числу",
   "desktop/main.mjs": "отчёт проверки окна, только в тестах",
   "web-panel/restart.mjs": "restart.log до загрузки модулей панели: сломанный импорт тоже виден",
+  "shell/src/platform/unix.rs": "window.log пишет программа на Rust, её предел и одна прошлая часть — shell/src/log.rs",
+  "shell/src/platform/windows.rs": "window.log — то же, что на unix",
+  "shell/src/report.rs": "отчёт проверки окна, только в тестах",
 }));
-export const appendsToFile = (file, text) => (isPs(file) ? /\bAdd-Content\b|::AppendAllText\(/.test(powershellCode(text)) : /\bappendFile(?:Sync)?\(/.test(codeOnly(text)));
+export const appendsToFile = (file, text) => (isRust(file) ? /\.append\(true\)/.test(text.replace(/\/\/.*$/gm, "")) : isPs(file) ? /\bAdd-Content\b|::AppendAllText\(/.test(powershellCode(text)) : /\bappendFile(?:Sync)?\(/.test(codeOnly(text)));
 
 test("дописывание в файл — через общую ротацию журналов; прочее — списком с причиной", () => {
-  const files = productFiles((f) => (isJs(f) || isPs(f)) && !f.startsWith("tools/") && !["console-core/log-file.mjs", "panel/log-file.ps1"].includes(f));
+  const files = productFiles((f) => (isJs(f) || isPs(f) || isRust(f)) && !f.startsWith("tools/") && !["console-core/log-file.mjs", "panel/log-file.ps1"].includes(f));
   const found = files.filter((f) => appendsToFile(f, source(f)));
   assert.deepEqual(found.filter((f) => !APPENDS.has(f)), [], "журнал — appendLog (console-core/log-file.mjs) или Add-LogText (panel/log-file.ps1)");
   assert.deepEqual([...APPENDS.keys()].filter((f) => !found.includes(f)), [], "больше не дописывает — убрать запись");
   assert.ok(appendsToFile("x.mjs", "appendFileSync(log, line);") && appendsToFile("x.ps1", "Add-Content -LiteralPath $log -Value 'x'"), "негатив-контроль");
+  assert.ok(appendsToFile("x.rs", "File::options().append(true)") && !appendsToFile("x.rs", "// .append(true)\nmenu.append(&item)"));
   assert.ok(!appendsToFile("x.mjs", "// appendFileSync(log, line)") && !appendsToFile("x.ps1", "# Add-Content"));
 });
 
@@ -773,7 +778,6 @@ test("решения по состоянию — по коду из agent-states
 // только опускается (файл вырос — ошибка; стал меньше — поправить число; стал не больше
 // MAX_LINES — убрать запись). Тесты и чужой код (вложенные библиотеки) — вне правила.
 const MAX_LINES = 800;
-const isRust = (f) => f.endsWith(".rs");
 const VENDORED = (f) => FOREIGN.has(f) || /(^|\/)vendor\//.test(f);
 const OVERSIZE = new Map(Object.entries({
 }));
