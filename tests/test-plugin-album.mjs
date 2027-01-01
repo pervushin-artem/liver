@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  ALBUM_MARK, ANIMATION_MARK, applyAlbumPatch, applyAnimationPatch, applyCaptionPatch, applyNotePatch, applyReplyPatch, applyVideoPatch,
+  ALBUM_MARK, ANIMATION_MARK, DELIVERY_MARK, applyAlbumPatch, applyAnimationPatch, applyCaptionPatch, applyDeliveryPatch, applyNotePatch, applyReplyPatch, applyVideoPatch,
 } from "../console-core/plugin-reply-patch.mjs";
 import { ANIMATION_EXTS, PHOTO_EXTS } from "../console-core/telegram-chat-actions.mjs";
 import { PLUGIN_SERVER, BUN, pluginSkip } from "./helpers/plugin.mjs";
@@ -27,7 +27,9 @@ function patchedSource() {
   assert.ok(["patched", "already"].includes(album.state), album.state);
   const animation = applyAnimationPatch(album.text);
   assert.ok(["patched", "already"].includes(animation.state), animation.state);
-  return animation.text.replaceAll("\r\n", "\n");
+  const delivery = applyDeliveryPatch(animation.text);
+  assert.ok(["patched", "updated", "already"].includes(delivery.state), delivery.state);
+  return delivery.text.replaceAll("\r\n", "\n");
 }
 
 test("альбом: якоря в установленном плагине находятся, правка одна", { skip: pluginSkip() }, () => {
@@ -46,23 +48,42 @@ function runLoop(source, args, mode = "ok") {
   // Списки видов файла — те, что стоят в плагине после правок.
   const lists = ["PHOTO_EXTS", "agentConsoleAnimationExts"].map((name) => new RegExp(`^const ${name} = .*$`, "m").exec(source)?.[0]);
   assert.ok(lists.every(Boolean), "списки видов файла найдены");
+  const delivery = source.slice(source.indexOf(`// ${DELIVERY_MARK} begin`), source.indexOf(`// ${DELIVERY_MARK} end`));
+  assert.ok(delivery.includes("agentConsoleDelivery"), "вставка исхода отправки найдена");
   const harness = `
 import { extname } from 'path'
-class GrammyError extends Error {}
+class GrammyError extends Error { error_code: number; constructor(text: string, code = 400) { super(text); this.error_code = code } }
+// Ошибка сети у grammy: своя HttpError, причина — в поле error.
+const broken = (code: string) => Object.assign(new Error('Network request failed! fetch failed'), { error: Object.assign(new Error('fetch failed'), { code }) })
 class InputFile { p: string; constructor(p: string) { this.p = p } }
 ${lists.join("\n")}
+${delivery}
 const calls: any[] = []
 let id = 100
 const MODE = ${JSON.stringify(mode)}
 const bot = { api: {
-  sendMessage: async (_c: any, t: string) => { calls.push(['text', t]); return { message_id: id++ } },
+  sendMessage: async (_c: any, t: string) => {
+    if (MODE === 'text-network' && calls.length === 2) throw broken('ECONNRESET')
+    calls.push(['text', t]); return { message_id: id++ }
+  },
   sendPhoto: async (_c: any, i: any, o: any) => { calls.push(['photo', i.p, o?.caption ?? null]); return { message_id: id++ } },
-  sendDocument: async (_c: any, i: any, o: any) => { calls.push(['doc', i.p, o?.caption ?? null]); return { message_id: id++ } },
-  sendVideo: async (_c: any, i: any) => { calls.push(['video', i.p]); return { message_id: id++ } },
+  sendDocument: async (_c: any, i: any, o: any) => {
+    if (MODE === 'document-network') throw broken('ECONNRESET')
+    if (MODE === 'document-offline') throw broken('ConnectionRefused')
+    calls.push(['doc', i.p, o?.caption ?? null]); return { message_id: id++ }
+  },
+  sendVideo: async (_c: any, i: any) => {
+    calls.push(['video', i.p])
+    if (MODE === 'reject') throw new GrammyError('Bad Request: refused')
+    if (MODE === 'gateway') throw new GrammyError('Bad Gateway', 502)
+    if (MODE === 'network') throw broken('ECONNRESET')
+    return { message_id: id++ }
+  },
   sendAnimation: async (_c: any, i: any, o: any) => { calls.push(['animation', i.p, o?.caption ?? null]); return { message_id: id++ } },
   sendMediaGroup: async (_c: any, media: any[], o: any) => {
     if (MODE === 'reject') throw new GrammyError('Bad Request: PHOTO_INVALID_DIMENSIONS')
-    if (MODE === 'network') throw new Error('fetch failed')
+    if (MODE === 'gateway') throw new GrammyError('Bad Gateway', 502)
+    if (MODE === 'network') throw broken('ECONNRESET')
     calls.push(['album', media.map(m => m.media.p), media.map(m => m.caption ?? null), o?.reply_parameters?.message_id ?? null])
     return media.map(() => ({ message_id: id++ }))
   },
@@ -74,7 +95,7 @@ const reply_to = args.reply_to
 const files: string[] = args.files
 const parseMode = undefined
 const limit = 4096, mode = 'length', replyMode = 'first'
-const chunk = (t: string) => [t]
+const chunk = (t: string) => t.split("|")
 try {
 ${source.slice(start, end)}
   console.log(JSON.stringify({ calls, sentIds }))
@@ -86,7 +107,7 @@ ${source.slice(start, end)}
   try {
     const file = join(dir, "h.ts");
     writeFileSync(file, harness);
-    const r = spawnSync(bun, ["run", file], { windowsHide: true, encoding: "utf8" });
+    const r = spawnSync(bun, ["run", file], { windowsHide: true, encoding: "utf8", env: { ...process.env, AGENT_CONSOLE_LANG: "ru" } });
     assert.equal(r.status, 0, r.stderr);
     return JSON.parse(r.stdout.trim().split("\n").at(-1));
   } finally { removeTestDir(dir); }
@@ -118,6 +139,44 @@ test("альбом: явный отказ Telegram — по одной; обры
   const network = runLoop(src, { text: "x", files: ["a.png", "b.png"] }, "network");
   assert.deepEqual(network.calls, [], "ничего не отправлено повторно");
   assert.match(network.error, /fetch failed/);
+});
+
+test("видео и альбом: другим видом — только после явного отказа; обрыв и 5xx — ошибка без повтора", { skip: skipRun }, () => {
+  const src = patchedSource();
+  const video = (mode) => runLoop(src, { text: "x", files: ["a.mp4"], video: "video" }, mode);
+  assert.deepEqual(video("reject").calls, [["video", "a.mp4"], ["doc", "a.mp4", "x"]], "отказ — документом, подпись с ним");
+  for (const mode of ["network", "gateway"]) {
+    const r = video(mode);
+    assert.deepEqual(r.calls, [["video", "a.mp4"]], `${mode}: второй раз не ушло`);
+    assert.match(r.error, /не подтвердил/, "агент знает, что сообщение могло дойти");
+    assert.deepEqual(runLoop(src, { text: "x", files: ["a.png", "b.png"] }, mode).calls, [], `${mode}: и альбом по одной не ушёл`);
+  }
+});
+
+test("оборвавшийся ответ: агент узнаёт, что уже в чате и что под вопросом", { skip: skipRun }, () => {
+  const src = patchedSource();
+  const text = runLoop(src, { text: "раз|два|три", files: [] }, "text-network");
+  assert.match(text.error, /сообщений: 2 \(id: 100, 101\).*не подтвердил.*Причина: .*fetch failed/);
+  const file = runLoop(src, { text: "x", files: ["a.png", "b.pdf"] }, "document-network");
+  assert.match(file.error, /сообщений: 1 \(id: 100\).*не подтвердил/);
+  const offline = runLoop(src, { text: "x", files: ["a.png", "b.pdf"] }, "document-offline");
+  assert.match(offline.error, /сообщений: 1 \(id: 100\)/);
+  assert.doesNotMatch(offline.error, /не подтвердил/, "соединения не было — файл точно не ушёл");
+});
+
+test("исход отправки: вставка одна, прежний текст модуля обновляется, CRLF сохраняется, чужой файл не трогается", { skip: pluginSkip() }, () => {
+  const lf = patchedSource();
+  for (const source of [lf, lf.replaceAll("\n", "\r\n")]) {
+    assert.equal(source.split(`// ${DELIVERY_MARK} begin`).length, 2);
+    assert.equal(applyDeliveryPatch(source).state, "already");
+    const old = source.replace("status >= 400", "status >= 401");
+    assert.notEqual(old, source);
+    assert.deepEqual(applyDeliveryPatch(old), { text: source, state: "updated" });
+  }
+  assert.equal(applyDeliveryPatch("const x = 1\n").state, "no-anchor");
+  // Плагин, дополненный прежней версией панели: все остальные вставки уже стоят.
+  const placed = applyDeliveryPatch(applyAnimationPatch(applyAlbumPatch(applyNotePatch(applyVideoPatch(applyCaptionPatch(readFileSync(installed, "utf8")).text).text).text).text).text);
+  assert.notEqual(placed.state, "no-anchor");
 });
 
 test("альбом: одна картинка и файлы без картинок — как раньше", { skip: skipRun }, () => {

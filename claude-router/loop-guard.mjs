@@ -10,7 +10,7 @@
 //   склеиваются в один ход, а не плодят ходы;
 // - ответы самой сессии: не больше replyBurst в минуту и replyPer10Min за 10 минут
 //   (кроме лички владельца — там долгие задачи шлют ход работы). checkReply только смотрит,
-//   noteReply записывает ушедший ответ, allowReply — оба разом.
+//   noteReply записывает ответ, который ушёл или мог дойти.
 // Пауза хранится в state.json чата и переживает перезапуск роутера.
 
 export const LOOP_DEFAULTS = { maxConsecutive: 6, maxBotTurnsPerHour: 20, debounceMs: 5000, replyBurst: 5, replyPer10Min: 20 };
@@ -72,11 +72,5 @@ export function createLoopGuard({ store, config = {}, ownerKey = "", now = () =>
     },
     checkReply,
     noteReply,
-    /** Проверка и запись разом (роутер: ответ считается до отправки). */
-    allowReply(key) {
-      const verdict = checkReply(key);
-      if (verdict.ok) noteReply(key);
-      return verdict;
-    },
   };
 }

@@ -95,11 +95,18 @@ export function videoLooksBroken(message) {
  * Та же логика вставлена в server.ts Telegram-плагина (console-core/plugin-reply-patch.mjs, video v6).
  */
 export async function sendVideoChecked({ measure, send, remove, log = (line) => console.error(line) }) {
+  // Сбой самого замера (нет места во временной папке) — ролик уходит без размеров, а не ошибкой.
+  const measured = async () => {
+    try { return await measure(); } catch (error) {
+      log(`[video] замер не удался: ${String(error?.message ?? error).slice(0, 300)}`);
+      return { meta: {}, thumb: null };
+    }
+  };
   const attempt = async () => {
-    let media = await measure();
+    let media = await measured();
     if (!media.meta?.width) {
       log("[video] замер не дал размеров ролика, повторяю");
-      media = await measure();
+      media = await measured();
     }
     return send(media);
   };

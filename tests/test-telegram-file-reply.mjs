@@ -2,7 +2,6 @@ import { resolve } from "node:path";
 import {
   deliverPendingFiles,
   executeTelegramFileReply,
-  shouldRetryPhotoAsDocument,
   TELEGRAM_FILE_REPLY_TOOL,
   telegramDeliveryMayBeUncertain,
   telegramReplyMessageId,
@@ -97,14 +96,6 @@ check(
 );
 check("числовой Telegram reply id принимается", telegramReplyMessageId(42) === 42);
 check("scheduled synthetic reply id отбрасывается", telegramReplyMessageId("schedule-cron-1") === null);
-check(
-  "явный Telegram 4xx разрешает document fallback",
-  shouldRetryPhotoAsDocument(new Error("Telegram sendPhoto failed: Bad Request: PHOTO_INVALID_DIMENSIONS")),
-);
-check(
-  "ambiguous transport failure запрещает повторную отправку",
-  !shouldRetryPhotoAsDocument(new Error("fetch failed")),
-);
 check("transport failure помечается неопределённым", telegramDeliveryMayBeUncertain(new Error("fetch failed")));
 {
   const rejected = new Error("Telegram sendPhoto failed: Bad Request");

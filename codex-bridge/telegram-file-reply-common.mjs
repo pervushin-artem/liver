@@ -4,6 +4,7 @@
 import { basename } from "node:path";
 
 import { fileKindOf } from "../console-core/telegram-chat-actions.mjs";
+import { telegramNotSent } from "../console-core/telegram-delivery.mjs";
 
 // Отметка квитанции — то, что не даёт отправить файл дважды; не записалась — строка в
 // журнале, а не тишина (ход идёт дальше, как и прежде).
@@ -27,18 +28,9 @@ export function telegramReplyMessageId(value) {
   return Number.isInteger(value) && value > 0 ? value : null;
 }
 
-export function shouldRetryPhotoAsDocument(error) {
-  const message = error instanceof Error ? error.message : String(error);
-  // A transport error can be ambiguous: Telegram may have accepted the photo
-  // before the connection died. Retry only after an explicit 4xx rejection.
-  const status = Number(error?.telegramHttpStatus);
-  if (Number.isInteger(status)) return status >= 400 && status < 500;
-  return /^Telegram send(?:Photo|Animation|Video) failed: (?:Bad Request\b|Request Entity Too Large\b|Unauthorized\b|Forbidden\b|Not Found\b|Conflict\b|Too Many Requests\b|HTTP 4\d\d\b)/i.test(message);
-}
-
+/** Мог ли файл дойти: нет — отказ Telegram, соединение не состоялось или сбой своего файла до отправки. */
 export function telegramDeliveryMayBeUncertain(error) {
-  const status = Number(error?.telegramHttpStatus);
-  if (Number.isInteger(status) && status >= 400 && status < 500) return false;
+  if (telegramNotSent(error)) return false;
   if (error?.code && ["ENOENT", "EACCES", "EPERM", "EISDIR", "EMFILE", "ENFILE"].includes(error.code)) return false;
   return true;
 }

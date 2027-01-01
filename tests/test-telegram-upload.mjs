@@ -125,6 +125,15 @@ try {
     /fetch failed/,
   );
   check("после network failure был ровно один HTTP-вызов", seen.length === 1);
+  for (const [name, answer] of [
+    ["обрыв", () => { throw new TypeError("fetch failed"); }],
+    ["502", () => ({ ok: false, status: 502, json: async () => ({ ok: false, error_code: 502, description: "Bad Gateway" }) })],
+  ]) {
+    seen.length = 0;
+    globalThis.fetch = async (url, options) => { seen.push({ url, options }); return answer(); };
+    await rejects(`видео, ${name} — ошибка, а не документ следом`, () => upload.sendFile("chat-1", { fileName: "a.mp4", bytes: Buffer.from("v") }, 42), /fetch failed|Bad Gateway/);
+    check(`видео, ${name} — одна отправка`, seen.length === 1 && /sendVideo$/.test(seen[0].url));
+  }
 
   console.log("Каким методом уходит файл (общий fileKindOf, console-core/telegram-chat-actions.mjs):");
   globalThis.fetch = async (url, options) => {

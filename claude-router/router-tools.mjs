@@ -9,6 +9,7 @@ import { SECRETS, snapshotAgentFile } from "../console-core/agent-outbound-file.
 import { assertHtmlFile, editOwnMessage, pdfTitle, reactionOf } from "../console-core/telegram-chat-actions.mjs";
 import { lineReader } from "../console-core/json-lines.mjs";
 import { chatAllowed, isChatKey } from "../console-core/telegram-gate.mjs";
+import { partialReplyText, telegramNotSent } from "../console-core/telegram-delivery.mjs";
 import { pollPayload, pollResultText, pollSentText } from "../console-core/telegram-poll.mjs";
 import { chatRouterEndpoint } from "../console-core/platform/endpoint.mjs";
 import { localDiskRoot } from "../console-core/platform/paths.mjs";
@@ -25,7 +26,7 @@ import { createReply } from "./router-reply.mjs";
 
 /** Зависимости — из объекта роутера: значения сразу, функции других модулей — при вызове (late). */
 export function createToolChannel(router) {
-  const { spec, env, stateDir, consoleHome, workDir, store, log, tg, chatLog, chats, labels, bySecret, relay, loop, addressing, botUsername, ownerId, ownerKey, profiles, loadAccess } = router;
+  const { spec, env, stateDir, consoleHome, workDir, store, log, tg, chatLog, chats, labels, bySecret, relay, loop, addressing, botUsername, ownerId, ownerKey, profiles, loadAccess, panelT } = router;
   const { computerState, readSharedSessionId } = late(router, "роутер чатов");
 
   const pipeName = chatRouterEndpoint(stateDir); // роутер уже владеет каталогом (lease выше)
@@ -104,9 +105,14 @@ export function createToolChannel(router) {
         if (!c.turnAnswerable) return { error: "в этом ходе нет сообщений, адресованных тебе" };
         let poll;
         try { poll = pollPayload(args); } catch (err) { return { error: err.message }; }
-        const limitCheck = loop.allowReply(key);
+        const limitCheck = loop.checkReply(key);
         if (!limitCheck.ok) return { error: limitCheck.reason };
-        const r = await tg.call("sendPoll", { chat_id: chat.chatId, ...poll });
+        let r;
+        try { r = await tg.call("sendPoll", { chat_id: chat.chatId, ...poll }); } catch (err) {
+          if (!telegramNotSent(err)) loop.noteReply(key);
+          return { error: partialReplyText(panelT, [], err) };
+        }
+        loop.noteReply(key);
         store.addOwned(key, { messages: [r.message_id] });
         c.turnDelivered = true;
         if (chat.kind === "grp") addressing.noteOwnReply(key);

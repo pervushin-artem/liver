@@ -1,10 +1,39 @@
 // Правки server.ts Telegram-плагина Claude, которые вшивают модуль ядра текстом: содержимое
-// сообщения (telegram-content.mjs) и деление исходящего текста (telegram-text.mjs). Вставка
-// сверяется по содержимому (корень правок — console-core/plugin-reply-patch.mjs;
+// сообщения (telegram-content.mjs) и деление исходящего текста (telegram-text.mjs); сам приём
+// (applyEmbeddedBlock) — и для plugin-patch-delivery.mjs. Вставка сверяется по содержимому (корень правок — console-core/plugin-reply-patch.mjs;
 // карта модулей — docs/ЧАТЫ.md, «Код правки плагина»).
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+
+import { applyEdits } from "./plugin-patch-edits.mjs";
+
+/** Модуль ядра текстом для вставки: без export. import или export другого вида плагин не соберёт — отказ. */
+export function moduleText(name) {
+  const code = readFileSync(fileURLToPath(new URL(`./${name}`, import.meta.url)), "utf8")
+    .replaceAll("\r\n", "\n").replace(/^export /gm, "").trimEnd();
+  if (/^\s*(import|export)\b/m.test(code)) throw new Error(`${name} нельзя вставить в плагин: в нём import или export`);
+  return code;
+}
+
+/**
+ * Вставка, которая сверяется по содержимому: блок между begin и end заменяется нынешним, если
+ * его текст изменился. placed — строки остальных правок этой вставки: нет хотя бы одной — файл
+ * не трогается. install(block) — первая установка: новый текст или null (нет якоря).
+ */
+export function applyEmbeddedBlock(source, { begin, end, block, placed, install }) {
+  const native = (text) => text.replaceAll("\n", source.includes("\r\n") ? "\r\n" : "\n");
+  const from = source.indexOf(begin);
+  if (from < 0) {
+    const text = install(block);
+    return text === null ? { text: source, state: "no-anchor" } : { text, state: "patched" };
+  }
+  const endMark = native(end);
+  const to = source.indexOf(endMark, from);
+  if (to < 0 || !placed.every((part) => source.split(native(part)).length === 2)) return { text: source, state: "no-anchor" };
+  const text = source.slice(0, from) + native(block) + source.slice(to + endMark.length);
+  return { text, state: text === source ? "already" : "updated" };
+}
 
 // Содержимое сообщения (30.11.2026). Плагин отдавал сессии голый текст: вшитые ссылки
 // терялись, а опрос и прочие виды без своего обработчика пропадали молча. Правка
@@ -24,12 +53,10 @@ const INBOUND_EDITS = [
 ];
 
 export function inboundBlock() {
-  const code = readFileSync(fileURLToPath(new URL("./telegram-content.mjs", import.meta.url)), "utf8")
-    .replaceAll("\r\n", "\n").replace(/^export /gm, "").trimEnd();
   return [
     `${INBOUND_BEGIN} (agent-console/console-core/plugin-reply-patch.mjs)`,
     "const agentConsoleInbound: any = (() => {",
-    code,
+    moduleText("telegram-content.mjs"),
     "return { describeMessage, pluginContent }",
     "})()",
     "",
@@ -43,25 +70,10 @@ export function inboundBlock() {
 
 /** Содержимое сообщения. Все якоря или ничего; прежняя вставка заменяется нынешней. */
 export function applyInboundPatch(source) {
-  const eol = source.includes("\r\n") ? "\r\n" : "\n";
-  const native = (s) => s.replaceAll("\n", eol);
-  const once = (text, part) => text.split(part).length === 2;
-  const block = native(inboundBlock());
-  const begin = source.indexOf(INBOUND_BEGIN);
-  if (begin >= 0) {
-    const endMark = native(INBOUND_END);
-    const end = source.indexOf(endMark, begin);
-    if (end < 0 || !INBOUND_EDITS.every(([, to]) => once(source, native(to)))) return { text: source, state: "no-anchor" };
-    const text = source.slice(0, begin) + block + source.slice(end + endMark.length);
-    return { text, state: text === source ? "already" : "updated" };
-  }
-  let out = source;
-  for (const [from, to] of [...INBOUND_EDITS, [INBOUND_ANCHOR, inboundBlock() + INBOUND_ANCHOR]]) {
-    const anchor = native(from);
-    if (!once(out, anchor)) return { text: source, state: "no-anchor" };
-    out = out.split(anchor).join(native(to));
-  }
-  return { text: out, state: "patched" };
+  return applyEmbeddedBlock(source, {
+    begin: INBOUND_BEGIN, end: INBOUND_END, block: inboundBlock(), placed: INBOUND_EDITS.map(([, to]) => to),
+    install: (block) => applyEdits(source, [...INBOUND_EDITS, [INBOUND_ANCHOR, block + INBOUND_ANCHOR]]),
+  });
 }
 
 // Деление и обрезка исходящего текста (28.12.2026). chunk() плагина резал длинный ответ ровно по
@@ -79,11 +91,7 @@ const CHUNK_CALL_TO = "        const chunks = chunk(text, limit, mode, parseMode
 
 /** Модуль ядра текстом, как выражение `const <name> = (() => { … })()` с chunkText и clipText. */
 export function textModuleIife(name) {
-  const code = readFileSync(fileURLToPath(new URL("./telegram-text.mjs", import.meta.url)), "utf8")
-    .replaceAll("\r\n", "\n").replace(/^export /gm, "").trimEnd();
-  // import или export другого вида плагин не соберёт — лучше отказ правки, чем лежащий плагин.
-  if (/^\s*(import|export)\b/m.test(code)) throw new Error("telegram-text.mjs нельзя вставить в плагин: в нём import или export");
-  return [`const ${name}: any = (() => {`, code, "return { chunkText, clipText }", "})()"].join("\n");
+  return [`const ${name}: any = (() => {`, moduleText("telegram-text.mjs"), "return { chunkText, clipText }", "})()"].join("\n");
 }
 
 function textSplitBlock() {
@@ -99,23 +107,16 @@ function textSplitBlock() {
 
 /** chunk() плагина — делением ядра. Все якоря или ничего; прежняя вставка заменяется нынешней. */
 export function applyTextSplitPatch(source) {
-  const eol = source.includes("\r\n") ? "\r\n" : "\n";
-  const native = (text) => text.replaceAll("\n", eol);
-  const once = (text, part) => text.split(part).length === 2;
-  const block = native(textSplitBlock());
-  const begin = source.indexOf(TEXT_SPLIT_BEGIN);
-  if (begin >= 0) {
-    const endMark = native(TEXT_SPLIT_END);
-    const end = source.indexOf(endMark, begin);
-    if (end < 0 || !once(source, native(CHUNK_CALL_TO))) return { text: source, state: "no-anchor" };
-    const text = source.slice(0, begin) + block + source.slice(end + endMark.length);
-    return { text, state: text === source ? "already" : "updated" };
-  }
-  const head = native(PLUGIN_CHUNK_HEAD);
-  const close = native("\n}\n");
-  const from = source.indexOf(head);
-  const to = from < 0 ? -1 : source.indexOf(close, from);
-  if (to < 0 || !once(source, head) || !once(source, native(CHUNK_CALL_FROM))) return { text: source, state: "no-anchor" };
-  const text = source.slice(0, from) + block + source.slice(to + close.length);
-  return { text: text.split(native(CHUNK_CALL_FROM)).join(native(CHUNK_CALL_TO)), state: "patched" };
+  return applyEmbeddedBlock(source, {
+    begin: TEXT_SPLIT_BEGIN, end: TEXT_SPLIT_END, block: textSplitBlock(), placed: [CHUNK_CALL_TO],
+    install: (block) => {
+      // Тело chunk() плагина заменяется целиком — от заголовка до его «}».
+      const native = (text) => text.replaceAll("\n", source.includes("\r\n") ? "\r\n" : "\n");
+      const from = source.indexOf(native(PLUGIN_CHUNK_HEAD));
+      const close = native("\n}\n");
+      const to = from < 0 ? -1 : source.indexOf(close, from);
+      if (to < 0) return null;
+      return applyEdits(source, [[source.slice(from, to + close.length).replaceAll("\r\n", "\n"), block], [CHUNK_CALL_FROM, CHUNK_CALL_TO]]);
+    },
+  });
 }

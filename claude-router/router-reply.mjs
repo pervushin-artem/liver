@@ -2,20 +2,20 @@
 // зовёт его по каналу инструментов; router.mjs — корень сборки).
 import { fileKindOf } from "../console-core/telegram-chat-actions.mjs";
 import { TELEGRAM_CAPTION_LIMIT, TELEGRAM_TEXT_LIMIT, chunkText } from "../console-core/telegram-text.mjs";
-import { TelegramError } from "../console-core/telegram-api.mjs";
+import { partialReplyText, telegramNotSent, telegramRefused } from "../console-core/telegram-delivery.mjs";
 import { isNoteSource, videoNoteFromSnapshot } from "../console-core/video-note.mjs";
 import { albumRuns } from "./album.mjs";
 import { sendVideoChecked, videoMeta } from "./video-meta.mjs";
 
 /** Зависимости — значения из объекта роутера; snapshotFor — снимок исходящего файла (router-tools.mjs). */
 export function createReply(router, { snapshotFor }) {
-  const { spec, store, tg, chatLog, loop, addressing, botUsername } = router;
+  const { spec, store, tg, chatLog, loop, addressing, botUsername, panelT } = router;
 
   /** c — живое состояние чата, chat — chat.json, access — доступ на этот вызов. */
   async function reply(c, key, chat, access, args, ownMessage) {
     if (!c.turnAnswerable) return { error: "в этом ходе нет сообщений, адресованных тебе: отвечать не на что" };
     const text = String(args.text ?? "");
-    const limitCheck = loop.allowReply(key);
+    const limitCheck = loop.checkReply(key);
     if (!limitCheck.ok) return { error: limitCheck.reason };
     if (args.reply_to !== undefined && args.reply_to !== null && args.reply_to !== "" && !ownMessage(args.reply_to)) {
       return { error: "reply_to — не сообщение этого чата" };
@@ -42,6 +42,7 @@ export function createReply(router, { snapshotFor }) {
     const captionFirst = snapshots.length > 0 && !notes.has(snapshots[0]) && Boolean(text?.trim()) && text.length <= TELEGRAM_CAPTION_LIMIT;
     const chunks = text && !captionFirst ? chunkText(text, limit, access.chunkMode ?? "length", { markdownV2: Boolean(parseMode) }) : [];
     const sent = [];
+    let failure = null;
     try {
       for (let n = 0; n < chunks.length; n++) {
         const threaded = replyTo !== undefined && replyMode !== "off" && (replyMode === "all" || n === 0);
@@ -50,7 +51,8 @@ export function createReply(router, { snapshotFor }) {
       }
       // Альбом (14.11.2026): картинки подряд — одним сообщением, до 10 штук, порядок
       // файлов сохраняется. Telegram явно отклонил альбом — эти картинки уходят по
-      // одной; обрыв сети — ошибка без повтора, иначе альбом мог прийти дважды.
+      // одной, видео — документом; обрыв сети — ошибка без повтора: сообщение могло дойти
+      // (telegramRefused, console-core/telegram-delivery.mjs).
       const albums = albumRuns(snapshots.map((s) => fileKindOf(s.fileName) === "photo"));
       for (let i = 0; i < snapshots.length; i++) {
         const snap = snapshots[i];
@@ -65,7 +67,7 @@ export function createReply(router, { snapshotFor }) {
             i += albumSize - 1;
             continue;
           } catch (err) {
-            if (!(err instanceof TelegramError)) throw err;
+            if (!telegramRefused(err)) throw err;
             process.stderr.write(`router: альбом отклонён, шлю по одной: ${err}\n`);
           }
         }
@@ -91,7 +93,8 @@ export function createReply(router, { snapshotFor }) {
             sent.push(v.message_id);
             videoSent = true;
           } catch (err) {
-            process.stderr.write(`router: sendVideo не прошёл, шлю документом: ${err}\n`);
+            if (!telegramRefused(err)) throw err;
+            process.stderr.write(`router: sendVideo отклонён, шлю документом: ${err}\n`);
           }
           if (!videoSent || args.video === "both") {
             const d = await tg.upload("sendDocument", "document", chat.chatId, snap, videoSent ? {} : extra);
@@ -104,11 +107,17 @@ export function createReply(router, { snapshotFor }) {
         const r = await tg.upload(method, field, chat.chatId, snap, extra);
         sent.push(r.message_id);
       }
-      if (chat.kind === "grp" && sent.length) addressing.noteOwnReply(key);
-      if (sent.length) store.appendHistory(key, { id: String(sent[0]), ts: new Date().toISOString(), user: `@${botUsername} (ты)`, text: (text || `[файлы: ${snapshots.map((x) => x.fileName).join(", ")}]`).slice(0, 600) });
-    } finally {
-      if (sent.length) { store.addOwned(key, { messages: sent }); c.turnDelivered = true; }
+    } catch (err) { failure = err; }
+    // Предел ответов тратит только то, что ушло или могло дойти: отказ до отправки — не ответ.
+    if (sent.length || (failure && !telegramNotSent(failure))) loop.noteReply(key);
+    if (sent.length) {
+      store.addOwned(key, { messages: sent });
+      c.turnDelivered = true;
+      if (chat.kind === "grp") addressing.noteOwnReply(key);
+      const body = text || `[файлы: ${snapshots.map((x) => x.fileName).join(", ")}]`;
+      store.appendHistory(key, { id: String(sent[0]), ts: new Date().toISOString(), user: `@${botUsername} (ты)`, text: `${failure ? "[ушло не полностью] " : ""}${body}`.slice(0, 600) });
     }
+    if (failure) return { error: partialReplyText(panelT, sent, failure) };
     const receipt = chatLog.receipt(chat.chatId, sent);
     return { text: `${sent.length === 1 ? `sent (id: ${sent[0]})` : `sent ${sent.length} parts (ids: ${sent.join(", ")})`}${receipt ? `\n${receipt}` : ""}` };
   }

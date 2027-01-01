@@ -14,7 +14,7 @@ import {
 // Альбом (telegram-album-reply.mjs), файлы из ответа хода (telegram-pending-files.mjs) и общее
 // (telegram-file-reply-common.mjs) — своими модулями; снаружи их берут отсюда.
 export {
-  ALBUM_MAX_ITEMS, MAX_FILES_PER_TURN, isAlbumPhoto, shouldRetryPhotoAsDocument, telegramDeliveryMayBeUncertain, telegramReplyMessageId,
+  ALBUM_MAX_ITEMS, MAX_FILES_PER_TURN, isAlbumPhoto, telegramDeliveryMayBeUncertain, telegramReplyMessageId,
 } from "./telegram-file-reply-common.mjs";
 export { TELEGRAM_ALBUM_REPLY_TOOL, executeTelegramAlbumReply } from "./telegram-album-reply.mjs";
 export { deliverPendingFiles } from "./telegram-pending-files.mjs";

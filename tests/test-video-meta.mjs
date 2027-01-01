@@ -86,3 +86,14 @@ test("sendVideoChecked: замер без размеров — ещё раз; к
   assert.equal(r.msg.message_id, 6, "повтор только один: второй квадрат остаётся, в журнале — причина");
   assert.equal(r.calls.filter((c) => c.startsWith("send")).length, 2);
 });
+
+test("sendVideoChecked: сбой самого замера — ролик уходит без размеров, а не ошибкой", async () => {
+  const sent = [];
+  const msg = await sendVideoChecked({
+    measure: async () => { throw new Error("нет места"); },
+    send: async (media) => { sent.push(media); return { message_id: 1, video: { duration: 5, width: 720, height: 1280 } }; },
+    remove: async () => {}, log: () => {},
+  });
+  assert.equal(msg.message_id, 1);
+  assert.deepEqual(sent, [{ meta: {}, thumb: null }]);
+});

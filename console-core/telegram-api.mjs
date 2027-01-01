@@ -12,6 +12,8 @@
 // вставки в чужой код, сеть у него своя, grammy) и супервизор Windows на PowerShell
 // (panel/agent-sleep.ps1).
 
+import { isNetworkFailure } from "./telegram-delivery.mjs";
+
 export const TELEGRAM_API = "https://api.telegram.org";
 
 const LOOPBACK = new Set(["127.0.0.1", "::1", "[::1]", "localhost"]);
@@ -46,8 +48,7 @@ export function hideToken(text, token) {
 /**
  * Telegram ответил отказом. status — HTTP, errorCode — error_code Bot API, retryAfter —
  * секунды из parameters.retry_after (429), description — текст Telegram. telegramHttpStatus и
- * telegramResponseReceived — те же сведения для решений моста Codex (telegram-file-reply.mjs):
- * ответ получен, значит, повтор не задвоит отправку.
+ * telegramResponseReceived — ответ получен; можно ли слать ещё раз, решает telegram-delivery.mjs.
  */
 export class TelegramError extends Error {
   constructor(method, status, body) {
@@ -79,22 +80,6 @@ export function attemptTimeout(method, payload, timeoutMs, graceMs = LONG_POLL_G
   if (!(timeoutMs > 0) || method !== "getUpdates") return timeoutMs;
   const poll = Math.max(0, Number(payload?.timeout) || 0) * 1000;
   return Math.max(timeoutMs, poll + graceMs);
-}
-
-/** Обрыв до ответа Telegram («fetch failed»). Запрос мог уже уйти: не задвоит только isConnectFailure. */
-export const isNetworkFailure = (error) => error instanceof TypeError && /fetch failed/i.test(error.message);
-
-const CONNECT_CODES = ["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_CONNECT_TIMEOUT"];
-/**
- * Соединение не состоялось: запрос Telegram точно не получил, и повтор сообщения не задвоит.
- * Обрыв уже открытого соединения (ECONNRESET, «other side closed») даёт тот же «fetch failed», но
- * сюда не входит. Несколько адресов сервера — отказать должны все (AggregateError).
- */
-export function isConnectFailure(error) {
-  if (!isNetworkFailure(error)) return false;
-  const { cause } = error;
-  const reasons = Array.isArray(cause?.errors) && cause.errors.length ? cause.errors : [cause];
-  return reasons.every((e) => CONNECT_CODES.includes(e?.code) || (e?.code === "ETIMEDOUT" && e.syscall === "connect"));
 }
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

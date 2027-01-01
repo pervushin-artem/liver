@@ -14,6 +14,7 @@ export async function startFakeBotApi({ username = "agent_one_bot", me = {} } = 
   let rejectAlbums = false;
   let heldFile = null; // { id, gate }: getFile этого файла ждёт
   let heldMethod = null; // { method, gate }: ответ на этот метод ждёт
+  const failures = new Map(); // method → { how, after }: сбой на вызове этого метода после after удачных
 
   // Сообщение, каким его возвращает Telegram: по нему отправщики пишут переписку чата.
   function message(method, body, upload) {
@@ -80,6 +81,13 @@ export async function startFakeBotApi({ username = "agent_one_bot", me = {} } = 
     }
     calls.push({ method, body });
     if (heldMethod?.method === method) await heldMethod.gate;
+    const failure = failures.get(method);
+    if (failure && failure.after-- <= 0) {
+      if (failure.how === "drop") return req.socket.destroy();
+      const status = failure.how === "refuse" ? 400 : 502;
+      res.writeHead(status, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ ok: false, error_code: status, description: failure.how === "refuse" ? "Bad Request: refused by test" : "Bad Gateway" }));
+    }
     switch (method) {
       case "getMe": return ok({ id: 42, is_bot: true, username, ...me });
       case "sendMessage": case "sendPhoto": case "sendDocument": case "sendVideo": case "sendVideoNote": case "sendAnimation": return ok(message(method, body, uploads[0]));
@@ -109,6 +117,11 @@ export async function startFakeBotApi({ username = "agent_one_bot", me = {} } = 
       return u;
     },
     rejectAlbums(on = true) { rejectAlbums = on; },
+    /**
+     * Сбой метода: "drop" — запрос принят, соединение рвётся без ответа; "refuse" — явный отказ 400;
+     * "gateway" — 502. after — сколько вызовов ещё пройдёт; how = null — снова отвечает.
+     */
+    failMethod(method, how, after = 0) { if (how) failures.set(method, { how, after }); else failures.delete(method); },
     /** Задержать скачивание файла; возвращает функцию «отпустить». */
     holdFile(id) { let free; heldFile = { id, gate: new Promise((r) => { free = r; }) }; return free; },
     /** Задержать ответ на метод Bot API; возвращает функцию «отпустить». */

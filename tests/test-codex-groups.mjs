@@ -344,7 +344,7 @@ test("мост: группа в общем режиме — адресат, ко
 
 // --- находки независимой проверки (27.12.2026) ------------------------------------------------
 
-test("сторож петли: checkReply только смотрит, noteReply записывает; allowReply роутера — как было", () => {
+test("сторож петли: checkReply только смотрит, noteReply записывает", () => {
   let t = 0;
   const loop = createLoopGuard({ store: createLoopStore({ getState: () => ({}), save: async () => {} }), config: { replyBurst: 2 }, ownerKey: "dm-1", now: () => t });
   assert.equal(loop.checkReply("grp-1").ok, true);
@@ -353,9 +353,7 @@ test("сторож петли: checkReply только смотрит, noteReply
   loop.noteReply("grp-1");
   assert.equal(loop.checkReply("grp-1").ok, false, "два ушедших ответа — предел минуты");
   t = 61_000;
-  assert.equal(loop.allowReply("grp-1").ok, true, "через минуту — снова можно");
-  assert.equal(loop.allowReply("grp-1").ok, true);
-  assert.equal(loop.allowReply("grp-1").ok, false, "allowReply и проверяет, и записывает");
+  assert.equal(loop.checkReply("grp-1").ok, true, "через минуту — снова можно");
   for (let i = 0; i < 10; i++) loop.noteReply("dm-1");
   assert.equal(loop.checkReply("dm-1").ok, true, "личка владельца без предела");
 });

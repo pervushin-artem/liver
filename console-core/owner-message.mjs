@@ -14,7 +14,8 @@ import { readBotToken } from "./envfile.mjs";
 import { readProjection } from "./guard.mjs";
 import { operatorChatOf, ownerChatOf } from "./owner-chat.mjs";
 import { stateDirOf } from "./paths.mjs";
-import { TelegramError, apiBaseFromEnv, createTelegramApi, isConnectFailure } from "./telegram-api.mjs";
+import { TelegramError, apiBaseFromEnv, createTelegramApi } from "./telegram-api.mjs";
+import { isConnectFailure } from "./telegram-delivery.mjs";
 import { TELEGRAM_TEXT_LIMIT, chunkText } from "./telegram-text.mjs";
 
 const SEND_TIMEOUT_MS = 10_000;

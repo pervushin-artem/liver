@@ -6,12 +6,13 @@ import { sendVideoChecked, videoMeta } from "../claude-router/video-meta.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
 import { SERVICE_PREFIX_KEY } from "../console-core/service-text.mjs";
 import { fileKindOf } from "../console-core/telegram-chat-actions.mjs";
+import { telegramRefused } from "../console-core/telegram-delivery.mjs";
 import { chunkText } from "../console-core/telegram-text.mjs";
 import { snapshotAgentFile } from "./agent-send-file.mjs";
 import { say, tr } from "./bridge-texts.mjs";
 import { formatError, safeErrorForTelegram } from "./bridge-util.mjs";
 import { isGroupChatId } from "./group-chat.mjs";
-import { deliverPendingFiles, shouldRetryPhotoAsDocument, telegramReplyMessageId } from "./telegram-file-reply.mjs";
+import { deliverPendingFiles, telegramReplyMessageId } from "./telegram-file-reply.mjs";
 
 /** Зависимости — из объекта моста (bridge.mjs): значения сразу, функции других модулей — при вызове (late). */
 export function createTelegramOutbound(bridge) {
@@ -112,7 +113,7 @@ export function createTelegramOutbound(bridge) {
         });
         return body;
       } catch (error) {
-        if (body || !shouldRetryPhotoAsDocument(error)) throw error;
+        if (body || !telegramRefused(error)) throw error;
         console.warn(`[sendVideo] ${formatError(error)}; Telegram явно отклонил видео, повторяю как документ`);
       }
     }
@@ -122,7 +123,7 @@ export function createTelegramOutbound(bridge) {
       try {
         return await telegramUpload(method, chatId, kind, preparedFile, replyTo, caption);
       } catch (error) {
-        if (!shouldRetryPhotoAsDocument(error)) throw error;
+        if (!telegramRefused(error)) throw error;
         console.warn(`[${method}] ${formatError(error)}; Telegram явно отклонил ${kind === "photo" ? "фото" : "анимацию"}, повторяю как документ`);
       }
     }

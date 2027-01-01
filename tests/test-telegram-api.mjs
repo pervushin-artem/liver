@@ -7,8 +7,9 @@ import { createServer } from "node:http";
 import test from "node:test";
 
 import {
-  DEFAULT_TIMEOUTS, NO_TIMEOUTS, TELEGRAM_API, TelegramError, apiBaseFromEnv, assertBotToken, createTelegramApi, hideToken, isConnectFailure, isNetworkFailure,
+  DEFAULT_TIMEOUTS, NO_TIMEOUTS, TELEGRAM_API, TelegramError, apiBaseFromEnv, assertBotToken, createTelegramApi, hideToken,
 } from "../console-core/telegram-api.mjs";
+import { isConnectFailure, isNetworkFailure } from "../console-core/telegram-delivery.mjs";
 
 const TOKEN = "123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const json = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });

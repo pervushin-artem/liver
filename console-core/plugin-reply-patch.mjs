@@ -31,6 +31,7 @@ import {
   BUSY_MARK, FOREIGN_LOG_MARK, RESTART_MARK, SEEN_GROUPS_MARK, applyBusyPatch, applyForeignLogPatch, applyRestartPatch, applySeenGroupsPatch,
 } from "./plugin-patch-panel-modules.mjs";
 import { INBOUND_MARK, TEXT_SPLIT_MARK, applyInboundPatch, applyTextSplitPatch, inboundBlock, textModuleIife } from "./plugin-patch-embed.mjs";
+import { DELIVERY_MARK, applyDeliveryPatch } from "./plugin-patch-delivery.mjs";
 import { ACCESS_MARK, FLOOD_MARK, applyAccessPatch, applyFloodPatch } from "./plugin-patch-bot.mjs";
 
 export {
@@ -43,6 +44,7 @@ export {
   applyAlwaysLoadPatch, applyChatLogPatch, applyEditPatch, applyPollPatch,
   BUSY_MARK, FOREIGN_LOG_MARK, RESTART_MARK, SEEN_GROUPS_MARK, applyBusyPatch, applyForeignLogPatch, applyRestartPatch, applySeenGroupsPatch,
   INBOUND_MARK, TEXT_SPLIT_MARK, applyInboundPatch, applyTextSplitPatch, inboundBlock, textModuleIife,
+  DELIVERY_MARK, applyDeliveryPatch,
   ACCESS_MARK, FLOOD_MARK, applyAccessPatch, applyFloodPatch,
 };
 
@@ -68,7 +70,7 @@ export function hasNewerMark(source, mark) {
   return [...source.matchAll(new RegExp(`${family} v(\\d+)`, "g"))].some((found) => Number(found[1]) > Number(m[1]));
 }
 
-const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, NOTE_MARK, ALBUM_MARK, ANIMATION_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, MOTION_MARK, PERMISSION_MARK, CHATLOG_MARK, ALWAYS_LOAD_MARK, EDIT_MARK, POLL_MARK, FOREIGN_LOG_MARK, SEEN_GROUPS_MARK, BUSY_MARK, RESTART_MARK];
+const VERSIONED_MARKS = () => [CAPTION_MARK, VIDEO_MARK, NOTE_MARK, ALBUM_MARK, ANIMATION_MARK, DELIVERY_MARK, FLOOD_MARK, ACCESS_MARK, VOICE_MARK, MOTION_MARK, PERMISSION_MARK, CHATLOG_MARK, ALWAYS_LOAD_MARK, EDIT_MARK, POLL_MARK, FOREIGN_LOG_MARK, SEEN_GROUPS_MARK, BUSY_MARK, RESTART_MARK];
 
 /** Одно и то же имя объявлено дважды — файл не соберётся. */
 export function duplicateDeclarations(source) {
@@ -97,7 +99,8 @@ function patchOne(file, write) {
     const note = applyNotePatch(video.text);
     const album = applyAlbumPatch(note.text);
     const animation = applyAnimationPatch(album.text);
-    const flood = applyFloodPatch(animation.text);
+    const delivery = applyDeliveryPatch(animation.text);
+    const flood = applyFloodPatch(delivery.text);
     const access = applyAccessPatch(flood.text);
     const inbound = applyInboundPatch(access.text);
     const voice = applyVoicePatch(inbound.text);
@@ -118,7 +121,7 @@ function patchOne(file, write) {
     const twice = duplicateDeclarations(loaded.text).filter((name) => !duplicateDeclarations(source).includes(name));
     if (twice.length) return { file, state: `conflict: правка объявила бы дважды ${twice.join(", ")} — файл не изменён` };
     if (loaded.text !== source) write(file, loaded.text);
-    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, animation ${animation.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}, chat log ${chatlog.state}, always load ${loaded.state}, edit ${edit.state}, poll ${poll.state}, foreign log ${foreign.state}, seen groups ${seen.state}, busy ${busyPatch.state}, text split ${split.state}, restart ${restart.state}` };
+    return { file, state: `${reply.state}, caption ${caption.state}, video ${video.state}, videonote ${note.state}, album ${album.state}, animation ${animation.state}, delivery ${delivery.state}, flood ${flood.state}, access ${access.state}, inbound ${inbound.state}, voice ${voice.state}, motion ${motion.state}, permission ${permission.state}, chat log ${chatlog.state}, always load ${loaded.state}, edit ${edit.state}, poll ${poll.state}, foreign log ${foreign.state}, seen groups ${seen.state}, busy ${busyPatch.state}, text split ${split.state}, restart ${restart.state}` };
   }
 }
 
