@@ -117,6 +117,9 @@ test("окно-диалог, работа, состояние страницы �
 });
 
 // --- Ни одно состояние в памяти не забыто ---
+// Чего обход не видит: функцию из другого файла, которую зовёт обработчик; функцию, переданную
+// значением и названную там иначе; содержимое const, которое меняют через другое имя; местную
+// переменную, которую меняет только опрос или ответ сервера. За этим следит ревью.
 // Имя → чем держится или почему терять нечего. Новое имя красит тест, пока о нём не решили.
 const HELD = {
   "app-wizard.js": { "wizard.*": "page(wizard)", "d.*": "page(wizard)" },
@@ -125,8 +128,9 @@ const HELD = {
   "app-settings.js": { "consent": "own(deepseek)" },
   "app-local-models.js": { "risky": "own(local-models)" },
   "app-lifecycle.js": { "restartWatch": "during", "mode": "диалог" },
+  "welcome.js": { "current": "окно выбора языка — диалог" },
   "pause.js": { "mode": "диалог", "pauseAsked": "окно откроется через мгновение: первые данные уже в пути" },
-  "timers.js": { "kind": "диалог", "changed.*": "диалог", "request": "диалог" },
+  "timers.js": { "kind": "диалог", "previewTimer": "диалог" },
   "terminals.js": { "special": "page(console)", "pending": "page(console)", "sending": "page(console)", "pendingHuman": "page(console)" },
 };
 const VIEW = "вид: человек вернётся на то же место и выберет снова, введённого здесь нет";
@@ -134,25 +138,29 @@ const SERVER = "ответ сервера: придёт заново";
 const WORKINGS = "внутреннее: таймер, подпись нарисованного";
 const FREE = {
   "app-wizard.js": { "timer": WORKINGS },
-  "app-api.js": { csrf: SERVER, state: SERVER, appName: WORKINGS },
-  "app-disk.js": { layoutFollow: WORKINGS, layoutWatch: WORKINGS },
+  "app-api.js": { reloginUntil: WORKINGS, sessionNumber: WORKINGS, csrf: SERVER, state: SERVER, appName: WORKINGS },
+  "app-dom.js": { openTech: VIEW, "toast.*": WORKINGS },
+  "app-guard.js": { noteCache: SERVER, state: SERVER, done: "диалог" },
+  "app-disk.js": { offline: WORKINGS, starting: "запрос переезда: держит api()", shown: SERVER, layoutFollow: WORKINGS, layoutWatch: WORKINGS },
   "app-i18n.js": { t: WORKINGS, i18n: SERVER, i18nLoaded: WORKINGS },
-  "app-lifecycle.js": { update: SERVER, "update.autoNotice": SERVER },
+  "app-lifecycle.js": { stopped: SERVER, update: SERVER, "update.autoNotice": SERVER },
   "app-local-models.js": { localTimer: WORKINGS },
   "app-overview.js": { "dash.*": VIEW, state: SERVER, onboardingEl: WORKINGS, onboardingSig: WORKINGS },
   "app-settings.js": { voiceTimer: WORKINGS },
   "app-state.js": { fleet: SERVER, stopped: SERVER, accounts: SERVER, accountsWatch: WORKINGS, memory: SERVER },
   "app.js": { selection: VIEW, pageChat: VIEW, shownSelection: WORKINGS, overviewMemory: VIEW, lastNav: VIEW, routePath: WORKINGS, renderSeq: WORKINGS },
   "timers.js": { "timerFilter.*": VIEW },
+  "chatview.js": { current: VIEW, shown: WORKINGS, busy: WORKINGS, chats: SERVER },
+  "welcome.js": { t: SERVER },
   "card.js": Object.fromEntries([...["sel", "dismissed", "tab", "wide", "visible"].map((name) => [name, VIEW]),
     ...["activity", "chat", "timers", "history", "probe"].map((name) => [name, SERVER]),
     ...["chatFor", "timersFor", "timersAt", "timersBusy", "historyBusy", "historySig", "historyWant", "headSig", "tabsSig", "overviewSig", "chatActsSig", "messagesTimer"].map((name) => [name, WORKINGS])]),
   "terminals.js": Object.fromEntries([...["open", "size", "view", "sel", "routerShown", "hostShown", "follow"].map((name) => [name, VIEW]),
     ...["list", "typing", "ready", "feed", "feedKey"].map((name) => [name, SERVER]),
-    ...["term", "fit", "stream", "streamFor", "host", "lastHuman", "sizeTimer", "lastSize", "asked", "dragging", "moved", "resumeFor", "pinFrame", "pinned", "cardShown", "barSig", "footSig"].map((name) => [name, WORKINGS])]),
+    ...["term", "fit", "stream", "streamFor", "host", "lastHuman", "sizeTimer", "lastSize", "asked", "dragging", "moved", "resumeFor", "pinFrame", "pinned", "document.*", "cardShown", "barSig", "footSig"].map((name) => [name, WORKINGS])]),
 };
 /** Свойства узлов страницы — не состояние. */
-const NODE_PROPERTY = /\.(disabled|textContent|hidden|value|checked|type|onclick|scrollTop)$/;
+const NODE_PROPERTY = /\.(disabled|textContent|hidden|value|checked|type|onclick|scrollTop|scrollLeft|className|title|dataset\.\w+)$/;
 
 /** Конец выражения с места from: до запятой, точки с запятой или закрывающей скобки его уровня. */
 function expressionEnd(code, from) {
@@ -164,10 +172,40 @@ function expressionEnd(code, from) {
   return code.length;
 }
 
-/** Состояние кода страницы: переменные файла и то, что меняют обработчики действий человека. */
+const ASSIGNED = /(?<![\w$.?])(?<!\b(?:let|const|var)\s+)(?<!\b(?:let|const|var)\s[^;]*,\s*)([A-Za-z_$][\w$]*(?:\.[\w$]+)*)\s*(?:=(?![=>])|\+=|\?\?=|\+\+)/g;
+/** Что меняет const: свойство, элемент, содержимое Map, Set и массива. */
+const changes = (code, name) => new RegExp(`(?<![\\w$.])${name.replaceAll("$", "\\$")}(?:\\.(?:set|add|delete|clear|push|unshift|splice|pop|shift)\\(|(?:\\.[\\w$]+|\\[[^\\]]*\\])+\\s*(?:=(?![=>])|\\+=|\\?\\?=|\\+\\+))|Object\\.assign\\(${name.replaceAll("$", "\\$")}\\b`).test(code);
+
+/** Функции файла по имени: function f() {…} и const f = (…) => …. */
+function functionsOf(code) {
+  const bodies = new Map();
+  for (const found of code.matchAll(/\bfunction\s+([\w$]+)\s*\(|\bconst\s+([\w$]+)\s*=\s*(?:async\s*)?(?=\(|[\w$]+\s*=>)/g)) {
+    const from = found.index + found[0].length;
+    if (found[1]) {
+      const open = code.indexOf("{", closing(code, from));
+      bodies.set(found[1], code.slice(open + 1, closing(code, open + 1)));
+    } else {
+      const body = code.slice(from, expressionEnd(code, from));
+      if (body.includes("=>")) bodies.set(found[2], body);
+    }
+  }
+  return bodies;
+}
+/** Где закрывается скобка, открытая перед from. */
+function closing(code, from) {
+  let at = expressionEnd(code, from);
+  while (at < code.length && ",;".includes(code[at])) at = expressionEnd(code, at + 1);
+  return at;
+}
+
+/**
+ * Состояние кода страницы: переменные файла (let и const, содержимое которого меняют) и то, что меняют
+ * обработчики действий человека — сами и через функции своего файла, которые зовут.
+ */
 function stateNames(source) {
   const code = codeOnly(source);
   const names = new Set();
+  const functions = functionsOf(code);
   // let файла: верхний уровень или тело общей функции (() => { … })().
   const indent = /^\(\(\) => \{/m.test(code) ? "(?:  )?" : "";
   for (const { index, 0: start } of code.matchAll(new RegExp(`^${indent}let (?=\\w)`, "gm"))) {
@@ -178,18 +216,26 @@ function stateNames(source) {
       at += 1 + /^\s*/.exec(code.slice(at + 1))[0].length;
     }
   }
+  for (const [, name] of code.matchAll(new RegExp(`^${indent}const ([\\w$]+) = (?:\\{|\\[|new )`, "gm"))) if (changes(code, name)) names.add(name);
   // Строки в codeOnly пусты, поэтому addEventListener — любой.
-  for (const handler of code.matchAll(/\bon[a-z]+\s*[:=]\s*|addEventListener\([^,]*,\s*/g)) {
+  const queue = [...code.matchAll(/\bon[a-z]+\s*[:=]\s*|addEventListener\([^,]*,\s*/g)].map((handler) => {
     const from = handler.index + handler[0].length;
-    const body = code.slice(from, expressionEnd(code, from));
-    for (const [, name] of body.matchAll(/(?<![\w$.?])(?<!\b(?:let|const|var)\s+)(?<!\b(?:let|const|var)\s[^;]*,\s*)([A-Za-z_$][\w$]*(?:\.[\w$]+)*)\s*(?:=(?![=>])|\+=|\?\?=|\+\+)/g)) {
-      if (!NODE_PROPERTY.test(name)) names.add(name);
+    return code.slice(from, expressionEnd(code, from));
+  });
+  const seen = new Set();
+  while (queue.length) {
+    // Значения параметров по умолчанию — не присваивания.
+    const body = queue.pop().replace(/\([^()]*\)(?=\s*=>)|(?<=\bfunction\s*[\w$]*\s*)\([^()]*\)/g, "()");
+    const local = (name) => new RegExp(`\\b(?:let|const|var)\\s[^;=]*\\b${name.split(".")[0].replaceAll("$", "\\$")}\\b`).test(body);
+    for (const [, name] of body.matchAll(ASSIGNED)) if (!NODE_PROPERTY.test(name) && !local(name)) names.add(name);
+    for (const [name] of body.matchAll(/(?<![\w$.])[A-Za-z_$][\w$]*/g)) {
+      if (functions.has(name) && !seen.has(name)) { seen.add(name); queue.push(functions.get(name)); }
     }
   }
   return names;
 }
 const entryOf = (name) => `${name.split(".")[0]}.*`;
-const known = (file, name) => [HELD[file], FREE[file]].some((table) => table && (name in table || entryOf(name) in table));
+const known = (file, name) => [HELD[file], FREE[file]].some((table) => table && [name, name.split(".")[0], entryOf(name)].some((key) => key in table));
 
 test("код страницы: о каждом состоянии в памяти решено, держит ли оно страницу", () => {
   const files = pageScripts().filter((name) => !["polls.js", "unfinished.js", "dash.js", "dash-agent.js", "i18n.js", "memory.js"].includes(name));
@@ -210,9 +256,11 @@ test("код страницы: о каждом состоянии в памят�
   assert.match(read("app-lifecycle.js"), /restartWatch \?\?= LiverUnfinished\.during\(/);
   assert.match(read("app-state.js"), /function runAction[^]*?LiverUnfinished\.begin\(\)[^]*?finally \{\s*finish\(\)/);
   assert.match(read("app-api.js"), /LiverUnfinished\.during\(answer\)/);
-  // Негатив-контроль: забытое находится.
+  // Негатив-контроль: забытое находится — и в содержимом const, и в функции, которую зовёт обработчик.
   const forgotten = stateNames('let draft = null, other = [1, 2];\nconst x = h("input", { onchange: (e) => { const a = 1; note.text = e.target.value; go.disabled = true; } });');
   assert.deepEqual([...forgotten].sort(), ["draft", "note.text", "other"]);
+  const deeper = stateNames('const picked = new Map();\nconst fixed = { a: 1 };\nfunction card() {\n  let chosen = "";\n  const inner = (id) => { chosen = id; picked.set(id, fixed.a); };\n  function choose(id, { quiet = false } = {}) { let local = 1; local = 2; inner(id); }\n  return h("button", { onclick: () => choose(1) });\n}');
+  assert.deepEqual([...deeper].sort(), ["chosen", "picked"]);
   assert.ok(!known("app.js", "draft"));
 });
 
@@ -276,8 +324,20 @@ test("обзор: начатое включение 2FA и ожидание ит
     if (answers !== 1) fail("вопросов об итоге: " + answers);
     held("work", "команда ждёт итога");
     await action;
-    window.fetch = real;
     held("", "итог пришёл");
+    // Консоль входа в аккаунт (Linux и macOS): кончилась, пока окно в трее, — не держит.
+    let login = [{ id: "login-claude", title: "Claude" }];
+    window.fetch = async (url, init) => (String(url) === "/api/terminals" ? new Response(JSON.stringify({ mode: "liver", supported: true, platform: "linux", typing: true, terminals: login }), { headers: { "content-type": "application/json" } })
+      : String(url).startsWith("/api/terminals/") ? new Response("{}", { status: 404 }) : real(url, init));
+    window.dispatchEvent(new CustomEvent("liver:open-terminal", { detail: "login-claude" }));
+    if (!await until(() => LiverUnfinished.held() === "console")) { held("console", "идёт вход"); return; }
+    const { visible } = LiverPolls;
+    LiverPolls.visible = () => false;
+    login = [];
+    LiverUnfinished.held();
+    if (!await until(() => LiverUnfinished.held() === "", 2000)) held("", "вход кончился");
+    LiverPolls.visible = visible;
+    window.fetch = real;
   })()` });
   assert.deepEqual(problems(pages), []);
 });

@@ -42,6 +42,8 @@ function watchRestart(oldBoot) {
   }).then((result) => {
     restartWatch = null;
     if (result === "back") {
+      // Окно «Обновлено, перезапускаю» своё отработало и страницу не держит.
+      for (const done of document.querySelectorAll("dialog.update-dialog[open]")) done.close();
       // В программе — «перезапуск прошёл»: вход заново всегда, без защиты от частых входов.
       if (IN_LIVER_APP) location.assign("/liver-restarted"); else location.reload();
       return;

@@ -26,9 +26,33 @@ const IN_LIVER_APP = /\bElectron\//.test(navigator.userAgent);
  * браузера — страница сервера «нужен вход» (/signin) на языке панели: как открыть Liver заново.
  */
 function relogin() {
-  if (IN_LIVER_APP) location.assign("/liver-relogin");
-  else location.assign("/signin");
+  if (!IN_LIVER_APP) { location.assign("/signin"); return; }
+  // Просьба уже у программы: вторая пришла бы сразу после входа и выглядела бы его отказом.
+  if (Date.now() < reloginUntil) return;
+  reloginUntil = Date.now() + RELOGIN_WAIT_MS;
+  location.assign("/liver-relogin");
 }
+const RELOGIN_WAIT_MS = 30_000;
+let reloginUntil = 0;
+/** Номер сессии страницы: 401 на запрос прежней сессии — не повод входить ещё раз. */
+let sessionNumber = 0;
+
+// На странице начатое (unfinished.js) — программа её не перечитывает, а даёт ссылку входа: сессия
+// новая, страница та же (shell/src/app/entry.rs). Не вышло — следующий отказ сервера попросит снова.
+window.addEventListener("liver:login", async ({ detail }) => {
+  try {
+    const response = await fetch("/login", {
+      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: new URL(detail).searchParams.get("code") }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error);
+    csrf = data.csrf;
+    sessionStorage.setItem(CSRF_KEY, csrf);
+    sessionNumber += 1;
+    reloginUntil = 0;
+  } catch (error) { toast(error.message, true); }
+});
 
 /** Запрос к серверу. Изменение без ответа держит страницу (unfinished.js). */
 function api(method, path, body) {
@@ -37,6 +61,7 @@ function api(method, path, body) {
 }
 
 async function request(method, path, body) {
+  const session = sessionNumber;
   const response = await fetch(path, {
     method,
     headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
@@ -44,7 +69,7 @@ async function request(method, path, body) {
     credentials: "same-origin",
   });
   const data = await response.json().catch(() => ({}));
-  if (response.status === 401) relogin();
+  if (response.status === 401 && session === sessionNumber) relogin();
   if (!response.ok) {
     const error = new Error(data.error || t("common.error_status", { status: response.status }));
     error.needs = data.needs;

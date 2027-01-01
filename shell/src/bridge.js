@@ -28,8 +28,12 @@
 
   // --- Что на странице не закончено ---
   // Оболочка спрашивает, прежде чем отпустить страницу или войти заново. Ответ знает сама страница
-  // (web-panel/public/unfinished.js); не знает — она не пуста: держать дешевле, чем потерять.
-  const held = () => { try { return String(window.LiverUnfinished.held()); } catch { return "unknown"; } };
+  // (web-panel/public/unfinished.js). Не ответила открывшаяся панель (её метка — app.js) — она не
+  // пуста: держать дешевле, чем потерять. Страница «Нужно войти» и не открывшаяся панель — пусты.
+  const held = () => {
+    try { if (window.LiverUnfinished) return String(window.LiverUnfinished.held()); } catch { /* скажет метка */ }
+    return document.documentElement.dataset.liver === "panel" ? "unknown" : "";
+  };
   addEventListener("liver:held", ({ detail }) => send({ type: "held", number: detail, held: held(), hash: location.hash, scroll: Math.max(0, Math.round(scrollY)) }));
 
   // --- Вернуться на то же место ---

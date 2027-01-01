@@ -108,6 +108,35 @@ test("без входа: API закрыт, страница — подсказк
   });
 });
 
+test("POST /login: открытая страница получает новую сессию по той же одноразовой ссылке", async () => {
+  await withPanel(async ({ port }) => {
+    const code = async () => {
+      const issued = await call(port, "POST", "/api/launch-code", { headers: { Authorization: launchAuthorization(SECRET).header } });
+      return new URL(issued.json.url).searchParams.get("code");
+    };
+    const Origin = `http://127.0.0.1:${port}`;
+    const renew = (body, headers = { Origin }) => call(port, "POST", "/login", { body, headers });
+    const fresh = await code();
+    for (const headers of [{}, { Origin: "http://127.0.0.1:1" }]) {
+      const foreign = await renew({ code: fresh }, headers);
+      assert.equal(foreign.status, 403, "не со своей страницы");
+      assert.equal(foreign.headers["set-cookie"], undefined);
+    }
+    const entered = await renew({ code: fresh });
+    assert.equal(entered.status, 200);
+    assert.match(entered.headers["set-cookie"][0], /^ac_session=[\w-]+; HttpOnly; SameSite=Strict; Path=\//);
+    const headers = { Cookie: entered.headers["set-cookie"][0].split(";")[0], "X-CSRF-Token": entered.json.csrf };
+    assert.equal((await call(port, "GET", "/api/state", { headers })).status, 200);
+    for (const body of [{ code: fresh }, { code: "unknown" }, {}]) {
+      const refused = await renew(body);
+      assert.equal(refused.status, 403, "ссылка — один раз");
+      assert.ok(refused.json.error && !refused.json.error.startsWith("server."), "отказ — словами");
+      assert.equal(refused.headers["set-cookie"], undefined);
+    }
+    assert.equal((await renew(null)).status, 403);
+  });
+});
+
 test("без входа — страница HTML на языке панели: как открыть Liver на этой системе, команды — под «Для разработчика», строгая CSP", async () => {
   await withPanel(async ({ port, env }) => {
     const { translator } = await import("../console-core/i18n.mjs");

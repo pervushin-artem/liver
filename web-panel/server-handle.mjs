@@ -20,6 +20,7 @@ export function createHandler({ env, tr, failed, routes, sessions, staticFiles, 
       if (url.pathname === "/api/launch-code" && req.method === "POST") return sessions.launchCode(req, res);
       if (url.pathname === "/api/health") return sessions.health(res, url);
       if (url.pathname === "/login" && req.method === "GET") return await sessions.login(req, res, url);
+      if (url.pathname === "/login" && req.method === "POST") return await sessions.renew(req, res);
 
       // Страница входа сама по себе: на неё уходит вкладка браузера без токена страницы (app.js, app-api.js).
       if (url.pathname === "/signin" && req.method === "GET") return sendSignin(res, 200);

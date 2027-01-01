@@ -209,6 +209,14 @@ impl Page {
         ))
     }
 
+    /// Войти заново, не перечитывая страницы: ссылку она исполняет сама (web-panel/public/app-api.js).
+    pub fn renew(&self, url: &str) -> Result<(), String> {
+        let url = serde_json::to_string(url).map_err(|error| error.to_string())?;
+        self.run(&format!(
+            r#"window.dispatchEvent(new CustomEvent("liver:login", {{ detail: {url} }}))"#
+        ))
+    }
+
     pub fn run(&self, script: &str) -> Result<(), String> {
         self.webview
             .evaluate_script(script)

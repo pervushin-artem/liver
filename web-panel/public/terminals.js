@@ -175,7 +175,13 @@
   }
   // Ввод, который ещё не у агента, и консоль входа в аккаунт: её выбор — только здесь, а код входа
   // человек несёт из браузера, пока окно Liver убрано.
-  window.LiverUnfinished.page("console", () => sending || Boolean(special && list.terminals.some((item) => item.id === special)));
+  const hasLogin = ({ terminals }) => Boolean(special && terminals.some((item) => item.id === special));
+  window.LiverUnfinished.page("console", () => {
+    const login = hasLogin(list);
+    // В скрытом окне список консолей не обновляется, а вход мог кончиться: к следующему вопросу — узнать.
+    if (login && !window.LiverPolls.visible()) api("GET", "/api/terminals").then((fresh) => { if (!hasLogin(fresh)) special = ""; }, () => {});
+    return sending || login;
+  });
   async function flush() {
     sending = true;
     // Консоль — та, в которую печатали: поток мог закрыться посреди отправки (окно скрыли).

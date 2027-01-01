@@ -267,11 +267,14 @@ async function firstData() {
 
 (async () => {
   try {
+    // Без учёта незаконченного панель не работает, и держать её нечему: программа войдёт заново.
+    if (!window.LiverUnfinished) { showStartError(new Error("unfinished.js")); return; }
     // Без токена страницы (окно перезагрузили, вкладку открыли руками) программа входит
     // заново сама; браузер уходит на страницу «нужен вход» сервера.
     if (!csrf) { relogin(); return; }
     await firstData();
     render();
+    document.documentElement.dataset.liver = "panel";   // панель открылась (shell/src/bridge.js)
     refreshAccounts().catch(() => {});
     refreshUpdate();
     document.getElementById("stop-btn").addEventListener("click", openStopDialog);

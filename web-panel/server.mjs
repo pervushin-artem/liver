@@ -143,7 +143,7 @@ export function createPanel({ env = process.env, secret, port: expectedPort = nu
   ];
 
   const staticFiles = createStatic({ env, tr: ctx.tr, assets });
-  const sessions = createSessions({ secret, clock, samePeer, runtime, sendSignin: staticFiles.sendSignin });
+  const sessions = createSessions({ tr: ctx.tr, secret, clock, samePeer, runtime, sendSignin: staticFiles.sendSignin });
   const handle = createHandler({ env, tr: ctx.tr, failed: ctx.failed, routes, sessions, staticFiles, terminals });
 
   return {

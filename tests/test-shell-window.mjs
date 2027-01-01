@@ -132,22 +132,26 @@ test("настоящая панель: вход, заголовок с верс�
   }
 });
 
-/** Код теста на настоящей странице: её CSP не пускает eval, но пускает скрипт своего сервера —
+/** ask — исполнить код на странице; expire() — сервер забыл сессию, пока страница не войдёт заново;
+ *  lose(да) — unfinished.js не отдаётся. Код теста на настоящей странице: её CSP не пускает eval, но пускает скрипт своего сервера —
  *  к unfinished.js дописан загрузчик, который просит их один за другим. */
 function probePage(panel) {
   const scripts = [], answers = [];
-  let waiting = null, number = 0;
+  let waiting = null, number = 0, expired = false, lost = false;
   const give = () => { if (waiting && scripts.length) { waiting.end(scripts.shift()); waiting = null; } };
   const [handle] = panel.server.listeners("request");
   panel.server.removeListener("request", handle);
   panel.server.on("request", (request, response) => {
     const { pathname, searchParams } = new URL(request.url, panel.origin);
+    if (pathname === "/login") expired = false;
+    if (expired) delete request.headers.cookie;
     if (pathname === "/test-script.js") {
       response.writeHead(200, { "content-type": "text/javascript; charset=utf-8" });
       waiting = response;
       response.on("close", () => { if (waiting === response) waiting = null; });
       give();
     } else if (pathname === "/test-answer") { answers[searchParams.get("number")] = JSON.parse(searchParams.get("value")); response.end(); }
+    else if (pathname === "/unfinished.js" && lost) { response.writeHead(500); response.end(); }
     else if (pathname === "/unfinished.js") {
       response.writeHead(200, { "content-type": "text/javascript; charset=utf-8" });
       response.end(`${UNFINISHED}
@@ -157,28 +161,39 @@ function probePage(panel) {
 })();`);
     } else handle(request, response);
   });
-  return async (expression) => {
+  const ask = async (expression) => {
     const mine = number++;
     scripts.push(`(async () => { let value; try { value = await (${expression}); } catch (error) { value = "error: " + error; } fetch("/test-answer?number=${mine}&value=" + encodeURIComponent(JSON.stringify(value ?? null))); })();`);
     give();
     for (const until = Date.now() + 20_000; Date.now() < until; await wait(50)) if (mine in answers) return answers[mine];
     throw new Error(`страница не ответила: ${expression}`);
   };
+  return { ask, expire: () => { expired = true; }, lose: (value) => { lost = value; } };
 }
 
-test("настоящая панель: начатое держит страницу; отпущенная возвращается на то же место и открывает паузу", { skip, timeout: 170_000 }, async () => {
+/** Настоящая панель в окне с решениями теста: freshLink() — новая ссылка входа (они одноразовые). */
+async function panelInWindow() {
   const panel = await realPanel();
   const link = join(panel.home, "link");
   const env = { ...panel.env, SHELL_TEST_LINK: link, SHELL_TEST_OPENED: join(panel.home, "opened") };
-  // Ссылка входа одноразовая: к каждому входу — своя.
-  const freshLink = async () => {
-    const response = await fetch(`${panel.origin}/api/launch-code`, { method: "POST", headers: { Authorization: launchAuthorization(panel.secret).header } });
-    writeFileSync(link, (await response.json()).url);
+  const page = probePage(panel);
+  return {
+    ...panel, ...page, link,
+    open: () => openWindow(join(ROOT, "tests", "fixtures", "shell"), env),
+    freshLink: async () => {
+      const response = await fetch(`${panel.origin}/api/launch-code`, { method: "POST", headers: { Authorization: launchAuthorization(panel.secret).header } });
+      writeFileSync(link, (await response.json()).url);
+    },
+    /** Дождаться на странице узла. */
+    shown: (selector) => page.ask(`new Promise((done) => { const until = Date.now() + 15000; const look = () => (document.querySelector(${JSON.stringify(selector)}) ? done(true) : Date.now() > until ? done(false) : setTimeout(look, 100)); look(); })`),
   };
-  const ask = probePage(panel);
-  const shown = (selector) => ask(`new Promise((done) => { const until = Date.now() + 15000; const look = () => (document.querySelector(${JSON.stringify(selector)}) ? done(true) : Date.now() > until ? done(false) : setTimeout(look, 100)); look(); })`);
+}
+
+test("настоящая панель: начатое держит страницу; отпущенная возвращается на то же место и открывает паузу", { skip, timeout: 170_000 }, async () => {
+  const panel = await panelInWindow();
+  const { ask, shown, freshLink } = panel;
   await freshLink();
-  const window = openWindow(join(ROOT, "tests", "fixtures", "shell"), env);
+  const window = panel.open();
   const close = async (match) => {
     const from = window.events().length;
     await window.send("close");
@@ -195,6 +210,17 @@ test("настоящая панель: начатое держит страни�
     await window.send("start");
     await window.seen(({ event }) => event === "held", { from });
     assert.equal(await ask("wizard.draft.engine"), "claude", "повторный запуск черновика не тронул");
+
+    // Сервер забыл сессию: страница входит заново сама, черновик на месте. Сразу после входа программа
+    // приняла бы просьбу за отказ — у неё десять секунд (RELOGIN_MIN_MS).
+    await wait(10_000);
+    await freshLink();
+    const expired = window.events().length;
+    panel.expire();
+    await window.seen(({ event }) => event === "renew", { from: expired });
+    assert.equal(await ask("(async () => { for (let i = 0; i < 50; i++) { try { await api('GET', '/api/state'); return 'in'; } catch { await new Promise((done) => setTimeout(done, 200)); } } return 'out'; })()"), "in", "сессия новая");
+    assert.equal(await ask("wizard.draft.engine"), "claude", "страница та же");
+    assert.equal(window.events().slice(expired).some(({ event }) => event === "load"), false);
     await ask('document.querySelector(".wz-cancel").click()');
     await ask('location.hash = "#/settings"');
     assert.equal(await shown('[data-card="deepseek"]'), true, "настройки");
@@ -218,6 +244,42 @@ test("настоящая панель: начатое держит страни�
     await window.seen(opened(panel.origin), { from: back });
     assert.equal(await shown("dialog[open]"), true, "окно паузы");
     await close(({ event, by }) => event === "held" && by === "dialog");
+  } finally {
+    await window.stop();
+    await panel.stop();
+  }
+});
+
+test("«Нужно войти» и не открывшаяся панель: пустые — второй запуск входит, в трее страница отпускается", { skip, timeout: 170_000 }, async () => {
+  const panel = await panelInWindow();
+  const { link, origin, freshLink, lose, shown } = panel;
+  const used = `${origin}/login?code=used`;
+  writeFileSync(link, used);
+  const window = panel.open();
+  const start = async () => {
+    const from = window.events().length;
+    await window.send("start");
+    await window.seen(({ event, url }) => event === "load" && url === `${origin}/`, { from });
+  };
+  try {
+    await window.seen(({ event, url }) => event === "load" && url === `${origin}/login`, { ms: 90_000 });
+    let from = window.events().length;
+    await window.send("close");
+    await window.seen(({ event }) => event === "released", { from });
+    from = window.events().length;
+    await window.send("open");
+    await window.seen(({ event, url }) => event === "load" && url === `${origin}/login`, { from });
+
+    // Вошли, но без unfinished.js: панель не открылась, и держать её нечему.
+    await freshLink();
+    lose(true);
+    await start();
+    await wait(1000);
+    lose(false);
+    await freshLink();
+    await start();
+    assert.equal(await shown(".agent-row"), true, "панель открылась");
+    assert.equal(await panel.ask("document.documentElement.dataset.liver"), "panel");
   } finally {
     await window.stop();
     await panel.stop();
@@ -333,6 +395,10 @@ test("страница: чужие адреса, разрешения, загр�
     await wait(1500);
     assert.equal(await page.ask("location.origin"), page.origin, "чужой адрес окна не занял");
     assert.equal(readFileSync(outside, "utf8").trim().split("\n").length, 4, "file:, этот же компьютер и data: не открылись нигде");
+
+    page.do('location.href = "https://no-browser.example/"');
+    await wait(1000);
+    assert.match(readFileSync(logOf(env.LIVER_TEST_REPORT), "utf8"), /^\S+ host: open: no program for web addresses$/m, "слова Node — в журнале окна");
 
     assert.match(await page.ask("Boolean((await navigator.mediaDevices.getUserMedia({ audio: true })).id)"), /^refused/, "микрофон");
     assert.match(await page.ask("navigator.clipboard.readText()"), /^refused/, "чтение буфера");
@@ -509,7 +575,8 @@ test("окно в трее отпускает страницу, если нич�
     await close(held("work"));
     await open();
     page.unhang();
-    await page.ask("{ window.known = window.LiverUnfinished; window.LiverUnfinished = undefined; return true; }");
+    // Открывшаяся панель (метка app.js), которая не может ответить, — не пуста.
+    await page.ask('{ document.documentElement.dataset.liver = "panel"; window.known = window.LiverUnfinished; window.LiverUnfinished = undefined; return true; }');
     await close(held("unknown"));
     await open();
     await page.ask('{ window.LiverUnfinished = window.known; window.draft = true; LiverUnfinished.page("draft", () => window.draft); return true; }');
@@ -521,6 +588,16 @@ test("окно в трее отпускает страницу, если нич�
     await window.send("start");
     await window.seen(held("draft"), { from: asked });
     await wait(1000);
+    assert.equal(window.events().slice(asked).some(({ event }) => event === "login"), false);
+    assert.equal(await page.ask("window.draft"), true, "страница та же");
+    // Молчит — скрипт страницы стоит, как под вопросом confirm(): это не «ничего не начато».
+    asked = window.events().length;
+    const silent = page.told.length;
+    page.do('tell("busy", true).then(() => { const until = Date.now() + 8000; while (Date.now() < until); })');
+    await page.heard("busy", { from: silent });
+    await wait(300);
+    await window.send("start");
+    await window.seen(held("silent"), { from: asked });
     assert.equal(window.events().slice(asked).some(({ event }) => event === "login"), false);
     assert.equal(await page.ask("window.draft"), true, "страница та же");
     asked = window.events().length;

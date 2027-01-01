@@ -5,7 +5,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 
 import { dropExpired, setBounded } from "../console-core/bounded.mjs";
 import { CLOCK_SKEW_MS, isNonce, parseLaunchAuthorization, sign, signatureMatches } from "./auth.mjs";
-import { send, token } from "./server-http.mjs";
+import { readBody, send, token } from "./server-http.mjs";
 
 // Метка этого запуска сервера (/api/health): сменилась — значит, отвечает уже новый сервер.
 const BOOT_ID = randomBytes(9).toString("base64url");
@@ -33,7 +33,7 @@ function cookie(req, name) {
 }
 
 /** runtime.boundPort — порт, на котором слушает сервер (null — ещё не слушает). */
-export function createSessions({ secret, clock, samePeer, runtime, sendSignin }) {
+export function createSessions({ tr, secret, clock, samePeer, runtime, sendSignin }) {
   const codes = new Map();      // одноразовый код -> срок (issueLoginCode)
   const usedNonces = new Map(); // nonce запроса ссылки -> до какого времени помнить
   const sessions = new Map();   // id сессии -> { csrf, expires }
@@ -103,32 +103,43 @@ export function createSessions({ secret, clock, samePeer, runtime, sendSignin })
     return send(res, 200, { ok: true, proof: sign(secret, "health", nonce), boot: BOOT_ID });
   }
 
-  // GET /login?code=…: вход по одноразовой ссылке — cookie сессии и токен страницы во фрагменте.
-  async function login(req, res, url) {
-    const code = url.searchParams.get("code") ?? "";
+  /** Одноразовый код — на новую сессию: { csrf, cookie } или { refused: ключ словаря }. */
+  async function admit(req, code) {
     const valid = () => codes.get(code) >= clock();
     // Ссылка видна в аргументах браузера, и чужой пользователь компьютера мог открыть её
     // первым. Его попытка код не сжигает: владелец войдёт по этой же ссылке.
     if (valid() && !(await samePeer({ clientPort: req.socket.remotePort, serverPort: runtime.boundPort }))) {
-      return sendSignin(res, 403, "server.login_other_user");
+      return { refused: "server.login_other_user" };
     }
     // Пока шла проверка, код мог использовать другой запрос.
     const usable = valid();
     codes.delete(code);
-    if (!usable) return sendSignin(res, 403, "server.login_link_used");
+    if (!usable) return { refused: "server.login_link_used" };
     const id = token(32);
     const csrf = token(24);
     const group = sessionOf(req)?.group ?? token(16);   // тот же браузер — та же группа
     // Сессии ушедших вкладок убираются здесь: каждый вход добавляет новую.
     dropExpired(sessions, Date.now(), (session) => session.expires);
     sessions.set(id, { csrf, group, expires: Date.now() + SESSION_TTL_MS });
-    res.writeHead(303, {
-      Location: `/#k=${csrf}`,
-      "Set-Cookie": `ac_session=${id}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_TTL_MS / 1000}`,
-      "Cache-Control": "no-store",
-    });
+    return { csrf, cookie: `ac_session=${id}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_TTL_MS / 1000}` };
+  }
+
+  // GET /login?code=…: вход по одноразовой ссылке — cookie сессии и токен страницы во фрагменте.
+  async function login(req, res, url) {
+    const { refused, csrf, cookie: session } = await admit(req, url.searchParams.get("code") ?? "");
+    if (refused) return sendSignin(res, 403, refused);
+    res.writeHead(303, { Location: `/#k=${csrf}`, "Set-Cookie": session, "Cache-Control": "no-store" });
     return res.end();
   }
 
-  return { sessionOf, tabSessionOf, origin, hostAllowed, launchCode, health, login };
+  // POST /login {code}: та же ссылка для уже открытой страницы — сессия новая, а страница и начатое
+  // на ней остаются (app-api.js, liver:login). Только со своей страницы.
+  async function renew(req, res) {
+    if (req.headers.origin !== origin()) return send(res, 403, { error: "foreign Origin" });
+    const { refused, csrf, cookie: session } = await admit(req, String((await readBody(req, tr))?.code ?? ""));
+    if (refused) return send(res, 403, { error: tr(refused) });
+    return send(res, 200, { csrf }, { "Set-Cookie": session });
+  }
+
+  return { sessionOf, tabSessionOf, origin, hostAllowed, launchCode, health, login, renew };
 }

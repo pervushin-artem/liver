@@ -124,11 +124,12 @@ impl Host {
             .arg(question)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(log::child_stderr());
+            .stderr(Stdio::piped());
         platform::prepare_child(&mut command);
         let mut child = command
             .spawn()
             .map_err(|error| format!("{}: {error}", self.node.to_string_lossy()))?;
+        log::follow(child.stderr.take());
         let asked = child
             .stdin
             .take()

@@ -4,17 +4,18 @@
 
 use std::fmt::Display;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
-use std::process::Stdio;
+use std::process::ChildStderr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::platform;
 
 /// Журнал прошлых запусков длиннее этого уходит в `window.old.log`.
 const KEEP: u64 = 256 * 1024;
-/// За один запуск больше этого не пишется: ошибка по кругу не займёт диск.
+/// Длиннее этого файл не бывает: ошибка по кругу не займёт диск.
 const LIMIT: u64 = 1024 * 1024;
 
 static FILE: Mutex<Option<File>> = Mutex::new(None);
@@ -40,27 +41,35 @@ fn current() -> MutexGuard<'static, Option<File>> {
     FILE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Место ещё есть.
-fn has_room(file: &File) -> bool {
-    file.metadata().is_ok_and(|meta| meta.len() < LIMIT)
+/// Дописать, сколько помещается. Не вышло — окну это не мешает.
+fn append(bytes: &[u8]) {
+    drop(io::stderr().write_all(bytes));
+    if let Some(file) = current().as_mut() {
+        drop(write_within(file, bytes, LIMIT));
+    }
 }
 
-/// Записать строку. Не вышло — окну это не мешает.
+fn write_within(file: &mut File, bytes: &[u8], limit: u64) -> io::Result<()> {
+    let room = limit.saturating_sub(file.metadata()?.len());
+    let fits = usize::try_from(room).map_or(bytes.len(), |room| room.min(bytes.len()));
+    file.write_all(bytes.get(..fits).unwrap_or(bytes))
+}
+
+/// Записать строку.
 pub fn line(text: impl Display) {
-    let line = format!("{} liver-shell: {text}\n", stamp(SystemTime::now()));
-    drop(io::stderr().write_all(line.as_bytes()));
-    if let Some(file) = current().as_mut().filter(|file| has_room(file)) {
-        drop(file.write_all(line.as_bytes()));
-    }
+    let now = stamp(SystemTime::now());
+    append(format!("{now} liver-shell: {text}\n").as_bytes());
 }
 
-/// stderr дочерней программы — в тот же журнал: файлом, а не трубой, которая пропала бы вместе с окном.
-pub fn child_stderr() -> Stdio {
-    match current().as_ref() {
-        Some(file) if !has_room(file) => Stdio::null(),
-        Some(file) => file.try_clone().map_or_else(|_| Stdio::null(), Stdio::from),
-        None => Stdio::inherit(),
-    }
+/// stderr дочерней программы — в тот же журнал и под тем же пределом, пока она его не закроет.
+pub fn follow(stderr: Option<ChildStderr>) {
+    let Some(mut stderr) = stderr else { return };
+    thread::spawn(move || {
+        let mut chunk = [0; 4096];
+        while let Ok(count @ 1..) = stderr.read(&mut chunk) {
+            append(chunk.get(..count).unwrap_or(&chunk));
+        }
+    });
 }
 
 /// Время по UTC, как его пишет Node: 2026-12-31T23:59:59Z.
@@ -100,6 +109,17 @@ mod tests {
         ] {
             assert_eq!(stamp(UNIX_EPOCH + Duration::from_secs(seconds)), text);
         }
+    }
+
+    #[test]
+    fn the_limit_is_strict() {
+        let path = std::env::temp_dir().join(format!("liver-shell-limit-{}", std::process::id()));
+        let mut file = platform::append_private_file(&path).unwrap();
+        for _ in 0..3 {
+            write_within(&mut file, b"12345", 8).unwrap();
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), "12345123");
+        fs::remove_file(&path).unwrap();
     }
 
     #[test]

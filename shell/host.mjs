@@ -17,7 +17,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -50,8 +50,11 @@ export const USER_AGENT_SUFFIX = "LiverShell/1 Electron/0";
 // Окно выбора паузы — на странице панели (web-panel/public/pause.js).
 const PAUSE_SCRIPT = 'window.dispatchEvent(new Event("liver:pause-menu"))';
 
-/** Строка в журнал окна: stderr этого запуска оболочка направляет в window.log (src/log.rs). */
-const journal = (text) => console.error(`${new Date().toISOString()} host: ${text}`);
+/** Строка в журнал окна: stderr этого запуска оболочка пишет в window.log (src/log.rs). Сразу:
+ *  за ней — выход, а console.error в трубу на Windows не ждёт записи. */
+const journal = (text) => {
+  try { writeSync(2, `${new Date().toISOString()} host: ${text}\n`); } catch { /* оболочка закрылась — читать некому */ }
+};
 
 const shownTitle = (pageTitle) => windowTitle(pageTitle, formatVersion(currentVersion(program)));
 

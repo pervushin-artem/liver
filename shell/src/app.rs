@@ -23,6 +23,10 @@ use crate::sentry::Sentry;
 use crate::watch::Watch;
 use crate::{log, menus, platform};
 
+mod entry;
+
+use entry::Arrival;
+
 /// Страница не открылась за этот срок — ошибка с кнопкой «Попробовать снова».
 const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// Вопросов о переходах одновременно: страница, которая просит без остановки, не плодит процессы.
@@ -68,6 +72,10 @@ pub struct App {
     /// Когда отпустить страницу окна, убранного в трей.
     release_at: Option<Instant>,
     inquiry: Inquiry,
+    /// Что открыть, когда страница скажет, что на ней не закончено.
+    arrival: Option<Arrival>,
+    /// Человек согласился потерять незаконченное в этом входе.
+    agreed: bool,
     /// «Пауза агентов…» выбрана, пока страницы нет: открыть, когда появится.
     pause_asked: bool,
     access: Rc<Access>,
@@ -165,6 +173,8 @@ impl App {
             place: None,
             release_at: None,
             inquiry: Inquiry::default(),
+            arrival: None,
+            agreed: false,
             pause_asked: false,
             access,
             hooks,
@@ -215,12 +225,8 @@ impl App {
         {
             self.follow();
         }
-        if self
-            .inquiry
-            .until()
-            .is_some_and(|until| Instant::now() >= until)
-        {
-            self.login();
+        if let Some(why) = self.inquiry.expired() {
+            self.on_silent_page(why);
         }
         self.tell_visibility();
         let moments = [
@@ -385,8 +391,8 @@ impl App {
             self.refresh_menus();
         }
         match reply.action {
-            Action::Load { url, origin } => self.open_panel(&url, &origin),
-            Action::Page { html, message } => self.open_own(&html, &message),
+            Action::Load { url, origin } => self.arrive(Arrival::Panel { url, origin }),
+            Action::Page { html, message } => self.arrive(Arrival::Own { html, message }),
             Action::Login => {
                 if matches!(asked, Asked::Guard(_)) {
                     self.report.note(&json!({ "event": "server-gone" }));
@@ -427,98 +433,6 @@ impl App {
                 platform::alert(&host::broken_text(error));
             }
         }
-    }
-
-    /// Войти заново, не потеряв незаконченного на странице: сначала спросить её.
-    fn enter(&mut self, why: Why) {
-        if self.ready && !self.loading {
-            self.inquire(why);
-        } else {
-            self.login();
-        }
-    }
-
-    fn inquire(&mut self, why: Why) {
-        let Some(page) = &self.page else { return };
-        log("held", page.ask_held(self.inquiry.ask(why)));
-    }
-
-    /// Страница сказала, что на ней не закончено (пусто — ничего).
-    fn on_held(&mut self, why: Why, held: &str, place: Option<Place>) {
-        // Пока она отвечала, окно могли открыть или начать вход.
-        if !self.ready || self.loading || (why == Why::Release && self.wanted) {
-            return;
-        }
-        if !held.is_empty() {
-            self.report.note(&json!({ "event": "held", "by": held }));
-            if why != Why::Reload || !self.may_lose() {
-                return;
-            }
-        }
-        if why == Why::Release {
-            self.drop_page(place);
-        } else {
-            self.login();
-        }
-    }
-
-    /// Человек согласен потерять незаконченное. У проверочной копии за экраном никого нет.
-    fn may_lose(&self) -> bool {
-        let Question {
-            title,
-            detail,
-            ok,
-            cancel,
-        } = &self.ui.reload;
-        self.report.active() || platform::confirm(title, detail, [ok, cancel])
-    }
-
-    /// Войти в панель по свежей ссылке. Повторная просьба, пока идёт вход, — тот же вход.
-    fn login(&mut self) {
-        if self.loading {
-            return;
-        }
-        self.loading = true;
-        self.opening += 1;
-        self.inquiry.forget();
-        self.sentry.rest();
-        self.ask("login", Asked::Login, json!({}));
-        // WebView строится, пока Node достаёт ссылку. Не построился — скажет open_panel.
-        if self.wanted {
-            log("WebView", self.ensure_page().map(|_| ()));
-        }
-    }
-
-    fn open_panel(&mut self, url: &str, origin: &str) {
-        self.access.open_panel(origin);
-        self.follow();
-        // Запуск значком: сервер поднят, страницы нет, пока окно не открыли; ссылка — одноразовая.
-        if self.page.is_none() && !self.wanted {
-            self.loading = false;
-            return;
-        }
-        self.report.note(&json!({ "event": "login" }));
-        // Страница могла упасть, пока Node доставал ссылку: её ошибка к этому открытию не относится.
-        self.opening += 1;
-        self.loading = true;
-        self.ready = false;
-        self.deadline = Some(Instant::now() + LOAD_TIMEOUT);
-        let opened = self.ensure_page().and_then(|page| page.open_panel(url));
-        self.page_result(opened);
-    }
-
-    fn open_own(&mut self, html: &str, message: &str) {
-        self.report
-            .note(&json!({ "event": "error", "message": message }));
-        self.loading = false;
-        self.ready = false;
-        self.deadline = None;
-        self.follow();
-        if self.page.is_none() && !self.wanted {
-            return;
-        }
-        let opened = self.ensure_page().and_then(|page| page.open_own(html));
-        self.page_result(opened);
     }
 
     /// WebView не создался или не принял страницу: показать ошибку внутри него нельзя.
@@ -608,7 +522,7 @@ impl App {
         // Занято — спросить ещё раз через тот же срок.
         self.release_at = self.page.is_some().then(|| self.release_time());
         // Просьбу человека, на которую страница ещё отвечает, не перебивать.
-        if self.loading || self.inquiry.by_person() {
+        if self.loading || self.inquiry.is_urgent() {
             return;
         }
         if !self.ready {

@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-/// Страница не ответила за этот срок — она зависла, и терять на ней нечего.
+/// Дольше этого ответа не ждут: страница зависла или остановлена вопросом `confirm()`.
 const TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Зачем спросили.
@@ -15,6 +15,8 @@ pub enum Why {
     Revisit,
     /// «Обновить окно»: незаконченное — только с согласия человека.
     Reload,
+    /// Вход готов: открыть его поверх страницы или оставить её.
+    Arrive,
 }
 
 #[derive(Debug, Default)]
@@ -39,12 +41,18 @@ impl Inquiry {
         self.open.take().map(|(why, _)| why)
     }
 
+    /// Зачем спрашивали, если ответа не дождались.
+    pub fn expired(&mut self) -> Option<Why> {
+        self.until().filter(|until| Instant::now() >= *until)?;
+        self.open.take().map(|(why, _)| why)
+    }
+
     pub fn forget(&mut self) {
         self.open = None;
     }
 
-    /// Ответа ждёт просьба человека: отпускание её не перебивает.
-    pub fn by_person(&self) -> bool {
+    /// Ответа ждёт не отпускание: оно других вопросов не перебивает.
+    pub fn is_urgent(&self) -> bool {
         self.until().is_some()
     }
 
@@ -64,9 +72,10 @@ mod tests {
     fn only_the_last_question_is_answered_and_once() {
         let mut inquiry = Inquiry::default();
         let first = inquiry.ask(Why::Release);
-        assert!(!inquiry.by_person() && inquiry.until().is_none());
+        assert!(!inquiry.is_urgent() && inquiry.until().is_none());
         let second = inquiry.ask(Why::Reload);
-        assert!(inquiry.by_person() && inquiry.until().is_some());
+        assert!(inquiry.is_urgent() && inquiry.until().is_some());
+        assert_eq!(inquiry.expired(), None, "there is time yet");
         assert_eq!(inquiry.answered(first), None);
         assert_eq!(inquiry.answered(second), Some(Why::Reload));
         assert_eq!(inquiry.answered(second), None);
