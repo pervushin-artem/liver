@@ -180,9 +180,14 @@ test("мост: изоляция проверяется до первого хо
   assert.ok(backend.indexOf("await checkIsolationOrStop(client)") < backend.indexOf("publishBackend(client)"), "готов — только после проверки");
   assert.ok(at("await startCodexBackend()") > 0 && at("await startCodexBackend()") < at("await initializeCodexThread("), "до создания thread");
   assert.ok(at("await startCodexBackend()") < at('telegram("getUpdates"'), "до приёма сообщений");
-  const handle = source.slice(source.indexOf("async function handleUpdate"), source.indexOf("async function submitInput"));
+  const dispatch = bridgeFile("telegram-dispatch.mjs");
+  const handle = dispatch.slice(dispatch.indexOf("async function handleUpdate"), dispatch.indexOf("async function reportInterruptedDispatches"));
   // Личка и группы — одно правило плагина (gateMessage): список, «только по упоминанию».
-  assert.match(handle, /if \(accessGate\.gate\(message, runtime\.botUsername\) !== "deliver"\)/);
+  const gate = handle.search(/if \(accessGate\.gate\(message, runtime\.botUsername\) !== "deliver"\) \{[^}]*\}?[^}]*\$\{chatId\}`\);\s*return;/);
+  assert.ok(gate > 0, "не допущенный — дальше не идёт");
+  for (const next of ["await handleGroupMessage(", "await handlePrivateMessage("]) {
+    assert.ok(handle.indexOf(next) > gate, `доступ проверен раньше, чем ${next}`);
+  }
 });
 
 test("ступени рассуждения: ядро и мост — один список", async () => {

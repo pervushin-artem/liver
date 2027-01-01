@@ -14,7 +14,10 @@
 //   turn-limits.mjs          — предел хода локальной модели: подсказать или прервать;
 //   turn-console.mjs         — ход в консоли моста;
 //   turn-finalization.mjs    — доставка финального ответа под отметкой в state.json;
-//   telegram-dispatch.mjs    — входящее: доступ, команды, группы, ввод агенту или в очередь;
+//   telegram-dispatch.mjs    — входящее: отметка обновления в state.json, доступ, кому сообщение;
+//   private-inbound.mjs      — личка: /status, /help, /new или ввод агенту;
+//   group-inbound.mjs        — группа: ход агента или контекст к следующему ходу;
+//   agent-input.mjs          — ввод агенту: собрать, передать сейчас или в очередь;
 //   telegram-inbound.mjs     — сообщение Telegram → ввод Codex (вложения, голос);
 //   telegram-outbound.mjs    — исходящее в Telegram, сбой — человеку;
 //   group-send.mjs           — сторож петли ботов для сообщений хода в группе;
@@ -41,6 +44,7 @@ import { serviceText } from "../console-core/service-text.mjs";
 import { commandOwnerOf } from "../console-core/telegram-command-base.mjs";
 import { createPanelCommands } from "../console-core/telegram-commands.mjs";
 import { assertWired, late } from "../console-core/wiring.mjs";
+import { createAgentInput } from "./agent-input.mjs";
 import { AGENT_MESSAGE_TOOL } from "./agent-message-tool.mjs";
 import { defineAppServerClient } from "./app-server-client.mjs";
 import { createAppServerLifecycle } from "./app-server-lifecycle.mjs";
@@ -59,11 +63,13 @@ import { SHARED_SLOT, concurrencyLimit } from "./chat-slots.mjs";
 import { createCodexThreads } from "./codex-threads.mjs";
 import { createComputerTools } from "./computer-tools.mjs";
 import { createContextBuffer, createLoopStore, createOwnedMessages } from "./group-chat.mjs";
+import { createGroupInbound } from "./group-inbound.mjs";
 import { createGroupSend } from "./group-send.mjs";
 import { createOwnerErrors } from "./owner-errors.mjs";
 import { PANEL_TIMERS_TOOL } from "./panel-timers-tool.mjs";
 import { createPanelToolCalls } from "./panel-tool-calls.mjs";
 import { startPanelTools } from "./panel-tools.mjs";
+import { createPrivateInbound } from "./private-inbound.mjs";
 import { createScheduleGlue } from "./schedule-glue.mjs";
 import { createStateWriter } from "./state-file.mjs";
 import { assertNoPlantedLinks } from "./state-safety.mjs";
@@ -239,7 +245,7 @@ Object.assign(bridge, {
 const { slots, inputQueue } = Object.assign(bridge, createChatQueue(bridge));
 bridge.AppServerClient = defineAppServerClient(bridge);
 for (const create of [createAppServerLifecycle, createCodexThreads, createTurns, createTurnEvents, createTurnItems, createLimitActions,
-  createTurnConsole, createTurnFinalization, createTelegramDispatch,
+  createTurnConsole, createTurnFinalization, createTelegramDispatch, createPrivateInbound, createGroupInbound, createAgentInput,
   createTelegramInbound, createTelegramOutbound, createGroupSend, createPanelToolCalls, createChatSessions, createScheduleGlue,
   createShutdown, createOwnerErrors]) Object.assign(bridge, create(bridge));
 assertWired(bridge, WIRING);

@@ -133,7 +133,7 @@ test("строка отправителя: имя в «», id, владелец 
   }
   assert.equal(senderLine({ from: { id: 7 } }, ""), "[пишет id 7]", "владелец не задан — о нём ни слова");
   assert.equal(senderLine({}), "");
-  assert.match(bridgeSource, /const sender = senderLine\(message, ownerUserId\);\s+if \(sender\) input\.unshift/, "строка — первой во вход Codex");
+  assert.match(bridgeSource, /const sender = senderLine\(message, ownerUserId\);\s+if \(sender\) input\.unshift/, "строка — во вход Codex до сообщения");
 });
 
 test("файл больше 20 МБ не скачался — сообщение с текстом всё равно доходит, причина названа", async () => {

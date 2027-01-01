@@ -379,9 +379,9 @@ check("shutdown дренирует schedule tick до lifecycle stop",
   shutdown.indexOf("await waitForScheduleTicks()") >= 0
     && shutdown.indexOf("await waitForScheduleTicks()") < shutdown.indexOf("await runLifecycleTransition"));
 const dispatchSource = bridgeFile("telegram-dispatch.mjs");
-const newStart = dispatchSource.indexOf('if (matchesCommand(text, "/new"))');
-const newEnd = dispatchSource.indexOf("void telegram", newStart);
-const newBlock = dispatchSource.slice(newStart, newEnd);
+const privateSource = bridgeFile("private-inbound.mjs");
+const newStart = privateSource.indexOf("async function startNewThread");
+const newBlock = privateSource.slice(newStart, privateSource.indexOf("\n  }\n", newStart));
 check("/new дренирует finalization до сброса thread",
   newStart >= 0 && newBlock.indexOf("await waitForFinalizations()") >= 0
     && newBlock.indexOf("await waitForFinalizations()") < newBlock.indexOf("slot.record.threadId = null"));

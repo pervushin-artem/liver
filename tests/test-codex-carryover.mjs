@@ -120,9 +120,10 @@ test("мост: перенос при потере потока, перед пе
   assert.equal(record.carryOver, null, "ушёл — снят");
   removeTestDir(dir);
 
-  // /new (telegram-dispatch.mjs) начинает поток с чистого листа: перенос снят до нового потока.
-  const dispatch = readFileSync(join(root, "codex-bridge", "telegram-dispatch.mjs"), "utf8").replaceAll("\r\n", "\n");
-  const newCommand = dispatch.slice(dispatch.indexOf('matchesCommand(text, "/new")'), dispatch.indexOf("await initializeCodexThread(slot);", dispatch.indexOf('matchesCommand(text, "/new")')));
+  // /new (private-inbound.mjs) начинает поток с чистого листа: перенос снят до нового потока.
+  const inbound = readFileSync(join(root, "codex-bridge", "private-inbound.mjs"), "utf8").replaceAll("\r\n", "\n");
+  const newFrom = inbound.indexOf("async function startNewThread");
+  const newCommand = inbound.slice(newFrom, inbound.indexOf("await initializeCodexThread(slot);", newFrom));
   assert.match(newCommand, /slot\.record\.threadId = null;[^]*slot\.record\.carryOver = null;/);
   // Перенос переживает перезапуск моста (bridge-state.mjs).
   assert.equal(parseBridgeState({ carryOver: "текст" }).carryOver, "текст", "переживает перезапуск моста");
