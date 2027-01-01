@@ -23,6 +23,7 @@ import { pathToFileURL } from "node:url";
 
 import { APPROVED_ACCESS, readApproved } from "../console-core/approved-access.mjs";
 import { FALLBACK, readLanguage, translator } from "../console-core/i18n.mjs";
+import { securePrivateRoots } from "../console-core/private-dirs.mjs";
 import { createTelegramApi } from "../console-core/telegram-api.mjs";
 import { TELEGRAM_TEXT_LIMIT, chunkText } from "../console-core/telegram-text.mjs";
 import { hasPosixModes } from "../console-core/platform/files.mjs";
@@ -674,12 +675,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.error("нужен каталог состояния: node bridge.mjs <каталог>");
     process.exit(1);
   }
-  // Мост может жить и вне репозитория (старый лаунчер Windows копирует его к себе),
-  // а на Windows закрывать нечего — поэтому импорт по месту. Нет модуля — не стартуем.
-  if (hasPosixModes()) {
-    const { securePrivateRoots } = await import("../console-core/private-dirs.mjs");
-    securePrivateRoots(process.env, [stateDir]);
-  }
+  if (hasPosixModes()) securePrivateRoots(process.env, [stateDir]); // на Windows закрывать нечего
   if (!existsSync(stateDir)) mkdirSync(stateDir, { recursive: true });
   startSecretary(stateDir);
 }

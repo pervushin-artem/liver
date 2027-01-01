@@ -30,6 +30,7 @@ import { createGroupAddressing } from "../console-core/group-addressing.mjs";
 import { readTotpConfig } from "../console-core/guard.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
 import { hasPosixModes } from "../console-core/platform/files.mjs";
+import { securePrivateRoots } from "../console-core/private-dirs.mjs";
 import { serviceText } from "../console-core/service-text.mjs";
 import { commandOwnerOf } from "../console-core/telegram-command-base.mjs";
 import { createPanelCommands } from "../console-core/telegram-commands.mjs";
@@ -231,12 +232,7 @@ for (const create of [createAppServerLifecycle, createCodexThreads, createTurns,
 assertWired(bridge, WIRING);
 
 async function main() {
-  // На Windows каталоги закрывает профиль — закрывать нечего, поэтому импорт по месту. Нет
-  // модуля — не стартуем.
-  if (hasPosixModes()) {
-    const { securePrivateRoots } = await import("../console-core/private-dirs.mjs");
-    securePrivateRoots(process.env, [stateDir]);
-  }
+  if (hasPosixModes()) securePrivateRoots(process.env, [stateDir]); // на Windows каталоги закрывает профиль
   // The launcher also has a parent-owned FileShare lock, but the parent may die
   // while this Node process remains alive. A named-pipe listener is owned by
   // Node itself and prevents a replacement bridge from polling the same bot.
