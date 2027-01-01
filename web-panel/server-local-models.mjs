@@ -102,29 +102,40 @@ export function createLocalModels({ env, clock, tr, platform, loadOrEmpty }, { l
     try { return await fn(); } finally { localJob = null; }
   }
 
+  /**
+   * Фоновый ход — установка, уже скачанная модель, ускорение: замок, железо, работа с ходом и
+   * отменой, итог в job. base — поля job, по которым страница узнаёт, что это за ход; step —
+   * первый шаг; start({ env, hardware, signal, onProgress }) — сама работа; finish — итог для страницы.
+   */
+  async function runLocalJob(base, step, start, finish = (result) => result) {
+    claimLocal({ ...base, step });
+    const abort = new AbortController();
+    localAbort = abort;
+    let hardware;
+    try { hardware = await localHardware(false); } catch (error) { localJob = null; localAbort = null; throw error; }
+    const end = (fields) => { localJob = { running: false, ...base, done: 0, total: 0, speed: 0, eta: null, error: null, result: null, ...fields }; };
+    const onProgress = (p) => { if (localAbort === abort) localJob = { ...localJob, speed: 0, eta: null, ...p, running: true }; };
+    // start — внутри async: и брошенное им сразу становится итогом хода, а не вечным «идёт».
+    (async () => finish(await start({ env, hardware, signal: abort.signal, onProgress })))()
+      .then((result) => end({ step: "done", done: 1, total: 1, result }))
+      .catch((error) => end({ step: error?.code === "cancelled" ? "cancelled" : "failed", error: localError(error), errorCode: error?.code ?? null }))
+      .finally(() => { if (localAbort === abort) localAbort = null; });
+    return localModelsView();
+  }
+
   async function startLocalInstall(body) {
     if (localJob?.running) throw new HttpError(409, tr("models.install.error.running"));
     const model = String(body?.model ?? "");
     if (!localModels.catalog().models.some((m) => m.id === model)) throw new HttpError(400, tr("models.install.error.unknown_model", { model }));
     const backend = body?.backend == null ? null : String(body.backend);
     if (backend !== null && !/^[a-z]{3,10}$/.test(backend)) throw new HttpError(400, tr("models.install.error.bad_request"));
-    claimLocal({ model, step: "engine" });
-    const abort = new AbortController();
-    localAbort = abort;
-    let hardware;
-    try { hardware = await localHardware(false); } catch (error) { localJob = null; localAbort = null; throw error; }
-    localModels.install({
-      env, hardware, model, enable: body?.enable === true, anyway: body?.anyway === true, backend, signal: abort.signal,
-      onProgress: (p) => { if (localAbort === abort) localJob = { ...localJob, speed: 0, eta: null, ...p, running: true }; },
-    })
-      .then((result) => {
-        // Ускорение снято при переустановке (новая сборка llama.cpp, CUDA не встала) — причина словами.
-        const dropped = result?.accelerationDropped ? { ...result.accelerationDropped, text: tr(result.accelerationDropped.key, result.accelerationDropped.params) } : null;
-        localJob = { running: false, model, step: "done", done: 1, total: 1, speed: 0, eta: null, error: null, result: dropped ? { ...result, accelerationDropped: dropped } : result };
-      })
-      .catch((error) => { localJob = { running: false, model, step: error?.code === "cancelled" ? "cancelled" : "failed", done: 0, total: 0, speed: 0, eta: null, error: localError(error), errorCode: error?.code ?? null, result: null }; })
-      .finally(() => { if (localAbort === abort) localAbort = null; });
-    return localModelsView();
+    return runLocalJob({ model }, "engine",
+      (job) => localModels.install({ ...job, model, enable: body?.enable === true, anyway: body?.anyway === true, backend }),
+      // Ускорение снято при переустановке (новая сборка llama.cpp, CUDA не встала) — причина словами.
+      (result) => {
+        const dropped = result?.accelerationDropped;
+        return dropped ? { ...result, accelerationDropped: { ...dropped, text: tr(dropped.key, dropped.params) } } : result;
+      });
   }
 
   // Уже скачанная модель (Ollama, LM Studio): та же фоновая работа (движок, если его нет, сверка,
@@ -134,40 +145,11 @@ export function createLocalModels({ env, clock, tr, platform, loadOrEmpty }, { l
     if (cached) return cached;
     return (await scanExternal()).find(match) ?? null;
   }
-  async function startExternalUse(found) {
-    const base = { kind: "external", model: null, name: found.name, source: found.source };
-    claimLocal({ ...base, step: "check" });
-    const abort = new AbortController();
-    localAbort = abort;
-    let hardware;
-    try { hardware = await localHardware(false); } catch (error) { localJob = null; localAbort = null; throw error; }
-    localModels.useExternal({
-      env, hardware, found, enable: true, signal: abort.signal,
-      onProgress: (p) => { if (localAbort === abort) localJob = { ...localJob, speed: 0, eta: null, ...p, running: true }; },
-    })
-      .then((result) => { localJob = { running: false, ...base, step: "done", done: 1, total: 1, speed: 0, eta: null, error: null, result }; })
-      .catch((error) => { localJob = { running: false, ...base, step: error?.code === "cancelled" ? "cancelled" : "failed", done: 0, total: 0, speed: 0, eta: null, error: localError(error), errorCode: error?.code ?? null, result: null }; })
-      .finally(() => { if (localAbort === abort) localAbort = null; });
-    return localModelsView();
-  }
+  const startExternalUse = (found) => runLocalJob({ kind: "external", model: null, name: found.name, source: found.source }, "check",
+    (job) => localModels.useExternal({ ...job, found, enable: true }));
 
   // Ускорение CUDA — та же фоновая работа, что установка (один ход за раз, отмена, ход в job).
-  async function startAcceleration() {
-    const base = { kind: "acceleration", model: null };
-    claimLocal({ ...base, step: "acceleration" });
-    const abort = new AbortController();
-    localAbort = abort;
-    let hardware;
-    try { hardware = await localHardware(false); } catch (error) { localJob = null; localAbort = null; throw error; }
-    localModels.accelerate({
-      env, hardware, signal: abort.signal,
-      onProgress: (p) => { if (localAbort === abort) localJob = { ...localJob, speed: 0, eta: null, ...p, running: true }; },
-    })
-      .then((result) => { localJob = { running: false, ...base, step: "done", done: 1, total: 1, speed: 0, eta: null, error: null, result }; })
-      .catch((error) => { localJob = { running: false, ...base, step: error?.code === "cancelled" ? "cancelled" : "failed", done: 0, total: 0, speed: 0, eta: null, error: localError(error), errorCode: error?.code ?? null, result: null }; })
-      .finally(() => { if (localAbort === abort) localAbort = null; });
-    return localModelsView();
-  }
+  const startAcceleration = () => runLocalJob({ kind: "acceleration", model: null }, "acceleration", (job) => localModels.accelerate(job));
 
   const routes = [
     ["GET", /^\/api\/local-models$/, () => localModelsView(false)],
