@@ -58,6 +58,9 @@ desktop.ini
 # Временные скрипты
 /watch.tmp.ps1
 
+# Вывод наборов PowerShell, перенаправленный в файл руками (Test-PanelI18n.ps1 > i18n-out.txt)
+/*-out.txt
+
 # Библиотеки держателя консоли — каталоги по версии, ставит установщик (console-host/runtime.mjs)
 console-host/runtime/
 
