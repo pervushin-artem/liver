@@ -3,8 +3,9 @@
 // 1. removeTestDir — убрать папку целиком. На Windows только что вышедший процесс (Electron и
 //    его помощники, сессия агента, PowerShell, антивирус) ещё миг держит свои файлы: удаление
 //    отвечает EBUSY, EPERM, EACCES или ENOTEMPTY (файл внутри помечен к удалению, но открыт).
-//    Это занятость, а не сбой: повтор с нарастающей паузой до срока. На Linux и macOS те же коды —
-//    настоящая ошибка (нет прав, кто-то пишет в папку), и она видна сразу. Не убралась и за срок —
+//    Это занятость, а не сбой: повтор с нарастающей паузой до срока. На Linux и macOS отказ в правах —
+//    настоящая ошибка, и она видна сразу, а ENOTEMPTY повторяется и там: помощники движка страниц живут
+//    дольше окна и дописывают файл в уже вычищенную папку. Не убралась и за срок —
 //    ошибка с кодом и путём: живой потомок теста, которого тест не дождался, должен быть виден.
 // 2. exited, killAndWait, stopAndWait, pidGone — дождаться настоящего выхода процесса, а не считать его
 //    ушедшим сразу после kill(): на медленной машине CI убитый процесс жив ещё сотни миллисекунд.
@@ -30,10 +31,11 @@ function probe(pid) {
 
 /**
  * Занятость, которую стоит переждать: временный отказ Windows (EPERM, EBUSY, EACCES —
- * console-core/platform/files.mjs) и ENOTEMPTY там же — папка ещё с файлом, помеченным к удалению.
+ * console-core/platform/files.mjs) и ENOTEMPTY везде — в папке ещё файл, помеченный к удалению, или в неё
+ * дописал процесс, который как раз выходит.
  */
 export function isBusyRemove(error, platform = process.platform) {
-  return isTransientFsRefusal(error, platform) || (error?.code === "ENOTEMPTY" && isTransientFsRefusal({ code: "EBUSY" }, platform));
+  return isTransientFsRefusal(error, platform) || error?.code === "ENOTEMPTY";
 }
 
 /**
