@@ -136,6 +136,8 @@ try {
     Set-Content -LiteralPath (Join-Path $tempAgent '.env') -Encoding Ascii -Value @(
         '# комментарий', 'TELEGRAM_BOT_TOKEN=123456:XYZ-token', 'TELEGRAM_ALLOWED_USER_ID=1')
     Assert-Equal 'токен Claude прочитан из .env' (Read-AgentBotToken $tempAgent) '123456:XYZ-token'
+    Set-Content -LiteralPath (Join-Path $tempAgent '.env') -Encoding Ascii -Value @(' TELEGRAM_BOT_TOKEN=1:a', 'TELEGRAM_BOT_TOKEN = 1:a', 'TELEGRAM_BOT_TOKEN= 1:a', 'TELEGRAM_BOT_TOKEN=')
+    Assert-Equal 'пробелы вокруг «=» и перед именем плагин не понимает — токена нет и для панели' (Read-AgentBotToken $tempAgent) ''
 
     $codexAgent = Join-Path ([IO.Path]::GetTempPath()) ("agent-sleep-codex-{0}" -f [guid]::NewGuid())
     New-Item -ItemType Directory -Force -Path $codexAgent | Out-Null

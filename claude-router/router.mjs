@@ -23,6 +23,7 @@ import { homedir } from "node:os";
 
 import { attachLogFile, createLevelLog } from "../codex-bridge/bridge-log.mjs";
 import { acquireBridgeInstanceLease } from "../codex-bridge/bridge-instance-lease.mjs";
+import { readBotToken } from "../console-core/envfile.mjs";
 import { stripBom } from "../console-core/fsutil.mjs";
 import { chatAllowed, chatIdOfKey, isChatKey } from "../console-core/telegram-gate.mjs";
 import { createGroupAddressing } from "../console-core/group-addressing.mjs";
@@ -69,10 +70,7 @@ export function loadSpec(path) {
 
 /** Токен бота из .env каталога агента; нет — пусто. */
 export function readToken(stateDir) {
-  try {
-    const line = stripBom(readFileSync(join(stateDir, ".env"), "utf8")).split(/\r?\n/).find((l) => l.startsWith("TELEGRAM_BOT_TOKEN="));
-    return line ? line.slice("TELEGRAM_BOT_TOKEN=".length).trim() : "";
-  } catch { return ""; }
+  try { return readBotToken(stateDir); } catch { return ""; }
 }
 
 export async function runRouter(spec, { env = process.env, fetchImpl = globalThis.fetch, prepare = prepareTree } = {}) {

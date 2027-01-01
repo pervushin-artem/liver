@@ -11,7 +11,7 @@ import test from "node:test";
 
 import {
   accessRisks, accessWarnings, addAgent, addProject, createClaudeAgent, emptyConfig, hasBotToken, idFromName, idProblem,
-  isValidId, loadConfig, normalizeConfig, normalizeGroupId, readAccess, readPrompt, saveConfig, setAgentEnabled,
+  isValidId, loadConfig, normalizeConfig, normalizeGroupId, readAccess, readBotToken, readPrompt, saveConfig, setAgentEnabled,
   updateAccess, updateAgent, updateProject, validateConfig, withAllowedUser, withGroup, withoutAllowedUser,
   withoutGroup, writeBotToken, writePrompt, consoleHome, agentStateDir,
 } from "../console-core/index.mjs";
@@ -112,6 +112,9 @@ test(".env: без BOM, без CR, прочие строки сохраняют�
       .map((l) => l.match(/^(\w+)=(.*)$/)).filter(Boolean).map((m) => [m[1], m[2]]));
     assert.equal(parsed.TELEGRAM_BOT_TOKEN, TOKEN);
     assert.equal(hasBotToken(dir), true);
+    // То же правило у супервизора Windows — Read-AgentBotToken (tests/Test-AgentSleep.ps1).
+    writeFileSync(join(dir, ".env"), " TELEGRAM_BOT_TOKEN=1:a\nTELEGRAM_BOT_TOKEN = 1:a\nTELEGRAM_BOT_TOKEN= 1:a\nTELEGRAM_BOT_TOKEN=\n");
+    assert.deepEqual([hasBotToken(dir), readBotToken(dir)], [false, ""], "пробелы вокруг «=» плагин не понимает — токена нет");
     let message = "";
     try { writeBotToken(dir, "secret-but-wrong"); } catch (error) { message = error.message; }
     assert.ok(message && !message.includes("secret-but-wrong"), "текст ошибки не содержит введённого значения");

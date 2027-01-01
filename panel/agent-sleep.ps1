@@ -34,7 +34,9 @@
 Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-# Токен бота. У агентов Claude он лежит открытым в .env каталога состояния, у
+# Токен бота. Строка .env — по правилу плагина Telegram (server.ts, /^(\w+)=(.*)$/): имя с начала строки и
+# «=» без пробелов; «TELEGRAM_BOT_TOKEN = x» плагин не видит, и панель тоже (так же hasBotToken в
+# console-core\envfile.mjs). У агентов Claude он лежит открытым в .env каталога состояния, у
 # Codex — зашифрованным DPAPI на пользователя (обычный SecureString). Пустая
 # строка означает «токена нет», и это не ошибка: такой агент просто не умеет
 # спать (см. Test-CanSleep).
@@ -44,7 +46,7 @@ function Read-AgentBotToken([string]$AgentDir) {
     $envFile = Join-Path $AgentDir '.env'
     if (Test-Path -LiteralPath $envFile) {
         foreach ($line in @((Get-Content -LiteralPath $envFile -Raw -ErrorAction SilentlyContinue) -split "`r?`n")) {
-            if ($line -match '^\s*TELEGRAM_BOT_TOKEN\s*=\s*(.+?)\s*$') { return $matches[1] }
+            if ($line -cmatch '^TELEGRAM_BOT_TOKEN=(\S+)') { return $matches[1] }
         }
     }
 

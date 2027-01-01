@@ -25,21 +25,26 @@ export function isPlausibleBotToken(token) {
   return TOKEN_RE.test(String(token ?? "").trim());
 }
 
-export function hasBotToken(stateDir) {
-  const path = envPath(stateDir);
-  if (!existsSync(path)) return false;
-  return stripBom(readFileSync(path, "utf8"))
-    .split(/\r?\n/)
-    .some((line) => /^TELEGRAM_BOT_TOKEN=\S+/.test(line));
+/**
+ * Токен бота в тексте .env или пустая строка — одно правило на всех, кто его читает (панель Windows —
+ * Read-AgentBotToken, panel/agent-sleep.ps1): имя с начала строки и «=» без пробелов, как у плагина.
+ * «TELEGRAM_BOT_TOKEN = x» плагин не видит — и мы не видим. BOM и \r прощаем: роутеру они не мешают.
+ */
+export function botTokenIn(text) {
+  for (const line of stripBom(text).split(/\r?\n/)) {
+    const found = /^TELEGRAM_BOT_TOKEN=(\S+)/.exec(line);
+    if (found) return found[1];
+  }
+  return "";
 }
 
-/** Токен бота или пустая строка. */
+/** Токен бота из .env каталога агента или пустая строка. */
 export function readBotToken(stateDir) {
   const path = envPath(stateDir);
-  if (!existsSync(path)) return "";
-  const line = stripBom(readFileSync(path, "utf8")).split(/\r?\n/).find((l) => l.startsWith(`${KEY}=`));
-  return line ? line.slice(KEY.length + 1).trim() : "";
+  return existsSync(path) ? botTokenIn(readFileSync(path, "utf8")) : "";
 }
+
+export const hasBotToken = (stateDir) => Boolean(readBotToken(stateDir));
 
 /** Записывает токен, сохраняя прочие строки файла. */
 export function writeBotToken(stateDir, token) {

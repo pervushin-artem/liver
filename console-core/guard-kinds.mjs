@@ -2,12 +2,13 @@
 // (проекция), сравнение с одобренным (уже, шире), общая часть для отката, замечания о виде
 // файла и путь файла по id агента. Одобрения и сверка при запуске — guard.mjs.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { engineOf, isEngine } from "./engines.mjs";
+import { readBotToken } from "./envfile.mjs";
 import { folderNameIssue, idIssue } from "./id-rules.mjs";
-import { readJsonOptional, stripBom } from "./fsutil.mjs";
+import { readJsonOptional } from "./fsutil.mjs";
 import { TextError } from "./i18n.mjs";
 import { agentStateDir, codexAgentStateDir, codexChannelsRoot, configPath, consoleHome, secretaryRoot } from "./paths.mjs";
 import { canonical, text } from "./guard-store.mjs";
@@ -196,12 +197,7 @@ export const KINDS = {
     apply: applyClaude,
     compare: compareClaude,
     meet: meetClaude,
-    tokenFrom: (path) => {
-      const envFile = join(resolve(path, ".."), ".env");
-      if (!existsSync(envFile)) return "";
-      const line = stripBom(readFileSync(envFile, "utf8")).split(/\r?\n/).find((l) => l.startsWith("TELEGRAM_BOT_TOKEN="));
-      return line ? line.slice("TELEGRAM_BOT_TOKEN=".length).trim() : "";
-    },
+    tokenFrom: (path) => readBotToken(resolve(path, "..")),
     ownerReachable: (projection, owner) => projection.allowFrom.includes(owner),
   },
   codex: {
@@ -255,10 +251,7 @@ export const KINDS = {
     tokenFrom: (path, env = process.env) => {
       const id = resolve(path, "..").split(/[\\/]/).pop();
       if (registryGuardKind(id, env) !== "claude") return "";
-      const envFile = join(agentStateDir(id, env), ".env");
-      if (!existsSync(envFile)) return "";
-      const line = stripBom(readFileSync(envFile, "utf8")).split(/\r?\n/).find((l) => l.startsWith("TELEGRAM_BOT_TOKEN="));
-      return line ? line.slice("TELEGRAM_BOT_TOKEN=".length).trim() : "";
+      return readBotToken(agentStateDir(id, env));
     },
     // Адресат тревоги — владелец из 2FA; писал ли он боту, видно только по списку доступа
     // агента, а не по профилям. Не дошло — alertOwner честно вернёт причину.
