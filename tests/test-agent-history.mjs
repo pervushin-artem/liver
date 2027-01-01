@@ -410,5 +410,5 @@ test("история таймеров: сохранение формы без и
   const ps = readFileSync(new URL("../panel/agent-status.ps1", import.meta.url), "utf8");
   assert.match(ps, /\[Globalization\.CultureInfo\]::InvariantCulture\)/, "время в истории и снимке — не в формате культуры");
   assert.match(ps, /-notlike '\*"kind":"state"\*'/, "первый проход не разбирает каждую строку");
-  assert.match(ps, /Move-Item [^\n]*-ErrorAction Stop/);
+  assert.match(ps, /Limit-LogFile \$path \$script:agentHistoryMaxBytes/, "предел журнала — общей ротацией");
 });

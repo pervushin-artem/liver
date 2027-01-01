@@ -62,6 +62,8 @@ function codexAgent(dir) {
   writeFileSync(join(dir, "token.test"), TOKEN);
   access(dir);
   writeFileSync(join(dir, "state", "chat-log", `${OWNER}.jsonl`), [message(1, "Сними обучающее видео"), JSON.stringify({ event: "edit", id: 1, text: "Сними обучающее видео с экрана" })].join("\n") + "\n");
+  // Прежняя часть ленты — после ротации.
+  writeFileSync(join(dir, "state", "chat-log", `${OWNER}.jsonl.1`), message(0, "С чего всё началось") + "\n");
   // Копия письма коллеги, записанная прежней версией мимо state.
   writeFileSync(join(dir, "chat-log", `${OWNER}.jsonl`), message(2, "📩 Сообщение от агента «Монтажёр»", true) + "\n");
   writeFileSync(join(dir, "state", "schedule.json"), JSON.stringify({ version: 1, crons: [{ owner: dir, expression: "0 12 * * 1", timezone: "Europe/Moscow", prompt: "Отчёт за неделю" }, { owner: "panel-timers", expression: "* * * * *", prompt: "не своё" }], wakeups: [], locks: {} }));
@@ -115,6 +117,8 @@ test("Codex → Claude: история из обоих мест одним ар�
     assert.equal(existsSync(join(s.claudeDir, "state")), false, "состояние моста отложено");
     const log = readFileSync(join(s.claudeDir, "chat-log", `${OWNER}.jsonl`), "utf8");
     assert.match(log, /Монтажёр/);
+    assert.match(log.split("\n")[0], /С чего всё началось/, "прежняя часть — впереди");
+    assert.equal(existsSync(join(s.claudeDir, "chat-log", `${OWNER}.jsonl.1`)), false);
     assert.match(result.handover, /Сними обучающее видео с экрана/, "правка применена после слияния");
     assert.match(result.handover, /0 12 \* \* 1 \(Europe\/Moscow\) — Отчёт за неделю/);
     assert.doesNotMatch(result.handover, /не своё/, "задания таймеров панели остаются у панели");

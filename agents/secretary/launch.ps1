@@ -97,7 +97,7 @@ Set-AgentApprovedAccess 'TELEGRAM_APPROVED_ACCESS' $accessGate
 # строки «завершился» после «запуск» — значит окно убили целиком вместе с лаунчером.
 # stdout не перенаправлен: в нём ход переписки, ему место в окне, а не в файле.
 $log = Join-Path $AgentDir 'launch.log'
-if ((Test-Path -LiteralPath $log) -and (Get-Item -LiteralPath $log).Length -gt 1MB) { Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue }
+Limit-LogFile $log
 "[$(Get-Date -Format s)] запуск: лаунчер pid $PID" | Out-File -Encoding utf8 -Append $log
 
 # Номер процесса (bridge.pid) пишет сам мост: панель отличает «поднят» от
@@ -112,8 +112,8 @@ try {
     $PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'
     if ($Background) {
         $out = Join-Path $AgentDir 'bridge.log'
-        if ((Test-Path -LiteralPath $out) -and (Get-Item -LiteralPath $out).Length -gt 5MB) { Move-Item -LiteralPath $out -Destination "$out.old" -Force -ErrorAction SilentlyContinue }
-        node $bridge $AgentDir 1>> $out 2>> $log
+        Remove-Item -LiteralPath "$out.old" -Force -ErrorAction SilentlyContinue   # прежняя часть под именем прежних версий
+        node $bridge $AgentDir 2>&1 | Write-ProgramLog -ErrorLog $log -OutLog $out
     }
     else { node $bridge $AgentDir 2>> $log }
     "[$(Get-Date -Format s)] мост завершился с кодом $LASTEXITCODE" | Out-File -Encoding utf8 -Append $log

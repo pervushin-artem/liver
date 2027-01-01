@@ -5,11 +5,12 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
+import { bytesRead } from "./helpers/fs-fault.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { CHAT_HISTORY_DESCRIPTION, CHAT_HISTORY_PROPERTIES, PAGE_CHARS, chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
+import { CHAT_HISTORY_DESCRIPTION, CHAT_HISTORY_PROPERTIES, PAGE_CHARS, chatLogChatIds, chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
 import { CHATLOG_MARK, applyChatLogPatch, patchPluginServer } from "../console-core/plugin-reply-patch.mjs";
 import { PLUGIN_SERVER, BUN } from "./helpers/plugin.mjs";
 import { executeChatHistory } from "../codex-bridge/chat-history-tool.mjs";
@@ -105,6 +106,43 @@ test("архив на 6000 сообщений: оглавление, дата, �
   assert.throws(() => log.page(CHAT, { date: "вчера" }), /ГГГГ-ММ-ДД/);
   for (const ask of [{ limit: 100 }, { query: "слово", limit: 100 }, { date: "2026-05", limit: 999 }]) assert.ok(log.page(CHAT, ask).length < PAGE_CHARS + 1000, JSON.stringify(ask));
   assert.ok(JSON.stringify([CHAT_HISTORY_DESCRIPTION, CHAT_HISTORY_PROPERTIES]).length < 900, "описание агент носит в каждом ходе");
+}));
+
+test("длинная лента: сообщение, реакция, правка и поиск номера читают хвост, а не файл", () => withDir((dir) => {
+  const log = open(dir);
+  const file = chatLogFile(dir, CHAT);
+  mkdirSync(join(dir, "chat-log"));
+  const size = 20_000;
+  writeFileSync(file, Array.from({ length: size }, (_, i) => `${JSON.stringify({ id: i + 1, at: "2026-11-03T09:00:00.000Z", ...(i % 2 ? { mine: true } : { from: "person" }), text: `сообщение ${i + 1} ${"слово ".repeat(10)}` })}\n`).join(""));
+  const tail = 128 * 1024;
+  const spent = (run) => { let result; const bytes = bytesRead(() => { result = run(); }); assert.ok(bytes <= tail, `прочитано ${bytes}`); return result; };
+  log.reacted(reaction(size, "👍"));
+  assert.match(spent(() => log.received(human(size + 1, "дальше"))), new RegExp(`^👍 от person на твоё #${size} «сообщение ${size} `));
+  spent(() => log.edited(human(size + 1, "поправлено")));
+  assert.equal(spent(() => log.message(CHAT, size + 1)).text, "поправлено");
+  spent(() => log.called("sendVideoNote", {}, mine(size + 2, { video_note: NOTE })));
+  assert.match(spent(() => log.receipt(CHAT, [size + 2])), /кружок/);
+  assert.deepEqual(spent(() => log.history(CHAT, 3)).map((m) => m.id), [size, size + 1, size + 2].map(String));
+  // Старое — тоже находится: читать приходится дальше, ответ прежний.
+  assert.match(log.message(CHAT, 5).text, /^сообщение 5 /);
+  assert.equal(log.message(CHAT, size + 50), null);
+  assert.match(log.page(CHAT, { overview: true }), new RegExp(`Всего сообщений: ${size + 2},`));
+}));
+
+test("лента больше предела уходит в прежнюю часть целиком: чтение, правки и поиск идут через обе", () => withDir((dir) => {
+  const log = createChatLog({ fileFor: (id) => chatLogFile(dir, id), partBytes: 900 });
+  for (let i = 1; i <= 15; i++) log.received(human(i, `номер ${i}`));
+  const file = chatLogFile(dir, CHAT);
+  assert.ok(existsSync(`${file}.1`) && !existsSync(`${file}.2`));
+  const kept = [`${file}.1`, file].flatMap((f) => readFileSync(f, "utf8").trim().split("\n")).map((l) => JSON.parse(l).id);
+  assert.equal(kept.at(-1), 15);
+  const [old] = kept;
+  log.edited(human(old, "поправлено"));
+  log.reacted(reaction(old, "👍"));
+  assert.match(log.received(human(16, "ещё")), new RegExp(`👍 от person на #${old} «поправлено»`), "правка и реакция находят сообщение прежней части");
+  assert.match(log.page(CHAT, { query: "поправлено" }), new RegExp(`#${old} `));
+  assert.match(log.page(CHAT, { overview: true }), new RegExp(`Всего сообщений: ${17 - old},`));
+  assert.deepEqual(chatLogChatIds(dir), [String(CHAT)], "прежняя часть — не отдельный чат");
 }));
 
 test("открыть сообщение: файл из Telegram, большой и неизвестный — понятный ответ; Codex — только чат хода", () => withDir(async (dir) => {

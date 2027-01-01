@@ -22,7 +22,7 @@
 //   простаивающего — как супервизор Windows, тем же файлом.
 
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, truncateSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 
 import { acquirePosixLease, defaultRunDir } from "../platform/posix-lease.mjs";
@@ -33,6 +33,7 @@ import { AGENT_STATES, PANEL_ACTIONS, commandsDir, resultsDir, statusPath, valid
 import { stripBom, writeFileAtomic } from "../fsutil.mjs";
 import { TextError, messageOf, panelTranslator, translator } from "../i18n.mjs";
 import { refuseOnWindows, runLauncher, waitForStop } from "../launcher.mjs";
+import { trimHeldLog } from "../log-file.mjs";
 import { createDurableSchedule, sharedTranscriptPath } from "../durable-schedule.mjs";
 import { consoleHome } from "../paths.mjs";
 import { unfinishedMoveError } from "../move-pending.mjs";
@@ -56,6 +57,7 @@ import { createDecisions } from "./decisions.mjs";
 import { createLockWatch } from "./lock-watch.mjs";
 import { createTimerInput } from "./timer-input.mjs";
 import { agentMarker, reapMarked } from "../agent-reap.mjs";
+import { trimAgentLogs } from "../platform/agent-launch.mjs";
 import { hasProcessMarkers } from "../platform/agent-processes.mjs";
 import { IDLE_MS, createSleepWatch, pendingUpdates } from "./sleep.mjs";
 import { createStartBarriers } from "./start-barriers.mjs";
@@ -662,17 +664,11 @@ export function createService({
 
 /** Служба целиком: одна на каталог консоли. Вторая сразу выходит — это не сбой. */
 // Журнал службы (service.log): в него пишет stdout службы, открытый с O_APPEND. Переименовать
-// файл нельзя — служба продолжала бы писать в старый; поэтому копия в service.log.1 и
-// обрезка до нуля, как у supervisor.log на Windows (1 МБ).
-export const LOG_MAX_BYTES = 1024 * 1024;
-export function rotateServiceLog(env = process.env, { max = LOG_MAX_BYTES } = {}) {
-  const file = join(consoleHome(env), "service.log");
-  try {
-    if (statSync(file).size <= max) return false;
-    copyFileSync(file, `${file}.1`);
-    truncateSync(file, 0);
-    return true;
-  } catch { return false; }
+// файл нельзя — служба продолжала бы писать в старый; поэтому копия в service.log.1 и обрезка
+// (trimHeldLog). Так же — журналы, которые держит вывод агентов (agent-launch.mjs).
+export function trimLogs(env = process.env, { log = () => {} } = {}) {
+  trimHeldLog(join(consoleHome(env), "service.log"));
+  try { for (const { stateDir } of listFleet({ env })) if (stateDir) trimAgentLogs(stateDir); } catch (error) { log(`журналы агентов не проверены: ${error.message}`); }
 }
 
 export async function runService({ env = process.env, platform = process.platform, runDir = defaultRunDir(), log = console.error, wait = waitForStop, timers = realTimers, hold = moveHold } = {}) {
@@ -690,7 +686,7 @@ export async function runService({ env = process.env, platform = process.platfor
     let rotatedAt = 0;
     const loop = (async () => {
       while (!stopped && !service.quitting) {
-        if (Date.now() - rotatedAt > 10 * 60_000) { rotatedAt = Date.now(); rotateServiceLog(env); }
+        if (Date.now() - rotatedAt > 10 * 60_000) { rotatedAt = Date.now(); trimLogs(env, { log }); }
         try {
           for (const command of service.tick()) { pending.add(command); command.finally(() => pending.delete(command)); }
         } catch (error) { log(`служба: ${error.message}`); }

@@ -14,16 +14,21 @@
 // Агент читает ленту только по нужде, и выдача всегда ограничена: оглавление по дням или
 // месяцам, переход к дате или номеру, поиск по словам с короткими отрывками.
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 import { engineOf } from "./engines.mjs";
-import { writeFileAtomic } from "./fsutil.mjs";
+import { appendLog, linesFromEnd } from "./log-file.mjs";
 import { MAX_MOTION_BYTES, prepareMotion } from "./motion-note.mjs";
 import { describeMessage, messageKind, messageText, originName } from "./telegram-content.mjs";
 
-// Хранится вся переписка: предел — только защита диска (годы общения, десятки мегабайт).
-export const KEEP_EVENTS = 100_000;
+// Хранится вся переписка: предел — только защита диска. Лента больше предела уходит в прежнюю
+// часть (<чат>.jsonl.1, log-file.mjs), и чтение идёт через обе: на диске всегда есть хотя бы
+// последние 20 МБ — около ста тысяч событий, годы общения.
+export const CHAT_LOG_PART_BYTES = 20 * 1024 * 1024;
+// Лента пишется почти по порядку номеров (несколько процессов одного бота): последние n сообщений
+// ищутся с таким запасом.
+const ORDER_SLACK = 100;
 // Потолок одной выдачи в знаках (около 4 тысяч токенов), сколько бы сообщений ни просили.
 export const PAGE_CHARS = 12_000;
 export const PAGE_DEFAULT = 20;
@@ -159,23 +164,50 @@ export const chatLogRoot = (engine, agentDir) => {
  * Лента чатов одного бота. fileFor(chatId) — файл ленты или null, если чат не записывается
  * (например, человеку без доступа ушёл код привязки).
  */
-export function createChatLog({ fileFor, log = () => {} }) {
-  const read = (chatId) => {
+export function createChatLog({ fileFor, log = () => {}, partBytes = CHAT_LOG_PART_BYTES }) {
+  /** События ленты от последнего к первому; остановился цикл — остальное с диска не читается. */
+  function* newest(chatId) {
     const file = fileFor(String(chatId));
-    if (!file || !existsSync(file)) return [];
-    return readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter((e) => Number.isFinite(e?.id));
+    if (!file) return;
+    for (const text of linesFromEnd(file)) {
+      let event;
+      try { event = JSON.parse(text); } catch { continue; } // оборванная строка
+      if (Number.isFinite(event?.id)) yield event;
+    }
+  }
+  /** Вся лента по порядку — для поиска и оглавления. */
+  const read = (chatId) => [...newest(chatId)].reverse();
+  /**
+   * Сообщения с этими номерами: назад до записи каждого, с правками и реакциями после неё.
+   */
+  const messagesOf = (chatId, ids) => {
+    const missing = new Set(ids);
+    const wanted = new Set(ids);
+    const found = [];
+    for (const event of newest(chatId)) {
+      if (!wanted.has(event.id)) continue;
+      found.push(event);
+      if (!event.event) missing.delete(event.id);
+      if (!missing.size) break;
+    }
+    return fold(found.reverse());
   };
   const write = (chatId, event) => {
     const file = fileFor(String(chatId));
     if (!file) return;
-    mkdirSync(dirname(file), { recursive: true });
-    appendFileSync(file, `${JSON.stringify(event)}\n`, "utf8");
-    // Размер — дешёвая проверка: файл перечитывается, только когда он мог перерасти предел.
-    if (statSync(file).size < KEEP_EVENTS * 200) return;
-    const lines = readFileSync(file, "utf8").split("\n").filter(Boolean);
-    if (lines.length > KEEP_EVENTS * 1.2) writeFileAtomic(file, `${lines.slice(-KEEP_EVENTS).join("\n")}\n`);
+    appendLog(file, `${JSON.stringify(event)}\n`, { maxBytes: partBytes });
   };
-  const find = (chatId, id) => fold(read(chatId)).find((m) => m.id === Number(id)) ?? null;
+  const find = (chatId, id) => messagesOf(chatId, [Number(id)])[0] ?? null;
+  /** Последние n сообщений по номерам. */
+  const latest = (chatId, n) => {
+    const seen = new Set();
+    const events = [];
+    for (const event of newest(chatId)) {
+      events.push(event);
+      if (!event.event && seen.add(event.id).size >= n + ORDER_SLACK) break;
+    }
+    return fold(events.reverse()).slice(-n);
+  };
   // Лента — подсказка: её сбой не должен задержать или сорвать доставку сообщения.
   const safely = (fn) => (...args) => { try { return fn(...args); } catch (error) { log(`лента чата: ${error?.message ?? error}`); return undefined; } };
 
@@ -199,11 +231,16 @@ export function createChatLog({ fileFor, log = () => {} }) {
     /** Входящее. Возвращает реакции, поставленные после прошлого сообщения человека, одной строкой или "". */
     received: safely((message) => {
       if (!message?.chat) return "";
-      const events = read(message.chat.id);
-      const fresh = events.slice(events.findLastIndex((e) => !e.event && !e.mine) + 1).filter((e) => e.event === "reaction" && e.by);
+      // Назад — до прошлого сообщения человека; дальше — только за тем, на что он поставил реакцию.
+      const after = [];
+      for (const event of newest(message.chat.id)) {
+        if (!event.event && !event.mine) break;
+        after.push(event);
+      }
+      const fresh = after.reverse().filter((e) => e.event === "reaction" && e.by);
+      const known = new Map(fresh.length ? messagesOf(message.chat.id, fresh.map((e) => e.id)).map((m) => [m.id, m]) : []);
       write(message.chat.id, entryOf(message, false));
       if (!fresh.length) return "";
-      const known = new Map(fold(events).map((m) => [m.id, m]));
       const last = new Map(fresh.map((e) => [`${e.id} ${e.by}`, e]));
       return [...last.values()].filter((e) => e.emoji).slice(-5).map((e) => {
         const target = known.get(e.id);
@@ -227,7 +264,7 @@ export function createChatLog({ fileFor, log = () => {} }) {
      * Последние n сообщений одной строкой текста — ленту чата владельцу (claude-router/owner-history.mjs,
      * chatLogStore): { id, ts, user, text }; ответы самого агента — от «агент».
      */
-    history: (chatId, n) => fold(read(chatId)).slice(-Math.max(1, n)).map((m) => ({
+    history: (chatId, n) => latest(chatId, Math.max(1, n)).map((m) => ({
       id: String(m.id), ts: m.at, user: m.mine ? "агент" : m.from ?? "",
       text: [m.media && `[${mediaLabel(m.media)}]`, m.text, m.speech && `(речь) ${m.speech}`, m.deleted && "(удалено)"].filter(Boolean).join(" "),
     })),
@@ -235,8 +272,7 @@ export function createChatLog({ fileFor, log = () => {} }) {
     message: (chatId, id) => find(chatId, id),
     /** Чем стали отправленные файлы в чате; пусто, если среди сообщений нет файлов. */
     receipt: safely((chatId, ids) => {
-      const wanted = new Set(ids.map(Number));
-      const sent = fold(read(chatId)).filter((m) => wanted.has(m.id));
+      const sent = messagesOf(chatId, ids.map(Number));
       if (!sent.some((m) => m.media)) return "";
       return ["В чате у человека это выглядит так:", ...sent.map((m) => line(m, 120))].join("\n");
     }),

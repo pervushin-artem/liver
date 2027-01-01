@@ -35,6 +35,7 @@ import { TextError, messageOf, translator } from "./i18n.mjs";
 import { failHeldAgent, holdAgentOff, moveAgentDir, relocateAgentDir, updateRecord } from "./agent-place.mjs";
 import { configPath, stateDirOf } from "./paths.mjs";
 import { readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
+import { linesFromEnd } from "./log-file.mjs";
 import { undoJournal } from "./undo-journal.mjs";
 import { pidAlive } from "./platform/processes.mjs";
 import { MAIL_TIMER_ID, adapters, requestStart } from "./timers.mjs";
@@ -117,15 +118,16 @@ function mergeChatLog(journal, dir, aside, to) {
   // Codex: копии переписки агентов прежде писались мимо state — забрать и их.
   const sources = [dir, aside].flatMap((root) => [join(root, CHAT_LOG_DIR), join(root, "state", CHAT_LOG_DIR)]).filter((s) => s !== target && existsSync(s));
   for (const source of sources) {
-    for (const name of readdirSync(source).filter((n) => n.endsWith(".jsonl"))) {
-      const lines = [readFileSync(join(source, name), "utf8"), existsSync(join(target, name)) ? readFileSync(join(target, name), "utf8") : ""]
-        .join("\n").split(/\r?\n/).filter(Boolean);
+    // Лента — обе её части (<чат>.jsonl и прежняя .1, chat-log.mjs); сведённая — одним файлом.
+    for (const name of new Set(readdirSync(source).map((n) => /^(.+\.jsonl)(?:\.1)?$/.exec(n)?.[1]).filter(Boolean))) {
+      const lines = [source, target].flatMap((d) => [...linesFromEnd(join(d, name))].reverse());
       const parsed = lines.map((line) => { try { return JSON.parse(line); } catch { return null; } }).filter(Boolean);
       const ordered = [...parsed.filter((e) => !e.event), ...parsed.filter((e) => e.event)];
       journal.mkdir(target);
       journal.keep(join(target, name));
       writeFileAtomic(join(target, name), ordered.map((e) => JSON.stringify(e)).join("\n") + (ordered.length ? "\n" : ""));
-      merged.push(join(source, name));
+      if (existsSync(join(target, `${name}.1`))) { journal.keep(join(target, `${name}.1`)); rmSync(join(target, `${name}.1`), { force: true }); }
+      merged.push(join(source, name), join(source, `${name}.1`));
     }
   }
   return merged;

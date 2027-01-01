@@ -7,9 +7,7 @@
 // Копия попадает и в архив чата (chat-log.mjs): агент видит её там же, где человек.
 //
 // Сбой показа не отменяет доставку: отправитель узнаёт о нём из ответа команды.
-import { appendFileSync } from "node:fs";
-
-import { mailLogFile, sendAgentMessage } from "./agent-mail.mjs";
+import { recordMail, sendAgentMessage } from "./agent-mail.mjs";
 import { messageOf, panelTranslator } from "./i18n.mjs";
 import { ownerTarget, sendToOwner } from "./owner-message.mjs";
 import { resolveAgent } from "./timers.mjs";
@@ -29,7 +27,7 @@ export async function sendAgentMessageShown(message, { env = process.env, caller
   const errors = await Promise.all(copies.map(([agent, text]) => show(agent, text, { env, fetchImpl, tokenOf }).then(() => null, (error) => ({ agent: agent.id, name: agent.purpose, error: messageOf(error, t) }))));
   const hidden = errors.filter(Boolean);
   if (hidden.length) {
-    try { appendFileSync(mailLogFile(env), `${JSON.stringify({ at: new Date().toISOString(), id: result.eventId, hidden })}\n`); } catch { /* журнал — не повод терять ответ */ }
+    try { recordMail(env, { at: new Date().toISOString(), id: result.eventId, hidden }); } catch { /* журнал — не повод терять ответ */ }
   }
   return { ...result, hidden };
 }

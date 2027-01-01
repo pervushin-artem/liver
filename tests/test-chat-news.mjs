@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -142,6 +142,22 @@ test("отдано ли модели: транскрипт сессии чита
   assert.equal(delivered(OWNER, 2), true, "дописанное — прочитано");
   assert.equal(delivered(OWNER, 3), false, "ответ агента — не вход");
   assert.equal(delivered(OWNER, 4), false, "подзадача — не вход сессии");
+}));
+
+test("лента ушла в прежнюю часть посреди работы: непрочитанный остаток и начало новой показаны", () => withDir((dir) => {
+  const log = createChatLog({ fileFor: (id) => chatLogFile(dir, id), partBytes: 1500 });
+  const news = createChatLogNews({ file: () => chatLogFile(dir, OWNER) });
+  log.received(inbound(OWNER, "x".repeat(600)));
+  news.take();
+  log.received(inbound(OWNER, "y".repeat(400)));
+  assert.deepEqual(news.take().map((m) => m.text[0]), ["y"]);
+  log.received(inbound(OWNER, "z".repeat(600)));
+  assert.equal(existsSync(`${chatLogFile(dir, OWNER)}.1`), false);
+  log.received(inbound(OWNER, "новая часть"));
+  assert.equal(existsSync(`${chatLogFile(dir, OWNER)}.1`), true);
+  assert.deepEqual(news.take().map((m) => m.text.slice(0, 11)), ["z".repeat(11), "новая часть"]);
+  log.received(inbound(OWNER, "следом"));
+  assert.deepEqual(news.take().map((m) => m.text), ["следом"]);
 }));
 
 test("чужой: лента не пишется для чата вне списка, вставка его не показывает", () => withDir((dir) => {

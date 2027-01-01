@@ -23,7 +23,7 @@
 // работает, если включено хоть одно: локальные модели или DeepSeek.
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync, truncateSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import http from "node:http";
 import { basename, join, resolve as resolvePath } from "node:path";
 import { execFile } from "node:child_process";
@@ -43,7 +43,7 @@ import { touchBeat } from "../timers.mjs";
 import { createEngine } from "./engine.mjs";
 import {
   BEAT_MS, CONTROL_COMMANDS, CONTROL_PIPE_HOST, GATEWAY_ENGINES, ModelServerError, agentsFile, configFile, cudaFallbackFile, spendFile, cacheRamFor, checkModel, claimModelServer, engineArgs, engineFile,
-  appendDaemonLog, enginesRoot, logFile, modelServerDir, readConfig, sleepSecondsFor, stateFile, templatePath, threadsFor,
+  appendDaemonLog, enginesRoot, modelServerDir, readConfig, sleepSecondsFor, stateFile, templatePath, threadsFor,
   newControlPipe, tokenFile, verifyEngine, PROBE_TIMEOUT_MS, engineLibraryEnv,
 } from "./index.mjs";
 import "../platform/exec-search.mjs"; // не искать программы в текущей папке
@@ -51,7 +51,6 @@ import { usesNamedPipes } from "../platform/paths.mjs";
 import { isMain } from "../platform/is-main.mjs";
 
 const run = promisify(execFile);
-const LOG_MAX_BYTES = 1024 * 1024;
 const MAX_CONTROL_BODY = 64 * 1024;
 // Что в настройке меняет командную строку движка — после reload движок перезапускается.
 const ENGINE_FIELDS = ["engine", "fallbackEngine", "model", "modelSha256", "modelsDir", "modelPath", "modelSize", "modelMtimeMs", "template", "contextSize", "parallel", "threads", "device", "sleepIdleSeconds", "cacheRamMiB"];
@@ -75,17 +74,6 @@ const OPTIONAL_KEY_FIELDS = new Set(["modelPath", "modelSize", "modelMtimeMs"]);
 export const engineConfigKey = (c) => createHash("sha256").update(JSON.stringify(ENGINE_FIELDS.filter((f) => !OPTIONAL_KEY_FIELDS.has(f) || c?.[f] != null).map((f) => c?.[f] ?? null))).digest("hex").slice(0, 16);
 
 const digest = (value) => createHash("sha256").update(String(value)).digest();
-
-function createLog(env) {
-  const file = logFile(env);
-  let written = 0;
-  return (event) => {
-    try {
-      if (++written % 200 === 0 && statSync(file).size > LOG_MAX_BYTES) { copyFileSync(file, `${file}.1`); truncateSync(file, 0); }
-    } catch { /* файла ещё нет */ }
-    appendDaemonLog(env, event);
-  };
-}
 
 /** Окружение движка: без унаследованных LLAMA_* (ими меняют флаги) и с ключом шлюза. */
 export function engineEnv(base, upstreamKey) {
@@ -216,7 +204,7 @@ export async function runDaemon({
   mkdirSync(modelServerDir(env), { recursive: true });
   const previous = readJsonOrDefault(stateFile(env), null);
   if (!claimModelServer(env)) return { already: true };
-  const log = createLog(env);
+  const log = (event) => appendDaemonLog(env, event);
   let config = readConfig(env);
   const wanted = (c) => c?.enabled === true || c?.deepseek?.enabled === true;
   if (!wanted(config)) {

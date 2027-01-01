@@ -5,21 +5,29 @@
 // - Linux и macOS — лаунчер на Node (launch-*.mjs) своей группой процессов, вывод — в журналы агента.
 
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, renameSync, statSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
+import { trimHeldLog } from "../log-file.mjs";
 import { agentEnv } from "./agent-env.mjs";
 import { launchOnWindows } from "./agent-launch-win.mjs";
 import "./exec-search.mjs"; // не искать программы в текущей папке
 import { nodeChildEnv } from "./programs.mjs";
 
-const MAX_LOG_BYTES = 5 * 1024 * 1024;
+/** Журналы каталога агента, куда идёт вывод его процессов. */
+const AGENT_LOGS = ["bridge.log", "launch.log"];
 
-/** Журнал каталога агента на дозапись; больше предела — прежний уходит в .old. */
+/**
+ * Журналы каталога агента больше предела — в .1 (log-file.mjs). Их держит открытыми вывод агента
+ * всю его жизнь, поэтому проверяет служба раз в несколько минут, а не только запуск.
+ */
+export function trimAgentLogs(dir) {
+  for (const name of AGENT_LOGS) trimHeldLog(join(dir, name));
+}
+
 function openLog(dir, name) {
-  const file = join(dir, name);
-  if (existsSync(file) && statSync(file).size > MAX_LOG_BYTES) renameSync(file, `${file}.old`);
-  return openSync(file, "a", 0o600);
+  rmSync(join(dir, `${name}.old`), { force: true }); // прежняя часть под именем прежних версий
+  return openSync(join(dir, name), "a", 0o600);
 }
 
 async function launchOnPosix({ script, agent, stateDir, errorLog = "bridge.log", extraEnv = {} }, { env = process.env, signal = null } = {}) {
@@ -27,6 +35,7 @@ async function launchOnPosix({ script, agent, stateDir, errorLog = "bridge.log",
   const logs = [];
   try {
     mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    trimAgentLogs(stateDir);
     logs.push(openLog(stateDir, "bridge.log"));
     if (errorLog !== "bridge.log") logs.push(openLog(stateDir, errorLog));
     // Своя группа: агент переживает службу, а принудительная остановка снимает и его программы.

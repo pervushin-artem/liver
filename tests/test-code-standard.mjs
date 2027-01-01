@@ -723,6 +723,29 @@ test("пустой catch — только с комментарием-причи
   assert.deepEqual(silentCatches("x.ps1", `$x = 1 # ${"y".repeat(30)} #z\ntry { a } catch { }\n`), [2], "комментарий строкой выше — не причина");
 });
 
+// --- 9а. журналы — через console-core/log-file.mjs и panel/log-file.ps1 ------------------------
+
+// Дописывание в файл мимо общей ротации: журнал растёт без предела или заводит свой предел.
+const APPENDS = new Map(Object.entries({
+  "claude-router/chat-store.mjs": "короткая лента чата: последние 200 строк",
+  "console-core/claude-shim.mjs": "launch.log держит вывод claude: предел ведёт служба (trimHeldLog)",
+  "console-core/timers-events.mjs": "история таймеров агента: последние строки по числу",
+  "desktop/main.mjs": "отчёт проверки окна, только в тестах",
+  "panel/agent-status.ps1": "Limit-LogFile перед записью",
+  "panel/supervisor-wake-sleep.ps1": "Limit-LogFile перед записью",
+  "panel/wake-agent.ps1": "Limit-LogFile перед записью",
+}));
+export const appendsToFile = (file, text) => (isPs(file) ? /\bAdd-Content\b|::AppendAllText\(/.test(powershellCode(text)) : /\bappendFile(?:Sync)?\(/.test(codeOnly(text)));
+
+test("дописывание в файл — через общую ротацию журналов; прочее — списком с причиной", () => {
+  const files = productFiles((f) => (isJs(f) || isPs(f)) && !f.startsWith("tools/") && !["console-core/log-file.mjs", "panel/log-file.ps1"].includes(f));
+  const found = files.filter((f) => appendsToFile(f, source(f)));
+  assert.deepEqual(found.filter((f) => !APPENDS.has(f)), [], "журнал — appendLog (console-core/log-file.mjs) или Limit-LogFile (panel/log-file.ps1)");
+  assert.deepEqual([...APPENDS.keys()].filter((f) => !found.includes(f)), [], "больше не дописывает — убрать запись");
+  assert.ok(appendsToFile("x.mjs", "appendFileSync(log, line);") && appendsToFile("x.ps1", "Add-Content -LiteralPath $log -Value 'x'"), "негатив-контроль");
+  assert.ok(!appendsToFile("x.mjs", "// appendFileSync(log, line)") && !appendsToFile("x.ps1", "# Add-Content"));
+});
+
 // --- 10. решения — по коду состояния, не по русской подписи ------------------------------------
 
 // Подпись состояния (console-core/agent-states.json, поле label) — для человека; решения

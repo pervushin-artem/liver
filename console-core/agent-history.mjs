@@ -16,13 +16,14 @@
 // параметры (название таймера, имя модели, движок, названия полей). Текст для человека —
 // ключами history.* (locales/<язык>/history.json) при чтении, на языке панели.
 
-import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { engineOf, knownEngine } from "./engines.mjs";
 import { stripBom } from "./fsutil.mjs";
+import { appendLog } from "./log-file.mjs";
 import { consoleHome } from "./paths.mjs";
 import { limitClock } from "./usage-limit.mjs";
 
@@ -76,10 +77,7 @@ export function recordEvent(agentId, kind, params = {}, { env = process.env, now
     if (!AGENT_ID.test(String(agentId ?? "")) || !HISTORY_KINDS.includes(kind)) return null;
     const time = new Date(now);
     const entry = { id: `${time.getTime().toString(36)}-${randomBytes(3).toString("hex")}`, time: time.toISOString(), kind, params: cleanParams(params) };
-    const file = historyFile(agentId, env);
-    mkdirSync(dirname(file), { recursive: true });
-    try { if (statSync(file).size > maxBytes) renameSync(file, `${file}.1`); } catch { /* файла ещё нет */ }
-    appendFileSync(file, `${JSON.stringify(entry)}\n`);
+    appendLog(historyFile(agentId, env), `${JSON.stringify(entry)}\n`, { maxBytes });
     return entry;
   } catch { return null; }
 }

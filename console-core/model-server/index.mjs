@@ -10,7 +10,7 @@
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import http from "node:http";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +21,7 @@ import { withFileLock } from "../file-lock.mjs";
 import { readJsonOrDefault, readJsonState, writeFileAtomic } from "../fsutil.mjs";
 import { TextError } from "../i18n.mjs";
 import { isValidId } from "../ids.mjs";
+import { appendLog } from "../log-file.mjs";
 import { consoleHome, runtimeDir } from "../paths.mjs";
 import { cudaNeedsLibraryPath, nodeChildEnv } from "../platform/programs.mjs";
 import { beatFresh } from "../timers.mjs";
@@ -166,7 +167,7 @@ export function agentModelOn(engine, agentId, env = process.env) {
 
 /** Строка журнала демона (daemon.log): время и событие JSON. Сбой записи журнала работе не мешает. */
 export function appendDaemonLog(env, event) {
-  try { appendFileSync(logFile(env), `${new Date().toISOString()} ${JSON.stringify(event)}\n`, { mode: 0o600 }); } catch { /* журнал не важнее работы */ }
+  try { appendLog(logFile(env), `${new Date().toISOString()} ${JSON.stringify(event)}\n`); } catch { /* журнал не важнее работы */ }
 }
 
 /**

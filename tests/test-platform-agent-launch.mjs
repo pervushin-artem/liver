@@ -21,6 +21,7 @@ import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { words } from "../console-core/platform/command-line.mjs";
 import { pathDirs } from "../console-core/platform/paths.mjs";
 import { pidAlive } from "../console-core/platform/processes.mjs";
+import { LOG_MAX_BYTES } from "../console-core/log-file.mjs";
 import { longLivedNode } from "../console-core/platform/programs.mjs";
 import { apartScript, psQuote, startApart } from "../console-core/platform/start-process.mjs";
 import { isAgentLauncher } from "../console-core/reap-targets.mjs";
@@ -515,6 +516,16 @@ test("Linux и macOS: тот же вызов — лаунчер своей гр�
     await until(() => log("bridge.log") && log("launch.log"), 20_000, "журналы");
     assert.deepEqual([log("bridge.log"), log("launch.log")], ["dev-1 m\n", "ошибка\n"]);
     process.kill(-pid, "SIGKILL"); // своя группа есть — иначе ESRCH
+    pid = null;
+    // Агент ещё пишет в журнал, а он вырос: копия в .1, сам обрезан; часть прежних версий (.old) убирает запуск.
+    const big = "x".repeat(LOG_MAX_BYTES + 1);
+    writeFileSync(join(agent.stateDir, "bridge.log"), big);
+    writeFileSync(join(agent.stateDir, "bridge.log.old"), "старое");
+    const second = await launchAgents([agent]);
+    pid = second.agents[0].pid;
+    await until(() => log("bridge.log"), 20_000, "журнал второго запуска");
+    assert.deepEqual([log("bridge.log"), log("bridge.log.1") === big, existsSync(join(agent.stateDir, "bridge.log.old"))], ["dev-1 m\n", true, false]);
+    process.kill(-pid, "SIGKILL");
     pid = null;
     writeFileSync(join(dir, "file"), "");
     const failed = await launchAgents([{ ...agent, stateDir: join(dir, "file") }]);

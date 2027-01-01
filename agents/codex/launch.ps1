@@ -230,6 +230,7 @@ if ($DryRun) {
 
 $exitCode = 0
 try {
+    Limit-LogFile $script:launchLog   # дальше предел держит сам мост (codex-bridge\bridge-log.mjs)
     "[$(Get-Date -Format s)] launcher start" | Out-File -Encoding utf8 -Append $script:launchLog
     $host.UI.RawUI.WindowTitle = "$($agent.Purpose) - $((Get-EngineInfo $agent.Engine).label) $($agent.DefaultModel)"
     $env:TELEGRAM_BOT_TOKEN = $token

@@ -16,8 +16,8 @@
 // живёт дольше своей сессии (CLAUDE_PID — номер процесса claude, его ставит сам
 // Claude Code в окружение хука; проверено исполнением).
 
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { join } from "node:path";
 
 // Пока слушатель ждёт (всю жизнь сессии), в памяти — только лёгкая основа таймеров
 // (timers-base.mjs) и пути. Проверка подписи, забор событий и текст задания — в timers.mjs со
@@ -26,6 +26,7 @@ import { dirname, join } from "node:path";
 // timer-listener-flags.mjs.
 import { writeFileAtomic } from "./fsutil.mjs";
 import { idIssue } from "./id-rules.mjs";
+import { appendLog } from "./log-file.mjs";
 import { agentStateDir } from "./paths.mjs";
 import { pidAlive } from "./platform/processes.mjs";
 import { LISTENER_BEAT_MS, inboxDir, listenerFile, readListener, timersDir, touchBeat, withStoreLock } from "./timers-base.mjs";
@@ -48,9 +49,7 @@ const claudePid = Number(env.CLAUDE_PID);
 
 function log(message) {
   try {
-    const file = join(timersDir(env), "listeners", `${agentId}.log`);
-    mkdirSync(dirname(file), { recursive: true });
-    appendFileSync(file, `${new Date().toISOString()} pid=${process.pid} ${message}\n`);
+    appendLog(join(timersDir(env), "listeners", `${agentId}.log`), `${new Date().toISOString()} pid=${process.pid} ${message}\n`);
   } catch { /* журнал не важнее доставки */ }
 }
 

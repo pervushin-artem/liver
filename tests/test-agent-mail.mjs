@@ -5,12 +5,13 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
+import { bytesRead } from "./helpers/fs-fault.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { MAIL_LIMITS, listColleagues, mailLogFile, readMailLog, sendAgentMessage } from "../console-core/agent-mail.mjs";
+import { MAIL_LIMITS, listColleagues, mailLogFile, mailSentSince, readMailLog, sendAgentMessage } from "../console-core/agent-mail.mjs";
 import {
   OPERATOR_CHAT, addTimer, chatsOfEvents, formatPrompt, listStartRequests, readInbox, verifyEvent, agentKey, writePanelState, listenerFile,
 } from "../console-core/timers.mjs";
@@ -101,6 +102,21 @@ test("лимит в час: два агента не зациклятся в в�
     assert.throws(() => sendAgentMessage({ to: "cook", text: "ещё" }, { env, caller: agent("buyer"), now: new Date(T0.getTime() + 60_000) }), /в час/);
     assert.ok(sendAgentMessage({ to: "buyer", text: "ответ" }, { env, caller: agent("cook"), now: new Date(T0.getTime() + 60_000) }), "лимит — на отправителя");
     assert.ok(sendAgentMessage({ to: "cook", text: "через час" }, { env, caller: agent("buyer"), now: new Date(T0.getTime() + 61 * 60_000) }));
+  } finally { done(); }
+});
+
+test("лимит считается и через прежнюю часть журнала, а читается только последний час", () => {
+  const { env, done } = sandbox();
+  try {
+    const letter = (ms, from = "buyer") => `${JSON.stringify({ at: new Date(T0.getTime() + ms).toISOString(), id: "m", project: "life", from, to: "cook", status: "queued", text: "слово ".repeat(100) })}\n`;
+    mkdirSync(dirname(mailLogFile(env)), { recursive: true });
+    writeFileSync(`${mailLogFile(env)}.1`, letter(-2 * 3600_000).repeat(3000) + letter(-60_000).repeat(MAIL_LIMITS.perHour - 1));
+    writeFileSync(mailLogFile(env), letter(-30_000, "cook") + `${JSON.stringify({ at: T0.toISOString(), id: "m", hidden: [] })}\n` + letter(-20_000));
+    let sent;
+    const read = bytesRead(() => { sent = mailSentSince("buyer", T0.getTime() - 3600_000, env); });
+    assert.equal(sent, MAIL_LIMITS.perHour);
+    assert.ok(read <= 128 * 1024, `прочитано ${read}`);
+    assert.throws(() => sendAgentMessage({ to: "cook", text: "ещё" }, { env, caller: agent("buyer"), now: T0 }), { key: "mail.error.rate" });
   } finally { done(); }
 });
 

@@ -4,11 +4,12 @@
 
 import { execFileSync } from "node:child_process";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { withFileLock } from "./file-lock.mjs";
-import { writeFileAtomic } from "./fsutil.mjs";
+import { stripBom, writeFileAtomic } from "./fsutil.mjs";
+import { appendLog } from "./log-file.mjs";
 import { windowsPowerShellEnv } from "./winps.mjs";
 import { TextError, translator } from "./i18n.mjs";
 import { securityDir } from "./paths.mjs";
@@ -160,9 +161,19 @@ export function signatureValid(key, value, sig) {
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
-export function logEvent(env, event) {
-  try {
-    mkdirSync(securityDir(env), { recursive: true });
-    appendFileSync(file(env, "events"), `${JSON.stringify({ at: new Date().toISOString(), ...event })}\n`);
-  } catch { /* журнал вспомогательный */ }
+// Журнал событий безопасности хранится с запасом: текущая часть и десять прежних по 1 МБ
+// (events.log.1 … .10) — около 50 тысяч событий, при обычной работе годы. Исчезает старшее не
+// молча: на её месте в журнале остаётся строка log-dropped — сколько событий ушло и за какие дни.
+const EVENTS_KEEP = 10;
+const eventLine = (event) => `${JSON.stringify({ at: new Date().toISOString(), ...event })}\n`;
+
+function droppedEvents(path) {
+  let lines = [];
+  try { lines = stripBom(readFileSync(path, "utf8")).split("\n").filter(Boolean); } catch { /* не прочиталась — скажем, что ушла, без счёта */ }
+  const at = (line) => { try { return JSON.parse(line).at ?? null; } catch { return null; } };
+  return eventLine({ type: "log-dropped", events: lines.length, from: at(lines[0] ?? ""), to: at(lines.at(-1) ?? "") });
+}
+
+export function logEvent(env, event, { maxBytes } = {}) {
+  try { appendLog(file(env, "events"), eventLine(event), { maxBytes, keep: EVENTS_KEEP, onDrop: droppedEvents }); } catch { /* журнал вспомогательный */ }
 }

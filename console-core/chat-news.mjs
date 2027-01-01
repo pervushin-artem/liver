@@ -131,14 +131,20 @@ export function createChatLogNews({ file, delivered = null, gapMs = NEWS_RUN_GAP
         const recent = lines.map((line) => inboundOf(line, true)).filter((m) => m && t - m.at <= lookbackMs);
         return shown.fresh(recent.filter((m) => !delivered(m.id))).map(({ at, ...m }) => m);
       }
-      // Лента переписана (обрезка по пределу) или выросла чересчур — с этого места.
+      // Лента по пределу ушла в прежнюю часть (chat-log.mjs): её остаток, затем новая с начала.
+      const old = `${path}.1`;
+      const left = size < offset ? sizeOf(old) - offset : 0;
+      const moved = size < offset && left >= 0 && left <= TAIL_MAX;
+      const rest = moved ? readRange(old, offset, offset + left) : Buffer.alloc(0);
+      if (moved) offset = 0;
+      // Переписана целиком или выросла чересчур — с этого места.
       if (size < offset || size - offset > TAIL_MAX) { offset = size; return []; }
-      if (size === offset) return [];
-      const bytes = readRange(path, offset, size);
+      if (size === offset && !rest.length) return [];
+      const bytes = Buffer.concat([rest, readRange(path, offset, size)]);
       // Последняя строка ещё дописывается — её возьмёт следующий вызов.
       const end = bytes.lastIndexOf(0x0a);
       if (end < 0) return [];
-      offset += end + 1;
+      offset += end + 1 - rest.length;
       const lines = bytes.subarray(0, end).toString("utf8").split("\n");
       return shown.fresh(lines.map((line) => inboundOf(line)).filter(Boolean));
     },

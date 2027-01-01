@@ -16,6 +16,7 @@
 
 . (Join-Path $PSScriptRoot 'i18n.ps1')
 . (Join-Path $PSScriptRoot 'state-since.ps1')
+. (Join-Path $PSScriptRoot 'log-file.ps1')
 
 $script:consoleCoreDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'console-core'
 
@@ -203,7 +204,7 @@ function Add-AgentHistoryEvent([string]$AgentId, [string]$Kind, $Params, [dateti
         $dir = Get-AgentHistoryDir
         if (-not [IO.Directory]::Exists($dir)) { [void][IO.Directory]::CreateDirectory($dir) }
         $path = Join-Path $dir ($AgentId + '.jsonl')
-        if ([IO.File]::Exists($path) -and (New-Object IO.FileInfo $path).Length -gt $script:agentHistoryMaxBytes) { Move-Item -LiteralPath $path -Destination "$path.1" -Force -ErrorAction Stop }
+        Limit-LogFile $path $script:agentHistoryMaxBytes
         $ms = [DateTimeOffset]::new($Now.ToUniversalTime()).ToUnixTimeMilliseconds()
         $entry = [ordered]@{
             id     = '{0}-{1}' -f (ConvertTo-HistoryBase36 $ms), [guid]::NewGuid().ToString('N').Substring(0, 6)

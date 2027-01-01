@@ -22,8 +22,8 @@
 // тех же сообщениях больше не просят, а новое начинает счёт заново.
 
 import { spawn } from "node:child_process";
-import { appendFileSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { rmSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
@@ -32,6 +32,7 @@ import { readFleetStatus } from "./agent-status.mjs";
 import { tryFileLock } from "./file-lock.mjs";
 import { readJsonOrDefault, readJsonState, writeFileAtomic } from "./fsutil.mjs";
 import { panelTranslator } from "./i18n.mjs";
+import { appendLog } from "./log-file.mjs";
 import { OwnerMessageError, operatorTarget, ownerTarget, sendToOwner } from "./owner-message.mjs";
 import { consoleHome } from "./paths.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
@@ -53,7 +54,6 @@ const LOCK_STALE_MS = 15 * 60_000;
 const FRESH_MS = 60 * 60_000;
 /** Пока идёт отправка, файл паузы перечитывается: её могли снять или поставить снова. */
 const RECHECK_MS = 1000;
-const MAX_LOG_BYTES = 256 * 1024;
 
 /** Отметка «есть несказанное» старше этого — отправка не справилась; столько раз её просят снова. */
 const OVERDUE_MS = 60_000;
@@ -161,12 +161,7 @@ export function noticesOverdue(env = process.env, now = Date.now()) {
 // --- отправка ----------------------------------------------------------------------------------
 
 function writeLog(env, line) {
-  const file = noticesLog(env);
-  try {
-    mkdirSync(dirname(file), { recursive: true });
-    if ((statSync(file, { throwIfNoEntry: false })?.size ?? 0) > MAX_LOG_BYTES) renameSync(file, `${file}.1`);
-    appendFileSync(file, `${new Date().toISOString()} ${line}\n`);
-  } catch { /* журнал вспомогательный: писать о его сбое некуда */ }
+  try { appendLog(noticesLog(env), `${new Date().toISOString()} ${line}\n`); } catch { /* журнал вспомогательный: писать о его сбое некуда */ }
 }
 
 function targetOf({ kind, id }, env) {

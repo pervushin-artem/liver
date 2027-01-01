@@ -111,7 +111,7 @@ if (-not $DryRun) {
         $lockKey = $(if ($instanceLock.Reason -eq 'token') { 'ps.launcher.already_running.token' } elseif ($instanceLock.Holder) { 'ps.launcher.already_running.agent_holder' } else { 'ps.launcher.already_running.agent' })
         Exit-AlreadyRunning $lockKey @{ id = $AgentId; pid = $(if ($instanceLock.Holder) { $instanceLock.Holder.pid } else { '' }) }
     }
-    if ((Test-Path -LiteralPath $log) -and (Get-Item -LiteralPath $log).Length -gt 1MB) { Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue }
+    Limit-LogFile $log
     $legacyLaunchers = Get-ClaudeLegacyLaunchers $repoRoot $stateDir
     $matchLauncher = { param($line) Test-ClaudeLauncherCommandLine $line $AgentId $legacyLaunchers }
     $existing = Find-ClaudeAgentProcess (Get-AgentProcessSnapshotTable) $stateDir $matchLauncher
@@ -257,7 +257,8 @@ if ($perChat) {
     $ErrorActionPreference = 'Continue'
     $PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'
     Write-Host (Get-PanelText 'ps.launcher.router_mode' @{ id = $AgentId; log = (Join-Path $stateDir 'router\router.log') }) -ForegroundColor DarkGray
-    node $routerScript --spec $specFile 2>> $log
+    # Своего вывода в окно у роутера нет: ход работы он пишет в router.log, сбои — в stderr.
+    node $routerScript --spec $specFile 2>&1 | Write-ProgramLog -ErrorLog $log -OutLog $log
     $exitCode = $LASTEXITCODE
     "[$(Get-Date -Format s)] роутер чатов завершился с кодом $exitCode" | Out-File -Encoding utf8 -Append $log
     Exit-AgentInstanceLock $instanceLock

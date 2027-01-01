@@ -49,6 +49,7 @@ function Get-ConsoleInputMutexName([int]$TargetProcessId) { return ('Local\Agent
 
 function Write-WakeLog([string]$Line) {
     if (-not $LogPath) { return }
+    Limit-LogFile $LogPath
     $stamp = (Get-Date).ToString('s')
     # Пишем через .NET: собственной консоли у процесса уже нет. Журнал общий у всех
     # будильников: занятый соседом файл не делает отправленный ввод неудачным.

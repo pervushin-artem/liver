@@ -19,7 +19,7 @@ import { CONFIRM_MS } from "../console-core/service/lock-watch.mjs";
 import { decideRestart, newRestartState, noteRestartAttempt } from "../console-core/service/restart-policy.mjs";
 import { agentEnv } from "../console-core/platform/agent-env.mjs";
 import { killAgent } from "../console-core/platform/agent-stop.mjs";
-import { LOG_MAX_BYTES, createService, realProcesses, realTimers, rotateServiceLog, runService } from "../console-core/service/service.mjs";
+import { createService, realProcesses, realTimers, runService, trimLogs } from "../console-core/service/service.mjs";
 import { STARTUP_LIMIT, START_BURST } from "../console-core/service/supervise-plan.mjs";
 import { NOTICE_MS } from "../console-core/service/notice.mjs";
 import { isAgentProcess } from "../console-core/service/agent-process.mjs";
@@ -432,16 +432,20 @@ test("самопроверка изоляции моста Codex не прошл
   assert.deepEqual(t.started, ["codex:cx"]);
 }));
 
-test("журнал службы: больше 1 МБ — копия в service.log.1, сам обрезан", () => withWorld((t) => {
-  const file = join(t.env.AGENT_CONSOLE_HOME, "service.log");
-  assert.equal(rotateServiceLog(t.env), false, "нет журнала — нечего делать");
-  writeFileSync(file, "x".repeat(20));
-  assert.equal(rotateServiceLog(t.env, { max: 100 }), false);
-  writeFileSync(file, "y".repeat(200));
-  assert.equal(rotateServiceLog(t.env, { max: 100 }), true);
-  assert.equal(readFileSync(file, "utf8"), "");
-  assert.equal(readFileSync(`${file}.1`, "utf8"), "y".repeat(200));
-  assert.equal(LOG_MAX_BYTES, 1024 * 1024);
+test("журналы, которые держит вывод службы и агентов: больше 1 МБ — копия в .1, сам обрезан", () => withWorld((t) => {
+  const log = (message) => assert.fail(message);
+  trimLogs(t.env, { log }); // журналов ещё нет — нечего делать
+  const secretary = join(t.env.AGENT_CONSOLE_SECRETARY_HOME, "sec");
+  mkdirSync(secretary, { recursive: true });
+  writeFileSync(join(secretary, "secretary.json"), "{}");
+  const big = "y".repeat(1024 * 1024 + 1);
+  const files = [join(t.env.AGENT_CONSOLE_HOME, "service.log"), join(secretary, "bridge.log")];
+  for (const file of files) writeFileSync(file, big);
+  writeFileSync(join(secretary, "launch.log"), "мало");
+  trimLogs(t.env, { log });
+  for (const file of files) assert.deepEqual([readFileSync(file, "utf8"), readFileSync(`${file}.1`, "utf8") === big], ["", true], file);
+  assert.equal(readFileSync(join(secretary, "launch.log"), "utf8"), "мало");
+  assert.ok(!existsSync(join(secretary, "launch.log.1")));
 }));
 
 test("память агента общего режима — вместе с деревом консоли", () => withWorld(async (t) => {

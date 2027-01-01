@@ -388,6 +388,8 @@ function parseSource(source, lines, ctx, opts) {
   return chatLogEntries(lines, ctx, { ...opts, id: source.id, chat: source.chat });
 }
 
+/** Журналы, чья прежняя часть — рядом, в .1 (log-file.mjs): только что начатая — ещё не вся лента. */
+const ROTATED = new Set(["codexlog", "chatlog"]);
 const tailBytesOf = (source) => (source.type === "chatlog" ? CHATLOG_TAIL_BYTES : SOURCE_TAIL_BYTES);
 
 /**
@@ -406,8 +408,12 @@ export function buildActivity({ sources, after = null, chat = null, t, lang = "r
       const chunk = readLinesAfter(source.file, known ? known[0] : null, { tailBytes: tailBytesOf(source) });
       if (chunk.missing) continue;
       if (chunk.reset) reset = true;
-      entries = entries.concat(parseSource(source, chunk.lines, chunk.reset ? {} : ctx, { t, lang }).map((e, i) => ({ ...e, order: i })));
-      state[source.id] = [chunk.next, chunk.reset ? {} : ctx];
+      const context = chunk.reset ? {} : ctx;
+      const room = known && !chunk.reset ? 0 : tailBytesOf(source) - chunk.next;
+      const before = room > 0 && ROTATED.has(source.type) ? readLinesAfter(`${source.file}.1`, null, { tailBytes: room }).lines : [];
+      const parsed = [...parseSource({ ...source, id: `${source.id}p` }, before, context, { t, lang }), ...parseSource(source, chunk.lines, context, { t, lang })];
+      entries = entries.concat(parsed.map((e, i) => ({ ...e, order: i })));
+      state[source.id] = [chunk.next, context];
     }
     return { state, entries, reset };
   };

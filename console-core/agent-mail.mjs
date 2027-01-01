@@ -24,7 +24,6 @@
 // Письмо агента общего режима, написанное, когда рядом писали не владельцы
 // (foreign-log.mjs), получатель видит со строкой происхождения сразу под заголовком.
 
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 
@@ -34,6 +33,7 @@ import { TextError, translator } from "./i18n.mjs";
 import { configPath, consoleHome } from "./paths.mjs";
 import { timerCommand } from "./agent-session.mjs";
 import { foreignOrigin, hasForeign, provenanceLine } from "./foreign-log.mjs";
+import { appendLog, linesFromEnd } from "./log-file.mjs";
 import { projectClosed } from "./isolation.mjs";
 import { MAIL_TIMER_ID, adapters, callerFromEnv, requestStart, resolveAgent, timersDir } from "./timers.mjs";
 
@@ -61,10 +61,38 @@ function cleanText(value) {
   return text;
 }
 
+// Письма — до 4000 знаков, поэтому части журнала крупнее обычных: на диске до 15 МБ, и час самой
+// бурной переписки заведомо в них помещается (по нему считается предел писем в час).
+const MAIL_LOG = Object.freeze({ maxBytes: 5 * 1024 * 1024, keep: 2 });
+
+/** Дописать запись в журнал переписки; прежние части — mail.jsonl.1 и .2. */
+export function recordMail(env, entry) { appendLog(mailLogFile(env), `${JSON.stringify(entry)}\n`, MAIL_LOG); }
+
+/** Записи журнала от последней к первой: читается столько, сколько взял вызывающий. */
+function* newestMail(env) {
+  for (const line of linesFromEnd(mailLogFile(env), { keep: MAIL_LOG.keep })) {
+    let entry;
+    try { entry = JSON.parse(line); } catch { continue; } // оборванная строка
+    if (entry) yield entry;
+  }
+}
+
+/** Весь журнал по порядку записи; нет или не читается — пусто. */
 export function readMailLog(env = process.env) {
+  try { return [...newestMail(env)].reverse(); } catch { return []; }
+}
+
+/** Сколько писем агент отправил позже since (мс). Журнал только дописывается — дальше первого письма старше since не читаем. */
+export function mailSentSince(agentId, since, env = process.env) {
+  let sent = 0;
   try {
-    return readFileSync(mailLogFile(env), "utf8").split("\n").filter(Boolean).map((line) => { try { return JSON.parse(line); } catch { return null; } }).filter(Boolean);
-  } catch { return []; }
+    for (const m of newestMail(env)) {
+      if (!m.from) continue; // отметка о копии владельцу, не письмо
+      if (Date.parse(m.at) <= since) break;
+      if (m.from === agentId) sent++;
+    }
+  } catch { /* журнал занят — письмо важнее счёта */ }
+  return sent;
 }
 
 /**
@@ -122,8 +150,7 @@ export function sendAgentMessage({ to: toId, text: rawText }, { env = process.en
   if (!to.enabled) throw new TextError("mail.error.disabled", { id: to.id });
   const text = cleanText(rawText);
   const hourAgo = now.getTime() - 60 * 60_000;
-  const sent = readMailLog(env).filter((m) => m.from === from.id && Date.parse(m.at) > hourAgo).length;
-  if (sent >= MAIL_LIMITS.perHour) throw new TextError("mail.error.rate", { max: MAIL_LIMITS.perHour });
+  if (mailSentSince(from.id, hourAgo, env) >= MAIL_LIMITS.perHour) throw new TextError("mail.error.rate", { max: MAIL_LIMITS.perHour });
 
   const adapter = adapterSet[knownEngine(to.engine)?.harness ?? to.engine]; // адаптер — ведущего: local доставляется как Codex
   if (!adapter) throw new TextError("mail.error.no_agent", { id: to.id });
@@ -141,8 +168,7 @@ export function sendAgentMessage({ to: toId, text: rawText }, { env = process.en
   // Очередь ящика панели (timerInbox) — «в очереди», расписание моста — «передано».
   else status = engineOf(to.engine).timerInbox ? "queued" : "delivered";
 
-  mkdirSync(timersDir(env), { recursive: true });
-  appendFileSync(mailLogFile(env), `${JSON.stringify({ at: now.toISOString(), id: event.id, project: from.project, from: from.id, to: to.id, status, text, ...(hasForeign(marked) ? { origin: marked } : {}) })}\n`);
+  recordMail(env, { at: now.toISOString(), id: event.id, project: from.project, from: from.id, to: to.id, status, text, ...(hasForeign(marked) ? { origin: marked } : {}) });
   return { status, from: from.id, to: to.id, name: to.purpose, text, eventId: event.id };
 }
 

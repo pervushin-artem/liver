@@ -25,6 +25,7 @@
 #   создан позже.
 
 . (Join-Path $PSScriptRoot 'agent-job.ps1')
+. (Join-Path $PSScriptRoot 'log-file.ps1')    # Limit-LogFile — журналы лаунчеров и будильника
 . (Join-Path $PSScriptRoot 'agent-token.ps1')   # Get-ClaudeStateDirToken — для имени замка бота
 
 function Get-AgentInstanceHash([string]$Text) {

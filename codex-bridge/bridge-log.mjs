@@ -2,10 +2,11 @@
 // launch.log агента с меткой времени. Консоль вкладки остаётся как была — в ней
 // оператор смотрит ход работы, а в файле остаётся причина, когда вкладка уже
 // закрылась. Запись синхронная: последнее сообщение перед падением процесса
-// (ошибка на старте) иначе не успело бы попасть в файл.
+// (ошибка на старте) иначе не успело бы попасть в файл. Предел размера — общий (log-file.mjs).
 
-import { appendFileSync } from "node:fs";
 import { format } from "node:util";
+
+import { appendLog } from "../console-core/log-file.mjs";
 
 export function attachLogFile(file, target = console) {
   for (const level of ["error", "warn"]) {
@@ -13,7 +14,7 @@ export function attachLogFile(file, target = console) {
     target[level] = (...args) => {
       original(...args);
       try {
-        appendFileSync(file, `[${new Date().toISOString()}] ${level}: ${format(...args)}\n`, "utf8");
+        appendLog(file, `[${new Date().toISOString()}] ${level}: ${format(...args)}\n`);
       } catch {
         // Журнал — вспомогательный: недоступный файл не должен ронять мост.
       }
@@ -31,7 +32,7 @@ export function createLevelLog(file, prefix, { stream = process.stderr } = {}) {
   const write = (level) => (message) => {
     const line = `${prefix} ${message}`;
     try { stream.write(`${line}\n`); } catch { /* закрытый stderr не роняет работу */ }
-    try { appendFileSync(file, `[${new Date().toISOString()}] ${level}: ${line}\n`, "utf8"); } catch { /* журнал вспомогательный */ }
+    try { appendLog(file, `[${new Date().toISOString()}] ${level}: ${line}\n`); } catch { /* журнал вспомогательный */ }
   };
   const log = write("info");
   log.warn = write("warn");

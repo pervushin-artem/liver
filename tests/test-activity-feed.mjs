@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { request } from "node:http";
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, renameSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -141,6 +141,30 @@ test("Codex: ходы и шаги из rollout, сбои и лимит из laun
     assert.equal(buildActivity({ sources: [rolloutSource(other), codexLogSource(log)], after: shrunk.cursor, t: ru }).reset, true);
     assert.equal(buildActivity({ sources, after: "мусор", t: ru }).reset, true, "чужой курсор — с конца");
     assert.equal(decodeCursor("e30"), null);
+  } finally { removeTestDir(dir); }
+});
+
+test("журнал моста и лента чата только что ушли в прежнюю часть (.1): лента показывает и её", () => {
+  const dir = tmp();
+  try {
+    const log = join(dir, "launch.log");
+    const failure = (second, text) => `[2026-12-27T10:00:0${second}.000Z] error: [delivery] ${text}\n`;
+    writeFileSync(log, failure(1, "один") + failure(2, "два"));
+    const chats = join(dir, "chat-log");
+    mkdirSync(chats);
+    writeFileSync(join(chats, "42.jsonl"), line({ id: 1, at: "2026-12-27T10:00:03.000Z", from: "anna", text: "раньше" }));
+    const sources = () => [codexLogSource(log), ...chatLogSources(chats)];
+    const before = buildActivity({ sources: sources(), t: ru });
+    renameSync(log, `${log}.1`);
+    renameSync(join(chats, "42.jsonl"), join(chats, "42.jsonl.1"));
+    writeFileSync(log, failure(5, "три"));
+    writeFileSync(join(chats, "42.jsonl"), line({ id: 2, at: "2026-12-27T10:00:04.000Z", mine: true, text: "потом" }));
+    const after = buildActivity({ sources: sources(), after: before.cursor, t: ru });
+    assert.equal(after.reset, true, "файл стал короче курсора");
+    const error = (text) => ru("activity.error.delivery", { text });
+    assert.deepEqual(after.entries.map((e) => e.text), [error("один"), error("два"), "раньше", "потом", error("три")]);
+    assert.equal(new Set(after.entries.map((e) => e.id)).size, 5, "id не повторяются");
+    assert.deepEqual(buildActivity({ sources: sources(), after: after.cursor, t: ru }).entries, [], "дальше — только новое");
   } finally { removeTestDir(dir); }
 });
 
