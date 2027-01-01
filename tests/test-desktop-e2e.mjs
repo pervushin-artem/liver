@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { removeTestDir } from "./helpers/cleanup.mjs";
+import { exited, removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -31,8 +31,19 @@ export const ROUTES = ["/", "/projects", "/new-agent", "/privacy", "/disk", "/ti
 const skip = !existsSync(ELECTRON) ? "нет Electron (npm ci в desktop)"
   : process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY ? "нет экрана (Linux без DISPLAY)" : false;
 
-/** Поднять панель на временных данных, пройти маршруты в окне Electron, вернуть отчёт. */
-async function inApp(routes, { terminals, settings, waitMs = 1500, prepare, afterRoute, capture, width, textMax } = {}) {
+/** Страница нарисована: render (web-panel/public/app.js) ставит routePath последним. */
+const DRAWN = 'typeof routePath !== "undefined" && routePath === route.split("?")[0]';
+/** На странице есть текст (регулярное выражение): данные пришли, а не только разметка. */
+const shows = (pattern) => `${pattern}.test(document.body.innerText)`;
+// Помощники сценария в странице. until — дождаться с ошибкой, soon — дождаться, а не дождались — молча: что
+// именно не так, скажут проверки за ним. Сколько ждать, решает событие, а не догадка о скорости машины.
+const PAGE = `
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  const soon = async (check, ms = 20000) => { const end = Date.now() + ms; while (!check()) { if (Date.now() >= end) return false; await pause(50); } return true; };
+  const until = async (check, what) => { if (!await soon(check, 60000)) throw new Error("не дождались: " + what); };`;
+
+/** Поднять панель на временных данных, пройти маршруты в окне Electron, вернуть отчёт. ready — чего ждать сверх отрисовки. */
+async function inApp(routes, { terminals, settings, drawn = DRAWN, ready, prepare, afterRoute, capture, width, textMax } = {}) {
   const home = mkdtempSync(join(tmpdir(), "ac-e2e-"));
   const env = cleanEnv(home);
   if (settings) { mkdirSync(env.AGENT_CONSOLE_HOME, { recursive: true }); writeFileSync(join(env.AGENT_CONSOLE_HOME, "settings.json"), JSON.stringify(settings)); }
@@ -43,7 +54,7 @@ async function inApp(routes, { terminals, settings, waitMs = 1500, prepare, afte
     const response = await fetch(`http://127.0.0.1:${server.port}/api/launch-code`, { method: "POST", headers: { Authorization: launchAuthorization(secret).header } });
     const { url } = await response.json();
     const jobFile = join(home, "job.json"), reportFile = join(home, "report.json");
-    writeFileSync(jobFile, JSON.stringify({ url, routes, waitMs, afterRoute, capture, textMax, width: width ?? (Number(process.env.LIVER_E2E_WIDTH) || undefined) }));
+    writeFileSync(jobFile, JSON.stringify({ url, routes, ready: ready ? `${drawn} && ${ready}` : drawn, waitMs: 500, afterRoute, capture, textMax, width: width ?? (Number(process.env.LIVER_E2E_WIDTH) || undefined) }));
     await promisify(execFile)(ELECTRON, [HARNESS, jobFile, reportFile], { windowsHide: true, timeout: 150_000 });
     const { pages } = JSON.parse(readFileSync(reportFile, "utf8"));
     // Окно не дошло до страниц (desktop-e2e.cjs, «(load)») — его ошибка в тексте отказа.
@@ -59,7 +70,8 @@ async function inApp(routes, { terminals, settings, waitMs = 1500, prepare, afte
 const problems = (pages) => pages.filter((p) => p.errors.length).map((p) => `${p.route}: ${p.errors.join(" | ")}`);
 
 test("каждая страница панели в окне Liver — без ошибок на странице", { skip, timeout: 180_000 }, async () => {
-  const pages = await inApp(ROUTES);
+  // Первый запуск: до выбора языка окно показывает только его, страницы рисует переход по меню.
+  const pages = await inApp(ROUTES, { drawn: `(${DRAWN} || (route === "/" && document.querySelector(".welcome .choice")))` });
   assert.deepEqual(problems(pages), [], "ошибки на страницах");
   for (const page of pages) assert.ok(page.text.trim().length > 0, `${page.route}: страница пустая`);
   // Заголовок окна — с версией сервера, как у других программ, на каждой странице.
@@ -97,14 +109,16 @@ function fakeTerminals(items, screen = () => "") {
     close() { for (const res of open) res.end(); },
   };
 }
-// Ящик «Работа агента» свёрнут по умолчанию и консоль в нём — по кнопке: развернуть, «Консоль».
-const OPEN_CONSOLE = `(async () => {
-  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+// Ящик «Работа агента» свёрнут по умолчанию и консоль в нём — по кнопке: развернуть, «Консоль», дождаться
+// её экрана (screen — регулярное выражение). На страницах без агента ящика нет.
+const openConsole = (screen) => `(async () => {${PAGE}
+  if (!/^#\\/(\\?agent=|agent\\/)/.test(location.hash)) return;
   const dock = document.querySelector(".term-dock");
-  if (dock.classList.contains("collapsed")) dock.querySelector('[data-act="toggle"]')?.click();
-  await pause(300);
-  dock.querySelector('[data-view="console"]')?.click();
-  await pause(1500);
+  await until(() => !dock.hidden && /Работа агента: /.test(dock.innerText), "ящик агента");
+  if (dock.classList.contains("collapsed")) dock.querySelector('[data-act="toggle"]').click();
+  await until(() => dock.querySelector('[data-view="console"]'), "кнопка «Консоль»");
+  dock.querySelector('[data-view="console"]').click();
+  await until(() => ${screen}.test(dock.innerText), "экран консоли");
 })()`;
 
 test("консоль агента в окне: 24-битные цвета Claude Code показываются без нарушений CSP", { skip, timeout: 180_000 }, async () => {
@@ -113,7 +127,7 @@ test("консоль агента в окне: 24-битные цвета Claude
   const screen = `${esc}[38;2;215;119;87m╭── ✻ Claude Code ──╮${esc}[0m\r\n${esc}[38;2;220;220;220m> привет${esc}[0m\r\n${esc}[48;2;40;40;40m${esc}[38;2;78;186;101m●${esc}[0m готово`;
   const terminals = fakeTerminals([{ id: "claude-demo", kind: "claude", agentId: "demo", title: "Демо" }], () => screen);
   const pages = await inApp(["/?agent=demo"], { terminals, prepare: (env) => prepareAgents(env, [["demo", "home", "Демо"]]), settings: { language: "ru", consoles: "liver" },
-    waitMs: 5000, afterRoute: OPEN_CONSOLE });
+    afterRoute: openConsole("/Claude Code/") });
   assert.match(pages[0].dock, /Работа агента: Демо/, "ящик — у выбранного агента");
   assert.match(pages[0].dock, /Claude Code/, "экран консоли показан");
   assert.deepEqual(problems(pages), [], "ошибки на странице с консолью");
@@ -126,9 +140,8 @@ test("консоль агента в окне: отчёты фокуса и мы
   const screen = `${esc}[?1004h${esc}[?1000h${esc}[?1006h${esc}[?25h> готов`;
   const inputs = [];
   const terminals = { ...fakeTerminals([{ id: "claude-demo", kind: "claude", agentId: "demo", title: "Демо" }], () => screen), async input(id, data) { inputs.push(data); } };
-  const afterRoute = `(async () => {
-    await ${OPEN_CONSOLE};
-    const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  const afterRoute = `(async () => {${PAGE}
+    await ${openConsole("/готов/")};
     const area = document.querySelector(".term-dock .xterm-helper-textarea");
     const screen = document.querySelector(".term-dock .xterm-screen");
     for (let i = 0; i < 3; i++) { area.focus(); await pause(50); area.blur(); await pause(50); }
@@ -138,10 +151,9 @@ test("консоль агента в окне: отчёты фокуса и мы
     area.focus();
     area.dispatchEvent(new KeyboardEvent("keydown", { key: "a", code: "KeyA", keyCode: 65, bubbles: true }));
     area.dispatchEvent(new KeyboardEvent("keypress", { key: "a", code: "KeyA", charCode: 97, keyCode: 97, bubbles: true }));
-    await pause(800);
-    return document.querySelectorAll(".code-dialog").length;
+    await until(() => performance.getEntriesByType("resource").some((e) => e.name.endsWith("/input")), "ввод ушёл панели");
   })()`;
-  const pages = await inApp(["/?agent=demo"], { terminals, prepare: (env) => prepareAgents(env, [["demo", "home", "Демо"]]), settings: { language: "ru", consoles: "liver" }, waitMs: 5000, afterRoute });
+  const pages = await inApp(["/?agent=demo"], { terminals, prepare: (env) => prepareAgents(env, [["demo", "home", "Демо"]]), settings: { language: "ru", consoles: "liver" }, afterRoute });
   assert.match(pages[0].dock, /готов/, "экран консоли показан");
   assert.deepEqual(problems(pages), []);
   assert.match(inputs.join(""), /^a+$/, "агенту — только клавиша; фокус и мышь — нет");
@@ -149,7 +161,7 @@ test("консоль агента в окне: отчёты фокуса и мы
 
 test("служба запускается: окно пишет «запускается», а не «никто не управляет»", { skip, timeout: 120_000 }, async () => {
   const { markSupervisorStarting } = await import("../console-core/agent-status.mjs");
-  const pages = await inApp(["/"], { settings: { language: "ru" }, prepare: (env) => markSupervisorStarting(env), capture: process.env.LIVER_E2E_CAPTURE || undefined });
+  const pages = await inApp(["/"], { settings: { language: "ru" }, ready: shows("/Служба запускается/"), prepare: (env) => markSupervisorStarting(env), capture: process.env.LIVER_E2E_CAPTURE || undefined });
   assert.match(pages[0].text, /Служба запускается/);
   assert.doesNotMatch(pages[0].text, /никто не управляет|Запустить службу|Включить\n/);
 });
@@ -178,7 +190,7 @@ const fleetSnapshot = (env, agents) => writeFileSync(join(env.USERPROFILE, "Desk
   JSON.stringify({ version: 1, supervisor: { pid: process.pid, mode: "headless", startedAt: new Date().toISOString() }, writtenAt: new Date().toISOString(), agents }));
 
 test("«Разложить по проектам»: занятые и выбор до начала, причина неудачи простыми словами, ход во время — в окне Liver", { skip, timeout: 240_000 }, async () => {
-  const before = await inApp(["/disk"], { textMax: 4000, prepare: layoutProfile((env, data) => {
+  const before = await inApp(["/disk"], { textMax: 4000, ready: `(route === "/" || ${shows("/Сейчас заняты/")})`, prepare: layoutProfile((env, data) => {
     fleetSnapshot(env, [{ key: "claude:dev", kind: "claude", name: "dev", state: "working", pid: process.pid }, { key: "claude:quiet", kind: "claude", name: "quiet", state: "idle", pid: process.pid }]);
     writeFileSync(join(data, "panel", "projects-move.json"), JSON.stringify({ at: new Date().toISOString(), ok: false, code: "quit-no-answer", params: { seconds: 120, names: "Разработчик" }, error: "служба не выполнила quit agents: нет ответа" }));
   }) });
@@ -191,7 +203,7 @@ test("«Разложить по проектам»: занятые и выбор
   assert.match(text, /служба не ответила, когда её попросили остановить агентов \(ждали 120 с\)\. Не остановились: Разработчик\. Папки не тронуты, агенты снова запущены/);
   assert.doesNotMatch(text, /quit agents|нет ответа/, "не текст журнала");
 
-  const during = await inApp(["/disk"], { textMax: 4000, prepare: layoutProfile(async (env) => {
+  const during = await inApp(["/disk"], { textMax: 4000, ready: `(route === "/" || ${shows("/Раскладываю/")})`, prepare: layoutProfile(async (env) => {
     const { writeMoveProgress } = await import("../console-core/move-progress.mjs");
     fleetSnapshot(env, [{ key: "claude:dev", kind: "claude", name: "dev", state: "working", pid: process.pid }]);
     writeMoveProgress(env, { step: "stopping", done: 5, total: 7, waiting: "Разработчик" });
@@ -207,8 +219,8 @@ test("обзор, «Настройки» и страница агента с к�
     { id: "claude-home-artist", kind: "claude", agentId: "home-artist", title: "Художник — Claude Opus" },
   ]);
   const prepare = (env) => prepareAgents(env, [["home-bot", "home", "Помощник"], ["home-artist", "home", "Художник"]]);
-  const pages = await inApp(["/?agent=home-bot", "/settings", "/agent/home-artist"], { terminals, prepare, settings: { language: "ru", consoles: "liver" }, waitMs: 5000,
-    afterRoute: OPEN_CONSOLE, capture: process.env.LIVER_E2E_SHOTS || undefined });
+  const pages = await inApp(["/?agent=home-bot", "/settings", "/agent/home-artist"], { terminals, prepare, settings: { language: "ru", consoles: "liver" },
+    afterRoute: openConsole("/пока ничего не вывел/"), capture: process.env.LIVER_E2E_SHOTS || undefined });
   assert.deepEqual(problems(pages), [], "ошибки на страницах");
   assert.match(pages[0].dock, /Работа агента: Помощник/);
   assert.doesNotMatch(pages[0].dock, /Claude Opus/, "в ящике — имя агента, без движка и модели");
@@ -219,6 +231,9 @@ test("обзор, «Настройки» и страница агента с к�
   assert.match(pages[2].text, /Художник/);
   assert.match(pages[2].dock, /Работа агента: Художник/, "на странице агента ящик — его");
 });
+
+// Список агентов и ящик под ним пришли: по ним сценарии меряют и щёлкают.
+const LIST_READY = '(document.querySelector(".agent-row") && !(document.querySelector(".term-dock")?.hidden ?? true))';
 
 // Окно владельца ~1070 px (раньше список уходил в рамку с ползунком) и окно на половину экрана.
 for (const width of [1070, 760]) test(`узкое окно ${width} px: список агентов без прокрутки вбок, ящик свёрнут и не укорачивает меню, меню сворачивается кнопкой`, { skip, timeout: 180_000 }, async () => {
@@ -246,7 +261,7 @@ for (const width of [1070, 760]) test(`узкое окно ${width} px: спис
     btn.click();
     if (document.body.classList.contains("side-mini")) window.__e2e.push("меню не развернулось");
   })()`;
-  const pages = await inApp(["/"], { terminals, prepare, settings: { language: "ru", consoles: "liver" }, waitMs: 4000, width, afterRoute,
+  const pages = await inApp(["/"], { terminals, prepare, settings: { language: "ru", consoles: "liver" }, ready: LIST_READY, width, afterRoute,
     capture: process.env.LIVER_E2E_NARROW ? process.env.LIVER_E2E_NARROW.replace(/(\.png)?$/, `-${width}$1`) : undefined });
   assert.deepEqual(problems(pages), [], "ошибки на странице");
 });
@@ -255,20 +270,20 @@ test("выбор агента: щелчок по строке — черта, а
   const agents = [["home-a", "home", "Повар"], ["work-a", "work", "Бухгалтер"]];
   const terminals = fakeTerminals(agents.map(([id, , name]) => ({ id: `claude-${id}`, kind: "claude", agentId: id, title: name })));
   const prepare = (env) => prepareAgents(env, agents, [["home", "Дом"], ["work", "Работа"]]);
-  const afterRoute = `(async () => {
-    const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  const afterRoute = `(async () => {${PAGE}
     const fail = (what) => window.__e2e.push(what);
     const row = () => document.querySelector('.agent-row[data-id="work-a"]');
     const dock = document.querySelector(".term-dock");
+    const card = document.getElementById("agent-card");
+    const chosen = () => row()?.classList.contains("selected") && /Работа агента: Бухгалтер/.test(dock.innerText);
     row().click();
-    await pause(400);
+    await soon(() => chosen() && !card.hidden && card.querySelectorAll('[role="tablist"] [role="tab"]').length === 4 && card.contains(document.activeElement));
     if (!/[?&]agent=work-a/.test(location.hash)) fail("адрес без выбора: " + location.hash);
     if (!row().classList.contains("selected")) fail("строка не отмечена");
     if (document.querySelectorAll(".agent-row.selected").length !== 1) fail("отмечено не одно");
     if (!/Работа агента: Бухгалтер/.test(dock.innerText)) fail("ящик: " + dock.innerText.slice(0, 80));
     if (!dock.classList.contains("collapsed")) fail("ящик развернулся от выбора");
     if (dock.querySelector('[role="tab"], [role="tablist"]')) fail("у ящика вкладки");
-    const card = document.getElementById("agent-card");
     if (card.hidden || !/Бухгалтер/.test(card.querySelector("h2")?.textContent ?? "")) fail("карточка не открылась");
     if (!document.body.classList.contains("sp-open")) fail("таблица не знает о карточке");
     if (card.querySelectorAll('[role="tablist"] [role="tab"]').length !== 4) fail("вкладок карточки не четыре (Обзор, Переписка, Таймеры, История)");
@@ -276,34 +291,34 @@ test("выбор агента: щелчок по строке — черта, а
     if (card.getBoundingClientRect().bottom > dock.getBoundingClientRect().top + 1) fail("карточка заходит на строку ящика");
     const esc = () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     esc();
-    await pause(300);
+    await soon(() => card.hidden && document.activeElement === row());
     if (!card.hidden) fail("первый Esc не закрыл карточку");
     if (!/[?&]agent=work-a/.test(location.hash) || !row().classList.contains("selected")) fail("первый Esc снял выбор: " + location.hash);
     if (!/Работа агента: Бухгалтер/.test(dock.innerText)) fail("ящик после первого Esc: " + dock.innerText.slice(0, 80));
     if (document.activeElement !== row()) fail("фокус не вернулся на строку");
     esc();
-    await pause(300);
+    await soon(() => location.hash === "#/" && !document.querySelector(".agent-row.selected") && /выберите агента/.test(dock.innerText));
     if (location.hash !== "#/" || document.querySelector(".agent-row.selected")) fail("второй Esc не снял выбор: " + location.hash);
     if (!/выберите агента/.test(dock.innerText)) fail("ящик после Esc: " + dock.innerText.slice(0, 80));
     row().querySelector('button[aria-label="Журнал"]').click();
-    await pause(600);
+    await soon(() => chosen() && !card.hidden && !dock.classList.contains("collapsed") && dock.querySelector('[data-view="activity"][aria-pressed="true"]'));
     if (!/[?&]agent=work-a/.test(location.hash) || card.hidden) fail("«Журнал»: карточка не открылась");
     if (dock.classList.contains("collapsed") || !dock.querySelector('[data-view="activity"][aria-pressed="true"]')) fail("«Журнал»: ящик не развернулся на «Что происходит»");
     if (document.querySelector("dialog[open]")) fail("«Журнал» открыл прежнее окно");
     dock.querySelector('[data-act="toggle"]').click();
-    await pause(200);
+    await soon(() => dock.classList.contains("collapsed"));
     row().click();
     await pause(300);
     row().click();
     await pause(300);
     document.querySelector('.agent-row[data-id="home-a"]').click();
-    await pause(300);
+    await soon(() => /agent=home-a/.test(location.hash) && document.querySelector('.agent-row[data-id="home-a"]')?.classList.contains("selected"));
     if (!/agent=home-a/.test(location.hash)) fail("второй выбор: " + location.hash);
     history.back();
-    await pause(800);
+    await soon(() => !/agent=/.test(location.hash) && !document.querySelector(".agent-row.selected"));
     if (document.querySelector(".agent-row.selected") || /agent=/.test(location.hash)) fail("«назад» не снял выбор: " + location.hash);
   })()`;
-  const pages = await inApp(["/"], { terminals, prepare, settings: { language: "ru", consoles: "liver" }, waitMs: 4000, afterRoute,
+  const pages = await inApp(["/"], { terminals, prepare, settings: { language: "ru", consoles: "liver" }, ready: LIST_READY, afterRoute,
     capture: process.env.LIVER_E2E_SELECT || undefined });
   assert.deepEqual(problems(pages), [], "ошибки на странице");
 });
@@ -381,7 +396,7 @@ test("программа Liver входит заново сама: после о
     app.kill();
     if (server) { server.server.closeAllConnections(); await new Promise((r) => server.server.close(r)); }
     if (foreign.listening) await new Promise((r) => foreign.close(r));
-    await sleep(1000);
+    await exited(app);
     removeTestDir(home);
   }
 });

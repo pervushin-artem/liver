@@ -1,7 +1,9 @@
 // Настоящее окно Electron (без показа на экране) обходит страницы панели и собирает ошибки
 // страницы: исключения, нарушения CSP, ошибки консоли. Запускает tests/test-desktop-e2e.mjs:
 //   electron desktop-e2e.cjs <файл задания JSON> <файл отчёта JSON>
-// Задание: {url, routes: ["/", "/projects", …], waitMs}. Отчёт: {pages: [{route, errors, text, dock, title}]}.
+// Задание: {url, routes: ["/", "/projects", …], ready, waitMs}. ready — выражение страницы (route — её путь), которого
+// окно ждёт до минуты: сколько страница рисуется, зависит от машины. waitMs — пауза после него (без ready — она одна).
+// Отчёт: {pages: [{route, errors, text, dock, title}]}.
 // Или {errorPage: <data: URL>} — нажать ссылку страницы ошибки. Отчёт: {navigations, text}.
 const { app, BrowserWindow } = require("electron");
 const fs = require("node:fs");
@@ -13,6 +15,14 @@ app.setPath("userData", path.join(path.dirname(reportFile), "electron-profile"))
 app.disableHardwareAcceleration();
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Дождаться check(); не дождались за минуту — ошибка с тем, чего ждали. */
+async function until(check, what, ms = 60_000) {
+  const deadline = Date.now() + ms;
+  while (!await check()) {
+    if (Date.now() >= deadline) throw new Error(`не дождались: ${what}`);
+    await wait(50);
+  }
+}
 
 app.whenReady().then(async () => {
   // Те же настройки окна, что у программы Liver (desktop/main.mjs).
@@ -58,7 +68,7 @@ app.whenReady().then(async () => {
     win.webContents.on("will-navigate", listener);
     await win.loadURL(job.errorPage);
     await win.webContents.executeJavaScript("document.querySelector('a').click(); true;");
-    await wait(1000);
+    await until(() => navigations.length, "переход со страницы ошибки").catch(() => {});   // не случился — скажет отчёт
     win.webContents.off("will-navigate", listener);
     fs.writeFileSync(reportFile, JSON.stringify({ navigations, text: await win.webContents.executeJavaScript("document.body.innerText") }));
     app.exit(0);
@@ -66,10 +76,15 @@ app.whenReady().then(async () => {
   }
   // Шаг, на котором окно споткнулось, — в отчёт: «(load)» без него не говорит, где.
   let step = "загрузка ссылки входа";
+  const settle = async (route) => {
+    // Ошибка выражения — страница ещё перезагружается (вход меняет адрес): не готова.
+    if (job.ready) await until(() => win.webContents.executeJavaScript(`((route) => Boolean(${job.ready}))(${JSON.stringify(route)})`).catch(() => false), `готовность страницы ${route}`);
+    await wait(job.waitMs ?? 1500);
+  };
   try {
     await win.loadURL(job.url);
     step = "ожидание после загрузки";
-    await wait(job.waitMs ?? 1500);
+    await settle("/");
     // Нарушения CSP и необработанные ошибки — и из обработчиков страницы.
     await win.webContents.executeJavaScript(`
       window.__e2e = [];
@@ -81,7 +96,7 @@ app.whenReady().then(async () => {
       step = `страница ${route}`;
       if (index > 0) errors = [];   // первой странице достаются и ошибки загрузки
       await win.webContents.executeJavaScript(`window.__e2e.length = 0; location.hash = ${JSON.stringify("#" + route)}; true;`);
-      await wait(job.waitMs ?? 1500);
+      await settle(route);
       // Действие на странице после загрузки (выражение; обещание дожидается).
       if (job.afterRoute) await win.webContents.executeJavaScript(job.afterRoute, true);
       // Снимок окна: {i} в имени файла — номер страницы (несколько страниц — несколько снимков).
