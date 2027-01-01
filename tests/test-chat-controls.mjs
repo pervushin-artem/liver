@@ -90,18 +90,20 @@ test("команда, легшая в ту же секунду сразу пос
 
 test("занятый файл ждёт следующего обхода и не держит остальных; о беде сказано один раз", (t) => {
   const s = stand(t);
+  const busy = () => { throw Object.assign(new Error("busy"), { code: "EBUSY" }); };
+  // Не удаляется — не исполняется: иначе та же команда исполнялась бы каждый обход.
+  s.put("dm-1", "0.json", { action: "reset-context" });
+  intercept("rmSync", "0.json", busy, () => assert.deepEqual(s.take("dm-1"), []));
+  assert.deepEqual(s.take("dm-1"), ["dm-1 reset-context"]);
+  assert.equal(s.logs.length, 1);
+
   s.put("dm-1", "1.json", { action: "stop" });
   s.put("dm-1", "2.json", { action: "restart" });
-  s.clock.now += 10_000;
-  const busy = () => { throw Object.assign(new Error("busy"), { code: "EBUSY" }); };
+  s.clock.now += 10_000; // папка «изменилась давно», но занятый файл в ней остался — её читают снова
   intercept("readFileSync", "1.json", busy, () => {
     assert.deepEqual(s.take("dm-1"), ["dm-1 restart"]);
     assert.deepEqual(s.take("dm-1"), []);
   });
-  assert.equal(s.logs.length, 1);
+  assert.equal(s.logs.length, 2);
   assert.deepEqual(s.take("dm-1"), ["dm-1 stop"], "освободился — исполняется");
-  // Не удаляется — не исполняется: иначе та же команда исполнялась бы каждый обход.
-  s.put("dm-1", "3.json", { action: "reset-context" });
-  intercept("rmSync", "3.json", busy, () => assert.deepEqual(s.take("dm-1"), []));
-  assert.deepEqual(s.take("dm-1"), ["dm-1 reset-context"]);
 });
