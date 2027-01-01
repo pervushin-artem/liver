@@ -138,6 +138,7 @@ console.log(execFileSync(bundledCodexPath(), ["--version"], { windowsHide: true,
   const { ensureWindowShell, placedShell, windowShellStatus } = await load("console-core/window-shell.mjs");
   const { retryBusy } = await load("console-core/fsutil.mjs");
   const { windowsProgram } = await load("console-core/platform/exec-search.mjs");
+  const { windowsPowerShellEnv } = await load("console-core/winps.mjs");
   const pause = (ms) => new Promise((later) => { setTimeout(later, ms); });
   const settled = (shells, electron) => () => listShellPids(app).length === shells && (desktopAppPids({}).length > shells) === electron;
   const until = async (what, ready) => {
@@ -193,9 +194,9 @@ console.log(execFileSync(bundledCodexPath(), ["--version"], { windowsHide: true,
   await openProgram(app);
   await until("новое окно открыто", settled(1, false));
   const [stuck] = listShellPids(app);
-  if (process.platform === "win32") {
+  if (win) {
     execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command",
-      `Add-Type -Name Nt -Namespace Liver -MemberDefinition '[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(System.IntPtr handle);'; [void][Liver.Nt]::NtSuspendProcess((Get-Process -Id ${stuck}).Handle)`], { windowsHide: true });
+      `Add-Type -Name Nt -Namespace Liver -MemberDefinition '[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(System.IntPtr handle);'; [void][Liver.Nt]::NtSuspendProcess((Get-Process -Id ${stuck}).Handle)`], { windowsHide: true, env: windowsPowerShellEnv() });
   } else process.kill(stuck, "SIGSTOP");
   await openProgram(app);
   await until("зависшее окно закрыто, Liver открыт заново", () => settled(1, false)() && listShellPids(app)[0] !== stuck);
