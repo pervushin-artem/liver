@@ -5,6 +5,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use tao::event_loop::EventLoop;
 use tao::platform::windows::WindowExtWindows;
 use tao::window::Window;
 use tray_icon::menu::{ContextMenu, Menu};
@@ -25,6 +26,14 @@ use crate::page::{Hooks, PageEvent};
 
 /// Готовить здесь нечего.
 pub fn prepare() {}
+
+/// Экран у программы на Windows есть всегда.
+pub fn connect() -> Result<(), String> {
+    Ok(())
+}
+
+/// Невидимое окно здесь и так ничего не показывает.
+pub fn stay_behind<T>(_event_loop: &mut EventLoop<T>) {}
 
 /// Держать здесь нечего.
 pub struct PageKeeper;

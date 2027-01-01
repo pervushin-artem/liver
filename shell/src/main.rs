@@ -2,7 +2,7 @@
 //! Windows, macOS и Linux. Она только исполняет: что открыть, что пустить и какими словами, решает
 //! Node (`host.mjs`), которого спрашивают коротким запуском на каждый вопрос.
 //!
-//! - `options` — командная строка, `reply` — ответы Node, `host` — вопросы к нему;
+//! - `options` — командная строка, `check` — проверка программы (`--check`), `reply` — ответы Node, `host` — вопросы к нему;
 //! - `app` — состояние окна и обработка событий (`app/entry` — вход), `page` — страница в WebView и мост к ней;
 //! - `access` — что страница может без спроса; `instance` — одна копия программы;
 //! - `inquiry` — вопрос странице, что на ней не закончено; `sentry` — присмотр за сервером панели,
@@ -13,6 +13,7 @@
 
 mod access;
 mod app;
+mod check;
 mod host;
 mod inquiry;
 mod instance;
@@ -41,6 +42,9 @@ use crate::report::Report;
 
 fn main() -> ExitCode {
     platform::prepare();
+    if options::wants_check(std::env::args_os().skip(1)) {
+        return check::run();
+    }
     let report = Report::from_env();
     match run(&report) {
         Ok(()) => ExitCode::SUCCESS,
@@ -76,6 +80,7 @@ fn run(report: &Report) -> Result<(), String> {
         return Ok(());
     };
     log::open(&start.profile);
+    platform::connect()?;
     let event_loop = EventLoopBuilder::<Event>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     if let Some(commands) = first.commands.take() {

@@ -1,6 +1,7 @@
 // Решения своей оболочки окна Liver (shell/, Rust + системный WebView). Оболочка только
 // показывает окно, значок и меню и спрашивает этот файл, что делать: каждый вопрос — отдельный
-// короткий запуск `node shell/host.mjs <вопрос>` с JSON на stdin и одной строкой JSON в ответ.
+// короткий запуск `node shell/host.mjs <вопрос> <номер протокола>` с JSON на stdin и одной строкой JSON
+// в ответ.
 // Постоянного процесса Node у окна нет: он стоил бы ~45 МБ всё время, а вопросы редки (запуск,
 // вход, ссылка наружу, смена заголовка, сервер замолчал).
 //
@@ -13,7 +14,8 @@
 //   open    — открыть окно: profile, secret, storeId, window, watch, controlPaths, userAgent, pauseScript, releaseAfterMs;
 //   load    — открыть страницу: url, origin;      page — показать свою страницу: html, message;
 //   login   — войти заново (вопрос login);        title — заголовок окна: title;
-//   quit    — закрыть программу;                  none — ничего.
+//   quit    — закрыть программу;                  none — ничего;
+//   mismatch — у программы другой номер протокола: protocol — наш. Окна с такой не будет.
 
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -34,6 +36,13 @@ import { formatVersion } from "../console-core/version.mjs";
 import { panelLoginUrl } from "../desktop/panel-link.mjs";
 import { SERVER_PROBE_HIDDEN_MS, SERVER_PROBE_MS, SERVER_REVIVE_COOLDOWN_MS, createServerWatch, probeDelay } from "../desktop/server-watch.mjs";
 import { QUIT_PATH, RELOGIN_PATH, RESTARTED_PATH, appMenuTemplate, contextTemplate, errorPage, externalUrl, macUninstallCommand, navigationAction, trayTemplate, windowTitle } from "../desktop/tray-menu.mjs";
+
+/**
+ * Номер договора о вопросах и ответах — тот же, что PROTOCOL в shell/src/host.rs. Программа и панель обновляются
+ * порознь, и открытое окно переживает обновление панели. Поменялся смысл вопроса или ответа — номер на единицу
+ * больше, и с ним новая сборка программы (docs/РАЗРАБОТКА.md, «Сборка своей оболочки окна»).
+ */
+export const PROTOCOL = 1;
 
 const here = dirname(fileURLToPath(import.meta.url));
 const program = join(here, "..");
@@ -190,16 +199,19 @@ export function guard({ origin, shown = true, sinceReviveMs = null }, { lines, s
 
 const QUESTIONS = { start, login, navigate, failed, title, uninstall, guard };
 
+const send = (reply) => new Promise((done) => process.stdout.write(`${JSON.stringify(reply)}\n`, done));
+
 async function main() {
   const question = QUESTIONS[process.argv[2]];
+  // До всего остального: вопрос другого протокола может значить другое.
+  if (process.argv[3] !== String(PROTOCOL)) return send({ do: "mismatch", protocol: PROTOCOL });
   if (!question) throw new Error(`unknown question: ${process.argv[2]}`);
   const lines = createInterface({ input: process.stdin });
   const input = await new Promise((done, fail) => {
     lines.once("line", done);
     lines.once("close", () => fail(new Error("no input")));
   });
-  const reply = await question(JSON.parse(input), question === guard ? { lines } : undefined);
-  await new Promise((done) => process.stdout.write(`${JSON.stringify(reply)}\n`, done));
+  await send(await question(JSON.parse(input), question === guard ? { lines } : undefined));
 }
 
 if (isMain(import.meta.url)) {

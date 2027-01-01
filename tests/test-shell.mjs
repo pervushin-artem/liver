@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { translator } from "../console-core/i18n.mjs";
 import { SERVER_REVIVE_COOLDOWN_MS } from "../desktop/server-watch.mjs";
 import { PAGE_RELEASE_MS } from "../console-core/platform/desktop.mjs";
-import { RELOGIN_MIN_MS, WINDOW, failed, guard, login, navigate, shellUi, start, title } from "../shell/host.mjs";
+import { PROTOCOL, RELOGIN_MIN_MS, WINDOW, failed, guard, login, navigate, shellUi, start, title } from "../shell/host.mjs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -127,11 +127,14 @@ test("различия систем в Rust — только в shell/src/platfo
   assert.deepEqual(exported("macos.rs", "unix.rs"), windows);
 });
 
-test("программа спрашивает запуском: строка JSON на stdin, строка JSON в ответ; незнакомое — отказ", () => {
-  const ask = (question, input) => execFileSync(process.execPath, [join(ROOT, "shell", "host.mjs"), question], { input, encoding: "utf8", windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+test("программа спрашивает запуском: строка JSON на stdin, строка JSON в ответ; незнакомое — отказ; чужой протокол — наш номер", () => {
+  const ask = (question, input, protocol = String(PROTOCOL)) => execFileSync(process.execPath, [join(ROOT, "shell", "host.mjs"), question, protocol].filter(Boolean), { input, encoding: "utf8", windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
   const reply = ask("title", '{"title":"Agents"}\n');
   assert.match(JSON.parse(reply).title, /^Agents · Liver/);
   assert.equal(reply.trim().split("\n").length, 1);
   assert.throws(() => ask("format", "{}\n"));
   assert.throws(() => ask("title", ""));
+  assert.ok(readFileSync(join(ROOT, "shell", "src", "host.rs"), "utf8").includes(`pub const PROTOCOL: u32 = ${PROTOCOL};`), "номер у программы и у host.mjs один");
+  // Вопрос и его данные другого протокола не читаются: они могут значить другое.
+  for (const other of [String(PROTOCOL + 1), ""]) assert.deepEqual(JSON.parse(ask("format", "", other)), { do: "mismatch", protocol: PROTOCOL });
 });

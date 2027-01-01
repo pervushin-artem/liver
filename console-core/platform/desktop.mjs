@@ -20,6 +20,19 @@ export function shellBinary(shellDir, platform = process.platform) {
   return join(shellDir, "target", "release", platform === "win32" ? "liver-shell.exe" : "liver-shell");
 }
 
+const plistValue = (value) => (value === true ? "<true/>"
+  : typeof value === "object" ? `<dict>${plistEntries(value)}</dict>` : `<string>${value}</string>`);
+const plistEntries = (fields) => Object.entries(fields).map(([key, value]) => `<key>${key}</key>${plistValue(value)}`).join("");
+
+/**
+ * Info.plist программы Liver.app. Имя и идентификатор одни, чем бы окно ни рисовалось: по ним macOS узнаёт
+ * программу. more — что добавить: строка, true или вложенный набор.
+ */
+export function macBundleInfo(more) {
+  const fields = { CFBundleName: "Liver", CFBundleIdentifier: "local.liver.app", CFBundleIconFile: "icon", CFBundlePackageType: "APPL", ...more };
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n${Object.entries(fields).map(([key, value]) => `  <key>${key}</key>${plistValue(value)}`).join("\n")}\n</dict></plist>\n`;
+}
+
 /**
  * Окно своей оболочки пролежало в трее столько — его страница отпускается целиком, с процессами движка. Меньше —
  * закрытое по ошибке окно открывалось бы заново; больше — память занята зря.

@@ -411,7 +411,7 @@ impl App {
             // Сторож дождался ответа сервера — следить дальше самим.
             Action::None if matches!(asked, Asked::Guard(_)) => self.follow(),
             Action::None => {}
-            Action::Exit | Action::Open(_) => {
+            Action::Exit | Action::Open(_) | Action::Mismatch { .. } => {
                 log::line(format_args!("unexpected answer to {asked:?}"))
             }
         }

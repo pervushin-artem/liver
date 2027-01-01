@@ -4,7 +4,7 @@
 // (задание shell в .github/workflows/checks.yml); в остальных местах пропускается.
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -20,12 +20,14 @@ import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { launchAuthorization } from "../web-panel/auth.mjs";
 import { panelSettingsPath } from "../web-panel/settings.mjs";
 import { startServer } from "../web-panel/server.mjs";
+import { PROTOCOL } from "../shell/host.mjs";
 import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { fakeAccounts, prepare, writeService } from "./helpers/web-ux.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const SHELL = shellBinary(join(ROOT, "shell"));
+// LIVER_TEST_SHELL — готовая программа из архива (.github/workflows/shell.yml); без неё — собранная здесь.
+const SHELL = process.env.LIVER_TEST_SHELL || shellBinary(join(ROOT, "shell"));
 const skip = !existsSync(SHELL) ? "оболочка не собрана (cargo build --release --locked в shell/)"
   : process.env.GITHUB_ACTIONS !== "true" && "окно показывается — только на машине CI";
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -73,6 +75,52 @@ const showing = (env, home) => ({ ...env, LIVER_TEST_REPORT: join(home, "report.
 /** Проба сервера самой оболочкой (shell/src/watch.rs) — не запрос страницы. */
 const isProbe = (url) => url.startsWith("/api/health?nonce=liver-shell-server-watch");
 
+/** `liver-shell --check`: код выхода, ответ и что осталось во временной папке. */
+async function check(more = {}) {
+  const temp = mkdtempSync(join(tmpdir(), "ac-shell-"));
+  try {
+    const child = spawn(SHELL, ["--check"], { env: { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp, ...more }, windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
+    let text = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk) => { text += chunk; });
+    const code = await new Promise((done, fail) => { child.once("error", fail); child.once("close", done); });
+    assert.equal(text.trim().split("\n").length, 1, text);
+    return { code, answer: JSON.parse(text), left: readdirSync(temp).filter((name) => name.startsWith("liver-shell")) };
+  } finally { removeTestDir(temp); }
+}
+
+test("проверка программы: движок открыл страницу — код 0, номер протокола; нечем или негде открыть — код 1 и причина", { skip, timeout: 120_000 }, async () => {
+  const works = await check();
+  assert.equal(works.answer.ok, true, JSON.stringify(works));
+  assert.equal(works.code, 0);
+  assert.equal(works.answer.protocol, PROTOCOL);
+  assert.match(works.answer.version, /^\d+\.\d+\.\d+$/);
+  assert.match(works.answer.engine, /\d/);
+  assert.deepEqual(works.left, [], "после себя ничего не оставила");
+  // Windows — WebView2 нет, Linux — нет экрана; у macOS движок и экран есть всегда.
+  const empty = mkdtempSync(join(tmpdir(), "ac-shell-"));
+  const without = { win32: { WEBVIEW2_BROWSER_EXECUTABLE_FOLDER: empty }, linux: { DISPLAY: "", WAYLAND_DISPLAY: "" } }[process.platform];
+  try {
+    if (!without) return;
+    const broken = await check(without);
+    assert.equal(broken.code, 1);
+    assert.equal(broken.answer.ok, false);
+    assert.match(broken.answer.reason, process.platform === "linux" ? /^no display: / : /^no web engine: /);
+    assert.deepEqual(broken.left, []);
+  } finally { removeTestDir(empty); }
+});
+
+test("панель на другом протоколе: окно не открывается, в отчёте оба номера", { skip, timeout: 60_000 }, async () => {
+  const home = mkdtempSync(join(tmpdir(), "ac-shell-"));
+  try {
+    writeFileSync(join(home, "host.mjs"), 'console.log(JSON.stringify({ do: "mismatch", protocol: 99 }));\n');
+    const window = openWindow(home, showing(cleanEnv(home), home));
+    assert.equal(await window.exited, 1);
+    const [error] = window.events();
+    assert.equal(error.event, "error");
+    assert.match(error.message, new RegExp(`\\b${PROTOCOL}\\b.*\\b99\\b`));
+  } finally { removeTestDir(home); }
+});
+
 /** Настоящая панель на временных данных; stop() — закрыть её и убрать папку. */
 async function realPanel() {
   const home = mkdtempSync(join(tmpdir(), "ac-shell-"));
@@ -102,6 +150,9 @@ test("настоящая панель: вход, заголовок с верс�
   let requests = [];
   panel.server.on("request", ({ url }) => { if (url.startsWith("/api/") && !isProbe(url)) requests.push(url); });
   const during = async (ms) => { requests = []; await wait(ms); return requests; };
+  // Окно прячется не мгновенно (macOS сворачивает его с анимацией); дальше — три срока самого
+  // частого опроса страницы (память, 5 с): неостановленный опрос в них попадёт.
+  const quiet = async () => { await wait(6000); return during(15_000); };
   const window = openWindow(join(ROOT, "shell"), env);
   try {
     await window.seen(opened(origin), { ms: 90_000 });
@@ -109,15 +160,13 @@ test("настоящая панель: вход, заголовок с верс�
     await wait(4000);   // загрузка страницы — разовые запросы
     assert.ok((await during(8000)).length > 0, "видимое окно опрашивает (негатив-контроль счёта)");
     await window.send("close");
-    await wait(1500);
-    assert.deepEqual(await during(8000), [], "окно в трее — ни одного запроса");
+    assert.deepEqual(await quiet(), [], "окно в трее — ни одного запроса");
     requests = [];
     await window.send("open");
     await wait(3000);
     assert.ok(requests.length > 0, "вернулось — сразу запросы");
     await window.send("minimize");
-    await wait(1500);
-    assert.deepEqual(await during(8000), [], "свёрнутое окно — ни одного запроса");
+    assert.deepEqual(await quiet(), [], "свёрнутое окно — ни одного запроса");
     const before = window.events().length;
     await window.send("start");
     await window.seen(opened(origin), { from: before });

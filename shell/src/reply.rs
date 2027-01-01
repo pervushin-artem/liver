@@ -17,12 +17,24 @@ pub struct Reply {
 pub enum Action {
     Exit,
     Open(Box<Start>),
-    Load { url: String, origin: String },
-    Page { html: String, message: String },
+    Load {
+        url: String,
+        origin: String,
+    },
+    Page {
+        html: String,
+        message: String,
+    },
     Login,
-    Title { title: String },
+    Title {
+        title: String,
+    },
     Quit,
     None,
+    Mismatch {
+        /// Номер протокола панели; наш — `host::PROTOCOL`.
+        protocol: u32,
+    },
 }
 
 #[derive(Debug, Deserialize)]

@@ -11,7 +11,8 @@ import { fileURLToPath } from "node:url";
 import { voiceNotices } from "./voice-runtime.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
-const MAX_TEXT = 512 * 1024;
+/** Длиннее текст на странице обрезается: сборка своих частей (tools/build-shell.mjs) такого не выпускает. */
+export const MAX_TEXT = 1024 * 1024;
 
 /** Что искать: название и пути-кандидаты относительно корня панели (первый найденный). */
 export const NOTICE_FILES = [

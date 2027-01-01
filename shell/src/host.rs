@@ -1,4 +1,4 @@
-//! Вопросы к Node: `node host.mjs <вопрос>`, JSON на stdin, одна строка JSON в ответ.
+//! Вопросы к Node: `node host.mjs <вопрос> <номер протокола>`, JSON на stdin, одна строка JSON в ответ.
 
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
@@ -13,7 +13,11 @@ use serde_json::{Value, json};
 use crate::log;
 use crate::options::HOST_FILE;
 use crate::platform;
-use crate::reply::Reply;
+use crate::reply::{Action, Reply};
+
+/// Номер договора о вопросах и ответах — тот же, что `PROTOCOL` в host.mjs. Программа и панель
+/// обновляются порознь: с другим номером `host.mjs` отвечает `mismatch`, и окно не открывается.
+pub const PROTOCOL: u32 = 1;
 
 /// Дольше этого не отвечает ни один вопрос: вход ждёт сервер панели до минуты (panel-link.mjs).
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
@@ -122,6 +126,7 @@ impl Host {
         command
             .arg(&self.script)
             .arg(question)
+            .arg(PROTOCOL.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -158,7 +163,13 @@ fn read_reply(stdout: Option<impl std::io::Read>) -> Result<Reply, String> {
     if line.is_empty() {
         return Err("no answer".into());
     }
-    serde_json::from_str(&line).map_err(|error| error.to_string())
+    let reply: Reply = serde_json::from_str(&line).map_err(|error| error.to_string())?;
+    match reply.action {
+        Action::Mismatch { protocol } => Err(format!(
+            "the window program speaks protocol {PROTOCOL}, the panel speaks {protocol}"
+        )),
+        _ => Ok(reply),
+    }
 }
 
 #[cfg(test)]
@@ -176,6 +187,15 @@ mod tests {
         assert!(read_reply(Some(&b""[..])).is_err());
         assert!(read_reply(Some(&b"hello\n"[..])).is_err());
         assert!(read_reply(Some(&b"{\"do\":\"none\"}\nmore"[..])).is_ok());
+    }
+
+    #[test]
+    fn another_protocol_is_an_error_with_both_numbers() {
+        let error = read_reply(Some(&b"{\"do\":\"mismatch\",\"protocol\":99}\n"[..])).unwrap_err();
+        assert!(
+            error.contains("99") && error.contains(&PROTOCOL.to_string()),
+            "{error}"
+        );
     }
 
     #[test]

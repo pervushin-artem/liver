@@ -1,11 +1,16 @@
-//! Командная строка: `liver-shell [<папка shell>] [--hidden] [--liver-via-task]`. Папку первым
-//! аргументом передаёт и задача Планировщика заданий Windows (console-core/platform/elevation.mjs).
+//! Командная строка: `liver-shell [<папка shell>] [--hidden] [--liver-via-task]` или
+//! `liver-shell --check` (src/check.rs). Папку первым аргументом передаёт и задача Планировщика заданий Windows (console-core/platform/elevation.mjs).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// Имя файла решений в папке оболочки.
 pub const HOST_FILE: &str = "host.mjs";
+
+/// Просят проверить программу, а не открыть окно. С чем-то ещё `--check` — незнакомый параметр.
+pub fn wants_check(args: impl Iterator<Item = OsString>) -> bool {
+    args.eq(["--check"])
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Options {
@@ -75,6 +80,15 @@ mod tests {
                 via_task: true
             }
         );
+    }
+
+    #[test]
+    fn check_stands_alone() {
+        let asked = |args: &[&str]| wants_check(args.iter().map(OsString::from));
+        assert!(asked(&["--check"]));
+        assert!(!asked(&[]));
+        assert!(!asked(&["--check", "--hidden"]));
+        assert!(parse(&["shell", "--check"]).is_err());
     }
 
     #[test]

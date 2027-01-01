@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 
 import { desktopDir as userDesktop } from "../console-core/paths.mjs";
 import { RUNTIME_DIR } from "../console-core/platform/bundled.mjs";
-import { electronBinary, electronNeedsAppArmor, launcherKind, runsExecutable } from "../console-core/platform/desktop.mjs";
+import { electronBinary, electronNeedsAppArmor, launcherKind, macBundleInfo, runsExecutable } from "../console-core/platform/desktop.mjs";
 import { desktopFolder, listElectronProcesses } from "../console-core/platform/desktop-processes.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs"; // и не искать программы в текущей папке
 import { xdgUserDirs } from "../console-core/platform/paths.mjs";
@@ -53,7 +53,7 @@ export function launcherPlan({ repo = REPO, platform = process.platform, home = 
       kind, path, link: join(desktopDir, "Liver.app"), old: join(desktopDir, "Liver.command"),
       script: join(contents, "MacOS", "Liver"), plist: join(contents, "Info.plist"), icon: join(contents, "Resources", "icon.icns"), iconSource: join(appDir, "icon.png"),
       content: `#!/bin/sh\n# Liver: agent panel (agent-console)\n[ ! -f ${shQuote(join(update, "update.json"))} ] || /bin/sh ${shQuote(join(update, "resume.sh"))}\nexec ${shQuote(electron)} ${shQuote(appDir)}\n`,
-      info: `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n${Object.entries({ CFBundleName: "Liver", CFBundleIdentifier: "local.liver.app", CFBundleExecutable: "Liver", CFBundleIconFile: "icon", CFBundlePackageType: "APPL", CFBundleShortVersionString: "1.0" }).map(([k, v]) => `  <key>${k}</key><string>${v}</string>`).join("\n")}\n</dict></plist>\n`,
+      info: macBundleInfo({ CFBundleExecutable: "Liver", CFBundleShortVersionString: "1.0" }),
     };
   }
   // В .desktop пробелы и кавычки в Exec экранируются двойными кавычками. Описание — на

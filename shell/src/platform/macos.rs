@@ -12,7 +12,8 @@ use objc2_web_kit::{
     WKFrameInfo, WKMediaCaptureType, WKNavigationAction, WKPermissionDecision, WKSecurityOrigin,
     WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
 };
-use tao::platform::macos::WindowExtMacOS;
+use tao::event_loop::EventLoop;
+use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS, WindowExtMacOS};
 use tao::window::Window;
 use tray_icon::menu::{ContextMenu, Menu};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtDarwin, WebViewExtMacOS};
@@ -21,6 +22,16 @@ use crate::page::{Hooks, PageEvent};
 
 /// Готовить здесь нечего.
 pub fn prepare() {}
+
+/// Без экрана macOS программу с окном и не запустит.
+pub fn connect() -> Result<(), String> {
+    Ok(())
+}
+
+pub fn stay_behind<T>(event_loop: &mut EventLoop<T>) {
+    event_loop.set_activation_policy(ActivationPolicy::Accessory);
+    event_loop.set_activate_ignoring_other_apps(false);
+}
 
 pub fn prepare_child(_command: &mut Command) {}
 

@@ -1,0 +1,10 @@
+# Под какими лицензиями могут быть библиотеки своей оболочки окна: все совместимы с AGPL-3.0.
+# Сборка (tools/build-shell.mjs --notices) собирает по этому списку тексты лицензий, которые едут вместе с
+# программой; лицензия, которой здесь нет, её останавливает — сначала решить, годится ли она.
+# Порядок — что выбрать, когда библиотека предлагает несколько.
+accepted = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0", "Unlicense", "MPL-2.0"]
+# В программу не попадают.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+# Сама оболочка — часть Liver, её лицензия — LICENSE.
+private = { ignore = true }

@@ -3,6 +3,7 @@
 use std::process::Command;
 
 use gtk::prelude::*;
+use tao::event_loop::EventLoop;
 use tao::platform::unix::WindowExtUnix;
 use tao::window::Window;
 use tray_icon::menu::{ContextMenu, Menu};
@@ -21,6 +22,14 @@ pub fn prepare() {
     // SAFETY: зовётся первым делом в main, других потоков ещё нет.
     unsafe { std::env::set_var(NO_GPU, "1") };
 }
+
+/// Без экрана (вход по ssh) цикл событий уронил бы программу без объяснений.
+pub fn connect() -> Result<(), String> {
+    gtk::init().map_err(|error| format!("no display: {error}"))
+}
+
+/// Невидимое окно здесь и так ничего не показывает.
+pub fn stay_behind<T>(_event_loop: &mut EventLoop<T>) {}
 
 /// Через Node окружение дошло бы до сервера панели, а от него — до агентов и их программ.
 pub fn prepare_child(command: &mut Command) {
