@@ -837,6 +837,7 @@
   "common.error": "Error",
   "common.page_failed": "The page did not load",
   "common.page_failed_text": "The panel did not answer. Try again; if that does not help, restart Liver.",
+  "common.start_failed": "The panel did not answer. The page keeps trying by itself; if it still does not open, restart Liver.",
   "common.retry": "Try again",
   "settings.usage.title": "Subscriptions",
   "timer.fire_once": "Run once now",

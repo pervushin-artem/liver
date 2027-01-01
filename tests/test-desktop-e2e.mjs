@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { currentVersion } from "../console-core/code-version.mjs";
+import { translator } from "../console-core/i18n.mjs";
 import { formatVersion } from "../console-core/version.mjs";
 import { launchAuthorization } from "../web-panel/auth.mjs";
 import { startServer } from "../web-panel/server.mjs";
@@ -325,7 +326,6 @@ test("выбор агента: щелчок по строке — черта, а
 
 test("страница ошибки: «Попробовать снова» доходит до программы переходом", { skip, timeout: 60_000 }, async () => {
   const { RETRY_URL, errorPage } = await import("../desktop/tray-menu.mjs");
-  const { translator } = await import("../console-core/i18n.mjs");
   const dir = mkdtempSync(join(tmpdir(), "ac-e2e-err-"));
   try {
     const jobFile = join(dir, "job.json"), reportFile = join(dir, "report.json");
@@ -344,6 +344,37 @@ for (const failOnce of ["/api/i18n", "/api/state"]) test(`первый запр�
   assert.equal(page.cut, true, "запрос и правда сорван");
   assert.deepEqual(page.errors.filter((e) => !/ERR_BLOCKED_BY_CLIENT/.test(e)), [], "других ошибок нет");
   assert.doesNotMatch(page.text, /Failed to fetch/, "ошибка ушла вместе с причиной");
+});
+
+test("первые данные не приходят: человеку — понятная фраза, без словаря — на обоих языках; повтор её не перерисовывает", { skip, timeout: 180_000 }, async () => {
+  const afterRoute = `(async () => {${PAGE}
+    const main = document.querySelector("main"), real = window.api, seen = [];
+    const failTwice = async (path) => {
+      let calls = 0;
+      main.replaceChildren();
+      window.api = async (method, url, body) => { if (url === path && calls < 2) { calls++; throw new TypeError("Failed to fetch"); } return real(method, url, body); };
+      const loaded = firstData(), alert = () => main.querySelector("[role=alert]");
+      await until(alert, "ошибка на виду");
+      const first = alert();
+      await until(() => calls === 2, "вторая попытка");
+      await pause(200);
+      seen.push({ text: first.textContent, same: alert() === first, details: main.querySelector("details")?.textContent ?? "" });
+      await loaded;
+    };
+    i18n = null;
+    await failTwice("/api/i18n");
+    await failTwice("/api/state");
+    window.api = real;
+    main.replaceChildren(JSON.stringify(seen));
+  })()`;
+  const pages = await inApp(["/privacy"], { settings: { language: "ru", consoles: "liver" }, afterRoute, textMax: 4000 });
+  assert.deepEqual(problems(pages), []);
+  const [bare, known] = JSON.parse(pages[0].text);
+  const phrase = (lang) => translator(lang)("common.start_failed");
+  assert.equal(bare.text, `${phrase("en")}${phrase("ru")}`, "словаря нет — оба языка");
+  assert.equal(known.text, `${translator("ru")("common.page_failed")}${phrase("ru")}`, "словарь есть — язык панели");
+  assert.match(known.details, /Failed to fetch/, "текст ошибки — под «Подробнее»");
+  assert.deepEqual([bare.same, known.same], [true, true], "повтор с тем же текстом узел не меняет");
 });
 
 // Сама программа (desktop/main.mjs) на временных данных: свой профиль (LIVER_TEST_REPORT),

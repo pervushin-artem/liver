@@ -232,6 +232,20 @@ window.addEventListener("hashchange", async (e) => {
 /** Сколько страница ждёт до новой попытки, если первые данные не пришли. */
 const START_RETRY_MS = 3000;
 /**
+ * Первые данные не пришли: человеку — что случилось и что делать, текст ошибки — под «Подробнее».
+ * Словаря ещё нет — фраза на всех языках, вписанная сервером в страницу (server-static.mjs). Повтор с
+ * тем же текстом узла не меняет: иначе программа чтения с экрана объявляла бы его каждые 3 с.
+ */
+function showStartError(error) {
+  const alert = h("div", { role: "alert" }, i18n
+    ? [h("strong", {}, t("common.page_failed")), error?.status ? String(error.message) : t("common.start_failed")]
+    : document.getElementById("start-failed").content.cloneNode(true));
+  if ($view.querySelector(".start-error [role=alert]")?.textContent === alert.textContent) return;
+  $view.replaceChildren(h("div", { class: "callout danger page-error start-error" }, alert,
+    i18n ? techDetails([[t("common.error"), String(error?.message ?? error)]]) : null));
+}
+
+/**
  * Первые данные страницы: словарь, язык, состояние. Не пришли (сервер перезапускается, связь
  * оборвалась) — ошибка на виду и новая попытка, пока не придут: опросы заводятся только после них,
  * и без повтора страница не узнала бы ни что сервер вернулся, ни что он требует войти заново (401).
@@ -245,7 +259,7 @@ async function firstData() {
       await Promise.all([refresh(), refreshFleet()]);
       return;
     } catch (error) {
-      $view.replaceChildren(h("div", { class: "callout danger", role: "alert" }, error.message));
+      showStartError(error);
       await new Promise((again) => LiverPolls.later(START_RETRY_MS, again));
     }
   }

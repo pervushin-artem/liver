@@ -2,7 +2,7 @@
 
 import { extname } from "node:path";
 
-import { FALLBACK, availableLanguages, readLanguage } from "../console-core/i18n.mjs";
+import { FALLBACK, availableLanguages, readLanguage, translator } from "../console-core/i18n.mjs";
 import { formatVersion } from "../console-core/update.mjs";
 import { systemKind } from "../console-core/platform/system.mjs";
 import { ASSET_RE, RUNNING_VERSION } from "./build-stamp.mjs";
@@ -20,6 +20,9 @@ const SIGNIN_STYLE = "body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe
   + "h1{font-size:22px;margin:18px 0 8px}p{margin:8px 0}.reason{color:#8a2c0d}"
   + "details{margin-top:20px;color:#5c5d63;font-size:13px}summary{cursor:pointer}"
   + "code{display:block;margin-top:6px;padding:8px 10px;background:#f1f1ec;border-radius:6px;font:12.5px ui-monospace,Consolas,monospace;overflow-wrap:anywhere}";
+
+/** Фраза «панель не ответила» на каждом языке словаря — странице, которая сам словарь не получила (app.js). */
+const startFailed = () => availableLanguages().map(({ id }) => { const tr = translator(id); return `<p lang="${escapeHtml(id)}">${escapeHtml(tr("common.start_failed"))}</p>`; }).join("");
 
 /** assets — файлы страницы той же версии, что сервер (build-stamp.mjs readAssets). */
 export function createStatic({ env, tr, assets }) {
@@ -56,7 +59,8 @@ export function createStatic({ env, tr, assets }) {
       // Заголовок окна — с версией этого сервера, как у других программ: «Liver 1.3001».
       // Номер — с которым запущен этот сервер (build-stamp.mjs): после обновления новый сервер отдаёт новый.
       const page = body.toString("utf8").replace('<meta name="style-nonce" content="">', `<meta name="style-nonce" content="${nonce}">`)
-        .replace("<title>Liver</title>", `<title>Liver ${formatVersion(RUNNING_VERSION)}</title>`);
+        .replace("<title>Liver</title>", `<title>Liver ${formatVersion(RUNNING_VERSION)}</title>`)
+        .replace('<template id="start-failed"></template>', () => `<template id="start-failed">${startFailed()}</template>`);
       const csp = securityHeaders["Content-Security-Policy"].replace("style-src 'self'", `style-src 'self' 'nonce-${nonce}'`);
       res.writeHead(200, { "Content-Type": TYPES[".html"], "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...securityHeaders, "Content-Security-Policy": csp });
       return res.end(page);

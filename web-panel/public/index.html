@@ -51,6 +51,8 @@
     </div>
   </aside>
   <main id="view" aria-live="polite"></main>
+  <!-- «Панель не ответила» до загрузки словаря: сервер вписывает фразу на каждом языке (server-static.mjs). -->
+  <template id="start-failed"></template>
   <!-- Карточка выбранного агента справа на обзоре (card.js); подписи — из словаря. -->
   <aside id="agent-card" class="agent-card" tabindex="-1" hidden></aside>
   <div id="toast" class="toast" role="status" hidden></div>
