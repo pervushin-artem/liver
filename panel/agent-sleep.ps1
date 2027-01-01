@@ -187,7 +187,7 @@ function Get-BackgroundWorkProcesses([int]$ProcessId, [hashtable]$Table) {
             # живёт всю сессию — это служба, а не работа. Считать его работой значило, что
             # агент Claude не засыпал никогда (19.12.2026: простаивали сутками).
             # Так же служба — сервер управления компьютером (computer-mcp.mjs) со своим
-            # помощником PowerShell: он живёт всю сессию после первого действия с экраном.
+            # помощником PowerShell: он живёт, пока агент работает с экраном, и ещё минуты.
             # Его ветка пропускается целиком.
             if ([string]$child.CommandLine -match $script:BackgroundServicePattern) { continue }
             if ($script:BackgroundWorkProcessNames -contains ([string]$child.Name).ToLowerInvariant()) { $found += $child }

@@ -46,7 +46,7 @@ export function overlayProcess({ env = process.env, electron = electronBinary(jo
       me.on("message", (m) => {
         if (!m || typeof m !== "object") return;
         const mine = me === helper.current();
-        // Ctrl+Esc владельца — от любой своей плашки, и от уходящей, и от упавшей: нажатие не теряется.
+        // Ctrl+Esc владельца — от любой своей плашки: и присланное перед уходом или падением не теряется.
         // Погасла только нажатая; другую погасит обработчик (hide).
         if (m.event === "stop") { if (mine) shown = false; stopHandler(); }
         // Готовность и подтверждения ушедшей к новой не относятся.
