@@ -50,7 +50,7 @@ import { currentVersion as versionOf, describeArgs, versionFromDescribeText } fr
 import { gitProxyEnv, gitReason, gitRunner, isNetworkError } from "./git-exec.mjs";
 import { closeUpdateRecord, leaveUpdateDir, libsDir, newUpdateId, noteProblem, openUpdateDir, openUpdateRecord, settleProblem, sweepUpdateDir, takeUpdateLock, updatePaths } from "./update-journal.mjs";
 import { exportTree, lockIn, stageLibs, swapLibs } from "./update-libs.mjs";
-import { openProgram, recoverUpdate } from "./update-recover.mjs";
+import { openProgram, recoverUpdate, waitFor } from "./update-recover.mjs";
 import { GIT_TO_DISK, changedPaths, restoreCommand, restorePrevious } from "./update-restore.mjs";
 import { compareVersions, encodeVersion, formatVersion, isSmallStep, parseVersion, SEMVER_TAG, versionFile } from "./version.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
@@ -62,6 +62,8 @@ export { compareVersions, formatVersion, isSmallStep, SEMVER_TAG };
 
 /** Откуда приходят обновления: ветка main на GitHub (каждая её правка — +0.0001). */
 const UPDATE_REF = "refs/remotes/origin/main";
+/** Сколько ждать замок, прежде чем сказать «другое обновление ещё идёт». */
+const LOCK_WAIT_MS = 2000;
 /** Правка, на которую обновляться: полный sha (SHA-1 или SHA-256). */
 const COMMIT_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** «Что нового»: не больше строк правок (дальше — «…и ещё N»). */
@@ -358,7 +360,8 @@ export async function applyUpdate(target, options = {}) {
   if (!SEMVER_TAG.test(asked) && !COMMIT_RE.test(asked)) throw new TextError("update.bad_tag", { tag: asked.slice(0, 80) });
   if (!(await isGitInstall(root, git))) throw new TextError("update.not_git");
   let release;
-  try { release = takeUpdateLock(root); } catch (error) { throw error.noAccess ? new TextError("update.no_access") : error; }
+  // Повтор: Windows миг не даёт создать замок на месте только что удалённого, а прежний владелец — убирает папку.
+  try { release = await waitFor(() => takeUpdateLock(root), LOCK_WAIT_MS, 100); } catch (error) { throw error.noAccess ? new TextError("update.no_access") : error; }
   if (!release) throw new TextError("update.busy");
   // endWatch — отпустить сторожа, когда папка обновления уже убрана; windowClosed — закрыли окно Liver.
   const state = { endWatch: null, windowClosed: false };

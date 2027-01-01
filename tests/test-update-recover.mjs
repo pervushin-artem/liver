@@ -344,7 +344,10 @@ test("номер процесса оборванного обновления д
   // Владелец закончил и убрал папку в тот миг, когда ждущий проверяет, можно ли в неё писать.
   const gone = (real) => (path, ...rest) => { if (String(path).includes("lock.probe-")) throw Object.assign(new Error("gone"), { code: "ENOENT" }); return real(path, ...rest); };
   assert.equal(withFs("writeFileSync", gone, () => takeUpdateLock(at.root)), null);
-  release();
+  // Замок освобождается вот-вот — обновление дожидается его, а не отказывает.
+  setTimeout(release, 500);
+  await updateWith(at, {});
+  assert.deepEqual(state(at.root), NEW);
 });
 
 test("библиотеки держит другая программа (Windows): обновление отказывает, прежние целы", { skip: process.platform !== "win32" && "открытый файл не мешает переименованию" }, async () => {
@@ -386,13 +389,12 @@ test("Windows: команда запуска при входе выполняе�
   const about = { root: dir, node: process.execPath, script, shell: "" };
   const ran = join(dir, "ran");
   const lines = [];
-  const { ELECTRON_RUN_AS_NODE: _drop, ...env } = windowsPowerShellEnv();
   for (const electron of [false, true]) {
     setLoginOnce({ ...about, electron, env: {}, run: (args) => lines.push(args[args.indexOf("/d") + 1]) });
     const [, program, rest] = /^(\S+) (.*)$/.exec(lines.at(-1));
     // Как вход в систему: без потоков ввода и вывода (с ними conhost ждал бы ввода и закрыл бы программу).
     execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", "Start-Process -WindowStyle Hidden -FilePath $env:LIVER_PROGRAM -ArgumentList $env:LIVER_REST"],
-      { windowsHide: true, env: { ...env, LIVER_PROGRAM: program, LIVER_REST: rest } });
+      { windowsHide: true, env: { ...windowsPowerShellEnv(), ELECTRON_RUN_AS_NODE: "", LIVER_PROGRAM: program, LIVER_REST: rest } });
     for (const deadline = Date.now() + 30_000; !existsSync(ran) && Date.now() < deadline;) await sleep(100);
     assert.ok(existsSync(ran), lines.at(-1));
     assert.equal(readFileSync(ran, "utf8"), electron ? "1" : "", lines.at(-1));
@@ -402,7 +404,8 @@ test("Windows: команда запуска при входе выполняе�
   const query = () => execFileSync(windowsProgram("reg.exe"), ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce"], { windowsHide: true, encoding: "utf8" });
   const { name } = loginOncePlan(about);
   setLoginOnce({ ...about, env: {} });
-  try { assert.ok(query().includes(name) && query().includes(lines[0])); } finally { clearLoginOnce({ ...about, env: {} }); }
+  // Кириллицу reg.exe пишет в кодировке консоли: сверяется хвост строки.
+  try { assert.ok(query().includes(name) && query().includes('(1)\\resume.mjs"'), query()); } finally { clearLoginOnce({ ...about, env: {} }); }
   assert.ok(!query().includes(name));
 });
 

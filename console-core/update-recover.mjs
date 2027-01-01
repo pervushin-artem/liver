@@ -61,7 +61,7 @@ const recoveryLog = (record) => (line) => {
   try { appendLog(join(record.home, "update-recovery.log"), `${new Date().toISOString()} [${process.pid}] ${line}\n`); } catch { /* без журнала, но программа возвращается */ }
 };
 
-async function waitFor(ready, timeoutMs, stepMs = 500) {
+export async function waitFor(ready, timeoutMs, stepMs = 500) {
   for (const deadline = Date.now() + timeoutMs; ;) {
     const got = ready();
     if (got || Date.now() > deadline) return got;
