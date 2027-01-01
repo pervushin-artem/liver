@@ -137,6 +137,39 @@ test("POST /login: открытая страница получает новую
   });
 });
 
+test("POST /login: чужая просьба — страницы или пользователя — ссылку не сжигает; режим изменения доступа в новую сессию не переходит", async () => {
+  let same = false;
+  await withPanel(async ({ port, otp }) => {
+    const owner = { Origin: `http://127.0.0.1:${port}` };
+    const code = async () => {
+      const issued = await call(port, "POST", "/api/launch-code", { headers: { Authorization: launchAuthorization(SECRET).header } });
+      return new URL(issued.json.url).searchParams.get("code");
+    };
+    const renew = (value, headers) => call(port, "POST", "/login", { body: { code: value }, headers });
+    const first = await code();
+    for (const headers of [{ Origin: "http://evil.example" }, owner]) {
+      const refused = await renew(first, headers);
+      assert.equal(refused.status, 403);
+      assert.equal(refused.headers["set-cookie"], undefined);
+      assert.equal(refused.json.csrf, undefined);
+    }
+    same = true;
+    assert.equal((await renew(first, owner)).status, 200, "владелец входит по той же ссылке");
+
+    const s = await login(port);
+    assert.equal((await s.send("POST", "/api/elevate", { code: otp.code() })).status, 200);
+    const until = async (headers) => (await call(port, "GET", "/api/state", { headers })).json.guard.elevatedUntil;
+    assert.ok(await until({ Cookie: s.cookie, "X-CSRF-Token": s.csrf }) > 0, "в прежней сессии режим включён");
+    const entered = await renew(await code(), { ...owner, Cookie: s.cookie });
+    assert.equal(entered.status, 200);
+    const fresh = { Cookie: entered.headers["set-cookie"][0].split(";")[0], "X-CSRF-Token": entered.json.csrf };
+    assert.equal(await until(fresh), 0, "в новой — нет");
+    const change = await call(port, "POST", "/api/projects", { body: { id: "home", name: "Home", workDir: "x" }, headers: { ...owner, ...fresh } });
+    assert.equal(change.status, 403);
+    assert.equal(change.json.needs, "code");
+  }, { enrolled: true, samePeer: async () => same });
+});
+
 test("без входа — страница HTML на языке панели: как открыть Liver на этой системе, команды — под «Для разработчика», строгая CSP", async () => {
   await withPanel(async ({ port, env }) => {
     const { translator } = await import("../console-core/i18n.mjs");
