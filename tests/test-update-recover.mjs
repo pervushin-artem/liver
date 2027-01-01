@@ -14,7 +14,7 @@ import { electronBinary, launcherPlan } from "../install/install-desktop.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { noticeAfter, noticeCommand } from "../console-core/platform/notice.mjs";
 import { clearLoginOnce, loginOncePlan, setLoginOnce } from "../console-core/platform/login-once.mjs";
-import { processIdentity } from "../console-core/platform/processes.mjs";
+import { ownBirth, processIdentity } from "../console-core/platform/processes.mjs";
 import { LIBS_LEFT, nodePrograms, openGate } from "../console-core/update-gate.mjs";
 import { dismissProblems, noteProblem, openUpdateRecord, readProblems, settleProblem, takeUpdateLock, updatePaths } from "../console-core/update-journal.mjs";
 import { applyUpdate } from "../console-core/update.mjs";
@@ -339,8 +339,20 @@ test("номер процесса оборванного обновления д
   assert.equal(takeUpdateLock(at.root), null);
   hold(born - 3600_000);
   await sleep(300);
-  const release = takeUpdateLock(at.root);
+  let release = takeUpdateLock(at.root);
   assert.equal(typeof release, "function");
+  release();
+  // Номер достался другой программе через секунду после смерти владельца (Windows раздаёт их сразу).
+  const birth = ownBirth();
+  const later = process.platform === "linux" ? birth.replace(/\d+$/, (ticks) => String(ticks - 100)) : String(birth - 1000);
+  const holdBorn = (born, time) => writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date(time).toISOString(), born, token: "t" }));
+  holdBorn(birth, born + 1500);
+  await sleep(300);
+  assert.equal(takeUpdateLock(at.root), null, "владелец жив");
+  holdBorn(later, born + 1600);
+  await sleep(300);
+  release = takeUpdateLock(at.root);
+  assert.equal(typeof release, "function", "родился позже владельца — не он");
   // Владелец закончил и убрал папку в тот миг, когда ждущий проверяет, можно ли в неё писать.
   const gone = (real) => (path, ...rest) => { if (String(path).includes("lock.probe-")) throw Object.assign(new Error("gone"), { code: "ENOENT" }); return real(path, ...rest); };
   assert.equal(withFs("writeFileSync", gone, () => takeUpdateLock(at.root)), null);

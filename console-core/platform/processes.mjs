@@ -93,6 +93,31 @@ export function processIdentity(pid) {
   } catch { return null; }
 }
 
+/** Время создания процесса Windows округляет вниз, часы Node — нет: расхождение в пределах этого — один процесс. */
+const SAME_BIRTH_MS = 50;
+let own;
+/**
+ * Отметка «это я» для записи рядом со своим номером (замок): по ней bornAs отличит этот процесс от
+ * другого, которому номер достанется потом. Linux — отметка ядра, прочие — время запуска своего Node.
+ */
+export function ownBirth() {
+  if (process.platform !== "linux") return (own ??= String(Math.round(performance.timeOrigin)));
+  try { return (own ??= linuxStamp(process.pid)); } catch { return null; } // /proc закрыт: замок и без отметки — замок
+}
+
+/**
+ * Тот ли процесс pid, что записал отметку birth (ownBirth): да, нет; не узнать — null. Номер достаётся
+ * другому только после смерти прежнего, поэтому родившийся позже отметки — чужой, хоть через секунду:
+ * Windows раздаёт освободившиеся номера сразу.
+ */
+export function bornAs(pid, birth) {
+  if (process.platform === "linux") {
+    try { return linuxStamp(pid) === birth; } catch (error) { return error?.code === "ENOENT" || error?.code === "ESRCH" ? false : null; }
+  }
+  const created = processIdentity(pid)?.created;
+  return Number.isFinite(created) ? created <= Number(birth) + SAME_BIRTH_MS : null;
+}
+
 /** pid процессов git, в командной строке которых есть одно из words (без пробелов); не удалось узнать — null. */
 export function gitProcessesWith(words) {
   try {

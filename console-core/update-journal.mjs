@@ -26,15 +26,17 @@ import { tryFileLock } from "./file-lock.mjs";
 import { readJsonOrDefault, readJsonState, retryTransient, writeFileAtomic } from "./fsutil.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 import { clearLoginOnce, setLoginOnce } from "./platform/login-once.mjs";
-import { pidAlive, processIdentity } from "./platform/processes.mjs";
+import { bornAs, pidAlive, processIdentity } from "./platform/processes.mjs";
 import { longLivedNode } from "./platform/programs.mjs";
 import { resumeEnv } from "./update-gate.mjs";
 
 const CORE_DIR = dirname(fileURLToPath(import.meta.url));
 /** Замок, в который владелец не успел записать себя (упал между созданием и записью). */
 const LOCK_STALE_MS = 60_000;
-/** Процесс моложе замка больше чем на столько — не владелец: номер умершего достался другому. */
+/** Замок прежней версии, без отметки запуска: процесс моложе его больше чем на столько — не владелец. */
 const REUSED_PID_MS = 60_000;
+/** Узнанного владельца помнить столько: он мог закончить, а номер — тут же достаться другой программе. */
+const OWNER_KNOWN_MS = 10_000;
 
 export function updatePaths(root) {
   const dir = join(root, ".liver-update");
@@ -44,21 +46,28 @@ export function updatePaths(root) {
 /** Запись незаконченного обновления или null. Не читается (занята) — исключение: «не знаю» — не «нет». */
 export const readUpdateRecord = (root) => readJsonState(updatePaths(root).record, { valid: (r) => typeof r?.from === "string" && typeof r.to === "string" && Array.isArray(r.parts) });
 
-/** «pid время» владельца замка → он ли это: ждущий спрашивает раз за разом, а на Windows это PowerShell. */
+/** «pid время» замка → { owner, at }: его ли это процесс. Ждущий спрашивает раз за разом, а на Windows это PowerShell. */
 const owners = new Map();
 
+function olderThanLock(pid, at) {
+  const created = processIdentity(pid)?.created;
+  return Number.isFinite(created) ? created - Date.parse(at) <= REUSED_PID_MS : null;
+}
+
 /**
- * Жив ли владелец замка, взятого в at: после перезагрузки его номер мог достаться другой программе,
- * поэтому сверяется и время запуска. Для tryFileLock с ownerOnly.
+ * Жив ли владелец замка: его номер мог достаться другой программе (Windows раздаёт освободившиеся
+ * сразу), поэтому сверяется и его запуск (bornAs). Не узнали, он ли это, — «жив», но спросим снова.
+ * Для tryFileLock с ownerOnly.
  */
-export function lockOwnerAlive(pid, at) {
+export function lockOwnerAlive(pid, { at, born }) {
   if (!pidAlive(pid)) return false;
   const key = `${pid} ${at}`;
-  if (!owners.has(key)) {
-    const born = processIdentity(pid)?.created;
-    owners.set(key, !(Number.isFinite(born) && born - Date.parse(at) > REUSED_PID_MS));
-  }
-  return owners.get(key);
+  const known = owners.get(key);
+  if (known && (!known.owner || Date.now() - known.at < OWNER_KNOWN_MS)) return known.owner;
+  const owner = born ? bornAs(pid, born) : olderThanLock(pid, at);
+  if (owner === null) return pidAlive(pid); // процесс кончился, пока о нём спрашивали
+  owners.set(key, { owner, at: Date.now() });
+  return owner;
 }
 
 /**

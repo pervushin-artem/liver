@@ -25,7 +25,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, stat
 import { basename, dirname, join } from "node:path";
 
 import { isLockContention, isTransientFsError, retryTransient, stripBom } from "./fsutil.mjs";
-import { pidAlive } from "./platform/processes.mjs";
+import { ownBirth, pidAlive } from "./platform/processes.mjs";
 
 export const LOCK_STALE_MS = 30_000;
 /** Моложе — не снимать и после смерти владельца: файл мог только что смениться. */
@@ -43,7 +43,7 @@ function parseHolder(text) {
 }
 
 /**
- * Замок сейчас: { id, pid, at, age } или null — его нет. Не читается дольше повторов — исключение:
+ * Замок сейчас: { id, pid, at, born, age } или null — его нет. Не читается дольше повторов — исключение:
  * «не прочитал» — не «нет» и не «чужой». Сначала содержимое, потом возраст: сменился между
  * ними — возраст будет свежего, и замок не сочтут брошенным.
  */
@@ -52,7 +52,7 @@ function lockState(lock, patience = GLANCE) {
     return retryTransient(() => {
       const holder = parseHolder(readFileSync(lock, "utf8"));
       const { mtimeMs } = statSync(lock);
-      return { id: holder.token ? String(holder.token) : `empty${Math.round(mtimeMs)}`, pid: holder.pid, at: holder.at, age: Date.now() - mtimeMs };
+      return { id: holder.token ? String(holder.token) : `empty${Math.round(mtimeMs)}`, pid: holder.pid, at: holder.at, born: holder.born, age: Date.now() - mtimeMs };
     }, patience);
   } catch (error) {
     if (error?.code === "ENOENT") return null;
@@ -64,10 +64,10 @@ function lockState(lock, patience = GLANCE) {
  * Брошен ли: владелец мёртв или неизвестен (пустой замок) — по смерти и возрасту, жив — только по
  * возрасту, а с ownerOnly — никогда: работа идёт часами или компьютер уснул посреди неё.
  */
-function abandoned({ pid, at, age }, { staleMs, alive, ownerOnly = false }) {
-  if (ownerOnly && pid) return (age > DEAD_AFTER_MS || age < -CLOCK_BACK_MS) && !alive(pid, at);
+function abandoned({ pid, at, born, age }, { staleMs, alive, ownerOnly = false }) {
+  if (ownerOnly && pid) return (age > DEAD_AFTER_MS || age < -CLOCK_BACK_MS) && !alive(pid, { at, born });
   if (age > staleMs) return true;
-  if (pid && alive(pid, at)) return false;
+  if (pid && alive(pid, { at, born })) return false;
   return age < -CLOCK_BACK_MS || (Boolean(pid) && age > DEAD_AFTER_MS);
 }
 
@@ -107,7 +107,8 @@ function sweepBreakers(lock, rules) {
 
 /**
  * Одна попытка взять замок: { token } — взят; { again: true } — брошенный снят, пробовать
- * сразу; {} — занят. rules — { staleMs, alive }; alive(pid, at) — жив ли владелец замка, at — когда взял.
+ * сразу; {} — занят. rules — { staleMs, alive }; alive(pid, { at, born }) — жив ли владелец
+ * замка: at — когда взял, born — отметка его запуска (ownBirth; у замка прежней версии её нет).
  */
 function takeLock(lock, rules) {
   const token = randomBytes(8).toString("hex");
@@ -124,7 +125,7 @@ function takeLock(lock, rules) {
     return { again: true };
   }
   try {
-    try { writeFileSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString(), token })); } finally { closeSync(fd); }
+    try { writeFileSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString(), born: ownBirth(), token })); } finally { closeSync(fd); }
   } catch (error) {
     removeLock(lock); // жетон не записался (нет места) — пустой замок не оставлять
     throw error;
