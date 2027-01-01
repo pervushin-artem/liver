@@ -27,6 +27,7 @@ import { closeDesktopApp, electronBinary } from "../install/install-desktop.mjs"
 import { desktopAppEnv, nodeChildEnv, openUrlCommand } from "../console-core/platform/programs.mjs";
 import { launchAuthorization, newNonce, sign, signatureMatches } from "./auth.mjs";
 import { readPanelSettings } from "./settings.mjs";
+import { unfinishedMove, unfinishedMoveError } from "../console-core/move-pending.mjs";
 import { activeStopMark, clearStopMark } from "../console-core/panel-stop-mark.mjs";
 import { relaunchThroughTask } from "../console-core/elevation.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
@@ -81,6 +82,7 @@ export async function openPanel({
   if (state === "none") {
     // Идёт переезд данных: сервер и служба на прежних путях испортили бы его (console-core/panel-stop-mark.mjs).
     if (activeStopMark(settings.port, { dir: stopMarkDir })?.reason === "move") throw new Error(tr("open.move_running"));
+    if (unfinishedMove(env)) throw unfinishedMoveError(env);
     // Запуск — решение поднять панель снова: метка «остановлен нарочно» больше не нужна.
     clearStopMark(settings.port, { dir: stopMarkDir, reason: "stop" });
     startServer(env);
@@ -144,8 +146,8 @@ if (isMain(import.meta.url)) {
     const noBrowser = process.argv.includes("--no-browser");
     const supervise = !process.argv.includes("--no-supervisor");
     // Переезд каталогов агентов оборвался (питание, убитый процесс) — сначала закончить его.
-    const { recoverMove } = await import("../install/move-to-projects.mjs");
-    try { recoverMove({ log: (line) => console.error(line) }); } catch (error) { console.error(error.message); }
+    const { settleMove } = await import("../install/move-to-projects.mjs");
+    settleMove({ log: (line) => console.error(line) }); // не закончить — ошибка, и панель не поднимается
     // --print-url — ссылку входа не открывать, а напечатать одной строкой: её открывает
     // окно программы Liver (desktop/), а не браузер.
     if (process.argv.includes("--print-url")) {

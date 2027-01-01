@@ -109,6 +109,28 @@ function Get-StopMarkTable {
     return $script:stopMarkTable
 }
 
+# Незаконченный переезд данных: файл его записи или $null. То же правило и те же имена, что у
+# unfinishedMove в console-core\move-pending.mjs: папки не там, где их ждёт метка, и
+# супервизор, поднятый в этот момент, работал бы на копии.
+function Get-UnfinishedMove {
+    $default = Get-AgentDataDir 'panel'
+    if ([IO.Path]::GetFullPath((Get-AgentConsoleHome)) -ne [IO.Path]::GetFullPath($default)) { return $null }
+    $target = Join-Path $env:USERPROFILE 'Desktop\Liver\data'
+    $liver = Join-Path $target 'liver-move.pending.json'
+    if ([IO.File]::Exists($liver) -and -not [IO.File]::Exists((Join-Path $target 'liver-data.json'))) { return $liver }
+    $root = Get-LiverDataRoot
+    if (-not $root) { return $null }
+    $marker = Join-Path $root 'liver-data.json'
+    $projects = Join-Path $root 'projects-move.pending.json'
+    if (-not [IO.File]::Exists($marker) -or -not [IO.File]::Exists($projects)) { return $null }
+    try {
+        $now = [IO.File]::ReadAllText($marker, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        $planned = [IO.File]::ReadAllText($projects, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        if ([int]$now.layout -eq [int]$planned.layout) { return $null }
+    } catch { <# не прочитать — не знаем, где папки: считать незаконченным #> }
+    return $projects
+}
+
 function Get-MoveHold([string]$Dir = (Get-NodeTempDir), [datetime]$Now = (Get-Date)) {
     $port = 0
     try {

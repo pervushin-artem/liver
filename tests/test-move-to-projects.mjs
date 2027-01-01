@@ -22,7 +22,10 @@ import { privateRoots } from "../console-core/private-dirs.mjs";
 import { createAgent } from "../console-core/provision.mjs";
 import { launchAuthorization } from "../web-panel/auth.mjs";
 import { startServer } from "../web-panel/server.mjs";
-import { moveToProjects, planProjects, recoverMove, rollbackProjects } from "../install/move-to-projects.mjs";
+import { moveToProjects, planProjects, recoverMove, rollbackProjects, settleMove } from "../install/move-to-projects.mjs";
+import { unfinishedMove } from "../console-core/move-pending.mjs";
+import { ensureSupervisor } from "../console-core/supervisor.mjs";
+import { openPanel } from "../web-panel/open.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { cleanPanelOptions, cleanProfileEnv } from "./helpers/clean-machine.mjs";
@@ -141,6 +144,34 @@ test("папка не вернулась — ошибка об этом, её в
   } finally { patch(original); }
   for (const [from] of pairs) assert.ok(existsSync(from), from);
   assert.ok(!p.has("projects") && !p.has("projects-move.pending.json") && !p.has("move.lock"));
+}));
+
+test("каталоги не вернулись — панель и служба не поднимаются; следующий запуск возвращает их с новыми данными", () => withProfile({}, async (p) => {
+  fill(p);
+  const pairs = planProjects({ env: p.env }).moves.map((m) => [m.from, m.to]);
+  const codex = join(p.data, "agents", "codex");
+  const moved = pairs.filter(([from]) => dirname(from) === codex);
+  for (const [from, to] of moved) { mkdirSync(dirname(to), { recursive: true }); renameSync(from, to); }
+  writeFileSync(join(moved[0][1], "new.txt"), "новое");
+  p.put("projects-move.pending.json", { pid: 0, layout: 2, pairs });
+  // Вернуть некуда: на месте папки агентов — файл.
+  rmSync(codex, { recursive: true });
+  writeFileSync(codex, "");
+  assert.throws(() => settleMove({ env: p.env }), /оборвался|interrupted/);
+  let started = 0;
+  const count = () => { started += 1; throw new Error("не должен запускаться"); };
+  await assert.rejects(openPanel({ env: p.env, settings: { port: 1, secret: "s" }, stopMarkDir: p.home, fetchImpl: async () => { throw new Error("нет"); }, startServer: count, openBrowser: false }), /оборвался|interrupted/);
+  assert.equal(await ensureSupervisor({ env: p.env, status: { running: false }, spawnImpl: count, platform: "linux" }), "held");
+  assert.equal(started, 0);
+  rmSync(codex);
+  settleMove({ env: p.env });
+  assert.equal(unfinishedMove(p.env), null);
+  for (const [from] of pairs) assert.ok(existsSync(from), from);
+  assert.equal(readFileSync(join(moved[0][0], "new.txt"), "utf8"), "новое");
+  // Метка уже новая — папки на местах, остались записи: панели это не мешает.
+  p.put("liver-data.json", { layout: 2 });
+  p.put("projects-move.pending.json", { pid: 0, layout: 2, pairs });
+  assert.equal(unfinishedMove(p.env), null);
 }));
 
 test("под работающим агентом не переезжает", () => withProfile({}, (p) => {

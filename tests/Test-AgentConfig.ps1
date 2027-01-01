@@ -622,7 +622,29 @@ $claudeBots = @(
         New-Item -ItemType Directory -Force -Path (Join-Path $env:USERPROFILE '.agent-console') | Out-Null
         Assert-Equal 'без метки, с прежним каталогом — прежнее место панели' (Get-AgentConsoleHome) (Join-Path $env:USERPROFILE '.agent-console')
         New-Item -ItemType Directory -Force -Path (Join-Path $env:USERPROFILE 'Desktop\Liver\data') | Out-Null
+        # Оборванный переезд: супервизор и Node судят одинаково (console-core\move-pending.mjs).
+        $pendingUrl = ([Uri](Join-Path $repoRoot 'console-core\move-pending.mjs')).AbsoluteUri
+        $nodeUnfinished = { ((& node --input-type=module -e "import { unfinishedMove } from '$pendingUrl'; process.stdout.write(unfinishedMove() ?? '')") | Out-String).Trim() }
+        $liverPending = Join-Path $env:USERPROFILE 'Desktop\Liver\data\liver-move.pending.json'
+        $projectsPending = Join-Path $env:USERPROFILE 'Desktop\Liver\data\projects-move.pending.json'
+        Assert-Equal 'переезда нет — супервизор встаёт' ([string](Get-UnfinishedMove)) ''
+        [IO.File]::WriteAllText($liverPending, '{}', $utf8)
+        Assert-Equal 'переезд данных оборван — супервизор не встаёт' ([string](Get-UnfinishedMove)) $liverPending
+        Assert-Equal 'Node и PowerShell согласны об оборванном переезде данных' (& $nodeUnfinished) $liverPending
+        $supervisor = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + (Join-Path $repoRoot 'panel\launch-all.ps1') + '"'), '-Headless') -WindowStyle Hidden -PassThru
+        $left = $supervisor.WaitForExit(60000)
+        if (-not $left) { $supervisor.Kill() }
+        Assert-Equal 'launch-all.ps1 вышел сам' $left $true
+        Assert-Equal 'launch-all.ps1 ничего не создал' (Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.agent-console\config.json')) $false
         [IO.File]::WriteAllText((Join-Path $env:USERPROFILE 'Desktop\Liver\data\liver-data.json'), '{}', $utf8)
+        Assert-Equal 'метка уже стоит — переезд данных состоялся' ([string](Get-UnfinishedMove)) ''
+        [IO.File]::WriteAllText($projectsPending, '{"layout":2}', $utf8)
+        Assert-Equal 'раскладка оборвана — супервизор не встаёт' ([string](Get-UnfinishedMove)) $projectsPending
+        Assert-Equal 'Node и PowerShell согласны об оборванной раскладке' (& $nodeUnfinished) $projectsPending
+        [IO.File]::WriteAllText($projectsPending, '{"layout":0}', $utf8)
+        Assert-Equal 'раскладка уже в метке — не мешает' ([string](Get-UnfinishedMove)) ''
+        Assert-Equal 'Node согласен' (& $nodeUnfinished) ''
+        Remove-Item -LiteralPath $liverPending, $projectsPending -Force
         Assert-Equal 'с меткой — панель в Liver' (Get-AgentConsoleHome) (Join-Path $env:USERPROFILE 'Desktop\Liver\data\panel')
         Assert-Equal 'с меткой — агенты Claude в Liver' (Get-ClaudeChannelsRoot) (Join-Path $env:USERPROFILE 'Desktop\Liver\data\agents\claude')
         Assert-Equal 'с меткой — агенты Codex в Liver' (Get-CodexChannelsRoot) (Join-Path $env:USERPROFILE 'Desktop\Liver\data\agents\codex')

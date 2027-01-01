@@ -2,16 +2,23 @@
 // на временном профиле: живые данные не трогаются, служба не участвует.
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { agentStateDir, codexAgentStateDir, consoleHome, desktopDir, LIVER_MARKER, liverDataRoot, liverDataTarget, secretaryRoot } from "../console-core/paths.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { compareTrees, listenerPids, moveData, moverAlive, planMove, recoverLiverMove, restoreDecisions, rollbackData } from "../install/move-to-liver.mjs";
-import { recoverMove } from "../install/move-to-projects.mjs";
+import { recoverMove, settleMove } from "../install/move-to-projects.mjs";
+import { unfinishedMove } from "../console-core/move-pending.mjs";
+import { runService } from "../console-core/service/service.mjs";
+import { ensureSupervisor } from "../console-core/supervisor.mjs";
+import { openPanel } from "../web-panel/open.mjs";
+import { cleanProfileEnv } from "./helpers/clean-machine.mjs";
 
 function profile() {
   const home = mkdtempSync(join(tmpdir(), "liver-"));
@@ -184,6 +191,58 @@ test("не вернулся один каталог консоли — след�
     assert.equal(recoverLiverMove({ env: p.env }), true);
     assertUntouched(p);
   } finally { fs.renameSync = original; syncBuiltinESMExports(); p.done(); }
+});
+
+test("возврат не удался — панель и служба не поднимаются; следующий запуск возвращает, и сделанное в копиях цело", async () => {
+  const p = profile();
+  const channels = join(p.home, ".codex", "channels");
+  const copy = (...rel) => join(p.home, "Desktop", "Liver", "data", ...rel);
+  try {
+    let pending;
+    const { moves, root } = moveData({ env: p.env, config: p.config, keep: () => { pending = JSON.parse(readFileSync(pendingOf(p), "utf8")); } });
+    rmSync(join(root, LIVER_MARKER));
+    const agent = moves.find((m) => m.part === "claude");
+    renameSync(agent.old, agent.from);
+    writeFileSync(pendingOf(p), JSON.stringify({ ...pending, pid: 0 }));
+    // С копиями поработали: дописан разговор, изменён реестр.
+    writeFileSync(copy("agents", "claude", "a", "session.id"), "s-2");
+    writeFileSync(copy("agents", "claude", "a", "new.txt"), "новое");
+    writeFileSync(copy("panel", "config.json"), '{"n":2}');
+    // Вернуть агентов Codex некуда: на месте их папки — файл.
+    rmSync(channels, { recursive: true });
+    writeFileSync(channels, "");
+
+    const interrupted = /оборвался|interrupted/;
+    for (let n = 0; n < 2; n++) assert.throws(() => settleMove({ env: p.env }), interrupted);
+    let started = 0;
+    const count = () => { started += 1; throw new Error("не должен запускаться"); };
+    await assert.rejects(openPanel({ env: p.env, settings: { port: 1, secret: "s" }, stopMarkDir: p.home, fetchImpl: async () => { throw new Error("нет"); }, startServer: count, openBrowser: false }), interrupted);
+    for (const platform of ["linux", "win32"]) assert.equal(await ensureSupervisor({ env: p.env, status: { running: false }, spawnImpl: count, platform }), "held");
+    const lines = [];
+    await runService({ env: p.env, platform: "linux", log: (line) => lines.push(line) });
+    assert.match(lines.join(), interrupted);
+    assert.equal(started, 0);
+    // Настоящие входы: окно Liver и автозапуск, сам сервер.
+    for (const args of [["open.mjs", "--print-url"], ["open.mjs", "--no-browser"], ["server.mjs"]]) {
+      const run = spawnSync(process.execPath, [fileURLToPath(new URL(`../web-panel/${args[0]}`, import.meta.url)), ...args.slice(1)], { env: cleanProfileEnv(p.home), encoding: "utf8", timeout: 60_000, windowsHide: true });
+      assert.equal(run.status, 1, `${args.join(" ")}: ${run.stderr}`);
+      assert.match(run.stderr.trim().split(/\r?\n/).at(-1), interrupted, "последняя строка — её показывает окно Liver");
+    }
+    for (const dir of [join(p.home, ".agent-console"), copy("panel")]) assert.ok(!existsSync(join(dir, "web-panel.json")), "настройки панели не созданы");
+    assert.equal(readFileSync(copy("agents", "claude", "a", "session.id"), "utf8"), "s-2", "копии на месте");
+
+    rmSync(channels);
+    settleMove({ env: p.env });
+    assert.equal(unfinishedMove(p.env), null);
+    assertUntouched(p);
+    assert.equal(readFileSync(join(agent.from, "session.id"), "utf8"), "s-1");
+    const home = join(p.home, ".agent-console");
+    const aside = join(home, readdirSync(home).find((name) => name.startsWith("копии-после-сбоя-")));
+    assert.equal(readFileSync(join(aside, "claude", "a", "session.id"), "utf8"), "s-2");
+    assert.equal(readFileSync(join(aside, "claude", "a", "new.txt"), "utf8"), "новое");
+    assert.equal(readFileSync(join(aside, "panel", "config.json"), "utf8"), '{"n":2}');
+    assert.ok(!existsSync(join(aside, "claude", "a", "inbox")) && !existsSync(join(aside, "codex")), "отложены только отличия");
+  } finally { p.done(); }
 });
 
 test("возврат оборванного переезда идёт у одного: второй запуск ждёт и ничего не двигает", () => {

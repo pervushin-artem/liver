@@ -35,6 +35,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { readJsonRequired } from "./fsutil.mjs";
+import { unfinishedMove } from "./move-pending.mjs";
 import { consoleHome } from "./paths.mjs";
 import { windowsProgram } from "./platform/exec-search.mjs";
 import { xdgUserDirs } from "./platform/paths.mjs";
@@ -195,8 +196,13 @@ export function panelPort(env = process.env) {
   } catch { return null; }
 }
 
-/** Идёт переезд данных (метка «move»): службу и сервер панели не поднимать. Метка или null. */
+/**
+ * Службу и сервер панели не поднимать: идёт переезд данных (метка «move») или прошлый оборвался
+ * и папки ещё не возвращены (move-pending.mjs; unfinished — файл его записи). Метка или null.
+ */
 export function moveHold(env = process.env, { dir, now, isAlive, startTimeOf } = {}) {
   const mark = activeStopMark(panelPort(env), { dir, now, isAlive, startTimeOf });
-  return mark?.reason === MOVE ? mark : null;
+  if (mark?.reason === MOVE) return mark;
+  const unfinished = unfinishedMove(env);
+  return unfinished ? { reason: MOVE, unfinished } : null;
 }

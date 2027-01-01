@@ -6,6 +6,7 @@
   "ps.config.unreadable": "the registry {path} cannot be parsed: {error}",
   "ps.panel_title": "Agents",
   "ps.window_title": "{title}: launch and status",
+  "ps.move.unfinished": "The last move of the Liver data was interrupted, and the folders are not back in place yet. The agents were not started, your data is intact. Start Liver with its usual icon: it will put the folders back.",
   "ps.already_running.title": "The panel is already running. A second window cannot be opened.",
   "ps.already_running.why1": "Two panels start two secretary services on one token, and both stop",
   "ps.already_running.why2": "receiving messages. Use the agent panel window that is already open.",

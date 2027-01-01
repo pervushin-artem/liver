@@ -41,8 +41,10 @@ import { LIVER_MARKER, OUTSIDE_PROJECT, PROJECTS_LAYOUT, configPath, consoleHome
 import { isPathWithin } from "../console-core/platform/paths.mjs";
 import { pidAlive } from "../console-core/platform/processes.mjs";
 import { busyAgents, registryOrNull, writeMoveProgress } from "../console-core/move-progress.mjs";
+import { panelTranslator } from "../console-core/i18n.mjs";
+import { projectsMoveFile as pendingFile, unfinishedMove, unfinishedMoveError } from "../console-core/move-pending.mjs";
 import { undoJournal } from "../console-core/undo-journal.mjs";
-import { MoveError, holdPanelStopped, liverMovePending, moverAlive, endLiverMove, renameBack, restoreDecisions, restoreRunning, startEverything, stopEverything, stopWebPanel, withMoveLock } from "./move-to-liver.mjs";
+import { MOVE_BUSY, MoveError, holdPanelStopped, liverMovePending, moverAlive, endLiverMove, renameBack, restoreDecisions, restoreRunning, startEverything, stopEverything, stopWebPanel, withMoveLock } from "./move-to-liver.mjs";
 
 const OVERRIDES = ["AGENT_CONSOLE_HOME", "AGENT_CONSOLE_CLAUDE_CHANNELS", "AGENT_CONSOLE_CODEX_CHANNELS"];
 // Codex первым: работающий агент старой схемы (вне реестра) сохраняет имя, по нему одобрен доступ.
@@ -98,8 +100,6 @@ export function liveAgentDirs(dirs) {
   }));
 }
 
-const pendingFile = (root) => join(root, "projects-move.pending.json");
-
 function setLayout(root, layout) {
   const { layout: _, projectsAt, ...marker } = readMarker(root);
   writeFileAtomic(join(root, LIVER_MARKER), `${JSON.stringify(layout ? { ...marker, layout, projectsAt: new Date().toISOString() } : marker, null, 2)}\n`);
@@ -154,6 +154,21 @@ function relocate(env, plan, layout, { log, finish = () => {} }) {
 export function recoverMove(options = {}) {
   const { env = process.env } = options;
   return (liverMovePending(env) || movePending(env)) && withMoveLock(env, () => endMove(options), options);
+}
+
+/**
+ * Перед подъёмом панели: закончить оборванный переезд, а не вышло — исключение с причиной и
+ * советом на языке панели. Поднимать её тогда нельзя: папки не там, где их ждёт метка.
+ * Не дописались только записи в уже переехавших папках — не помеха, допишет следующий запуск.
+ */
+export function settleMove({ env = process.env, log = () => {}, waitMs = 30_000 } = {}) {
+  let failure = null;
+  try { recoverMove({ env, log, waitMs }); } catch (error) { failure = error; }
+  const unfinished = unfinishedMove(env);
+  if (!unfinished) { if (failure) log(failure.message); return; }
+  // Переезд жив или его заканчивает другой запуск: панель поднимет он.
+  if (!failure || failure.code === MOVE_BUSY) throw new Error(panelTranslator(env)("open.move_running"));
+  throw unfinishedMoveError(env, failure.path ? `${failure.path} — ${failure.code}` : failure.message);
 }
 
 /** Есть ли запись о незавершённом переезде каталогов. */

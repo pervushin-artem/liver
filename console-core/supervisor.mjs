@@ -66,8 +66,8 @@ async function startNodeService({ env, spawnImpl }) {
 }
 
 /**
- * "running" — уже работает; "started" — запуск отдан; "held" — идёт переезд данных, служба
- * остановлена им нарочно и не поднимается (метка «move», console-core/panel-stop-mark.mjs);
+ * "running" — уже работает; "started" — запуск отдан; "held" — переезд данных идёт или
+ * оборвался, и службу поднимать нельзя (moveHold, console-core/panel-stop-mark.mjs);
  * исключение — запуск не удался (код промежуточного шага не 0). Исходы различимы.
  */
 export async function ensureSupervisor({ env = process.env, spawnImpl = spawn, status = readFleetStatus(env), timeoutMs = 20_000, platform = process.platform, hold = moveHold } = {}) {

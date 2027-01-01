@@ -35,6 +35,7 @@ import { TextError, messageOf, panelTranslator, translator } from "../i18n.mjs";
 import { refuseOnWindows, runLauncher, waitForStop } from "../launcher.mjs";
 import { createDurableSchedule, sharedTranscriptPath } from "../durable-schedule.mjs";
 import { consoleHome } from "../paths.mjs";
+import { unfinishedMoveError } from "../move-pending.mjs";
 import { moveHold } from "../panel-stop-mark.mjs";
 import { createProblemLog } from "../problem-log.mjs";
 import { hasBackgroundWork, processMemoryMb } from "../platform/processes.mjs";
@@ -677,7 +678,8 @@ export function rotateServiceLog(env = process.env, { max = LOG_MAX_BYTES } = {}
 export async function runService({ env = process.env, platform = process.platform, runDir = defaultRunDir(), log = console.error, wait = waitForStop, timers = realTimers, hold = moveHold } = {}) {
   refuseOnWindows("panel/launch-all.ps1", platform);
   // Переезд данных остановил службу нарочно и поднимет её сам (метка «move», panel-stop-mark.mjs).
-  if (hold(env)) { log("идёт переезд каталогов агентов: служба поднимется по его окончании"); return; }
+  const held = hold(env);
+  if (held) { log(held.unfinished ? unfinishedMoveError(env).message : "идёт переезд каталогов агентов: служба поднимется по его окончании"); return; }
   securePrivateRoots(env, [runDir]);
   const lease = await acquirePosixLease(supervisorLeaseDigest(env), { runDir });
   if (!lease) { log("служба уже запущена"); return; }

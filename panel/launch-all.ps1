@@ -24,6 +24,17 @@ param(
 $script:headless = [bool]$Headless
 . (Join-Path $PSScriptRoot 'agent-instance.ps1')
 
+# Прошлый переезд данных оборвался, и папки ещё не на местах: вернёт их запуск Liver (open.mjs),
+# а супервизор, поднятый сейчас, работал бы на копиях.
+if (-not $Once -and (Get-UnfinishedMove)) {
+    if (-not $script:headless) {
+        Write-Host ''
+        Write-Host ('  ' + (Get-PanelText 'ps.move.unfinished')) -ForegroundColor Yellow
+        try { [void][Console]::ReadLine() } catch { Start-Sleep -Seconds 20 }
+    }
+    exit 0
+}
+
 # Реестр читается ДО всего остального: от него зависит даже заголовок окна.
 $script:configNotice = ''
 $script:agentConfig = $null

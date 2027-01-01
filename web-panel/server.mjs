@@ -45,6 +45,7 @@ import { ensureDaemon } from "../console-core/timers-cli.mjs";
 import { readAssets, watchCode } from "./build-stamp.mjs";
 import { peerIsSameUser } from "../console-core/platform/peer-owner.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
+import { unfinishedMove, unfinishedMoveError } from "../console-core/move-pending.mjs";
 import { isMain } from "../console-core/platform/is-main.mjs";
 
 import { createContext } from "./server-context.mjs";
@@ -167,6 +168,8 @@ export async function startServer({ env = process.env, port = 0, secret, ...opti
 }
 
 if (isMain(import.meta.url)) {
+  // Первым: чтение настроек создаёт файл, а папки ещё не на местах (console-core/move-pending.mjs).
+  if (unfinishedMove()) { console.error(unfinishedMoveError().message); process.exit(1); }
   const { readPanelSettings } = await import("./settings.mjs");
   const settings = readPanelSettings(process.env, { create: true });
   const { port, panel } = await startServer({ env: process.env, port: settings.port, secret: settings.secret });
