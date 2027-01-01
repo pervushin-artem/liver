@@ -7,7 +7,7 @@ import { configPath, emptyConfig, loadConfig, stateDirOf } from "../console-core
 import { panelTranslator } from "../console-core/i18n.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
 import { maskSecrets } from "../console-core/agent-status.mjs";
-import { openRestartLog } from "./restart.mjs";
+import { openRestartLog } from "./restart-log.mjs";
 import { HttpError } from "./server-errors.mjs";
 
 // Веб-панель — всегда оператор: вошли одноразовой ссылкой с ярлыка. Переменная агента,

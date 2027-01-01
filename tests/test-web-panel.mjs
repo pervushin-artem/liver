@@ -311,7 +311,7 @@ test("open.mjs: процесс, занявший порт, не получает
     await assert.rejects(openPanel({
       settings: { port: squatter.address().port, secret: SECRET },
       startServer: () => { started = true; }, openUrl: (u) => opened.push(u),
-    }), /не панель|other than the panel/);
+    }), /отвечает не эта панель|other than this panel/);
     assert.deepEqual(opened, [], "ссылка самозванца не открыта");
     assert.equal(started, false, "свой сервер поверх занятого порта не поднимается");
     assert.ok(seen.length > 0, "самозванца действительно спрашивали");

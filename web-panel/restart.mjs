@@ -26,16 +26,15 @@
 //   node web-panel/restart.mjs [--wait-pid <pid>] [--ready <токен>] [--no-browser]
 //   (--no-browser — не трогать окно)
 
-import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { isMain } from "../console-core/platform/is-main.mjs";
 import { pidAlive } from "../console-core/platform/processes.mjs";
+import { openRestartLog } from "./restart-log.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// Журнал больше этого — прежний уходит в restart.log.1.
-const LOG_LIMIT = 256 * 1024;
 // Замок старше этого — от упавшего помощника, даже если его pid достался другому процессу.
 const LOCK_STALE_MS = 10 * 60_000;
 
@@ -61,36 +60,6 @@ export function takeRestartLock(file, { now = Date.now(), isAlive = pidAlive } =
 /** Снять свой замок (чужой — не трогать). */
 export function releaseRestartLock(file) {
   try { if (JSON.parse(readFileSync(file, "utf8")).pid === process.pid) rmSync(file, { force: true }); } catch { /* нет замка */ }
-}
-
-/**
- * Журнал шагов: строка на шаг, время и pid. Не пишется — не мешает перезапуску.
- * Больше LOG_LIMIT — уходит в `.1`: при открытии и перед каждой записью, так что журнал
- * долго работающего сервера (server.log) тоже не растёт без предела. `repeatMs` — та же
- * строка (шаг и текст) в пределах окна не пишется снова: обработчик, который падает на
- * каждом опросе страницы, иначе заполнил бы журнал одной ошибкой.
- */
-export function openRestartLog(file, { repeatMs = 0, now = Date.now } = {}) {
-  const rotate = () => {
-    if (statSync(file, { throwIfNoEntry: false })?.size > LOG_LIMIT) renameSync(file, `${file}.1`);
-  };
-  try {
-    mkdirSync(dirname(file), { recursive: true });
-    rotate();
-  } catch { /* без журнала, но перезапуск идёт */ }
-  const lastWritten = new Map(); // «шаг\0текст» -> время записи
-  return (step, text = "") => {
-    if (repeatMs > 0) {
-      const at = now();
-      const key = `${step}\0${text}`;
-      if (at - (lastWritten.get(key) ?? -Infinity) < repeatMs) return;
-      if (lastWritten.size >= 100) for (const [k, t] of lastWritten) if (at - t >= repeatMs) lastWritten.delete(k);
-      if (lastWritten.size >= 100) lastWritten.clear();
-      lastWritten.set(key, at);
-    }
-    try { rotate(); } catch { /* занят — пишем в прежний */ }
-    try { appendFileSync(file, `${new Date().toISOString()} [${process.pid}] ${step}${text ? `: ${text}` : ""}\n`, { mode: 0o600 }); } catch { /* диск */ }
-  };
 }
 
 async function defaultDeps() {

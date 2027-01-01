@@ -15,7 +15,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { launchRestartHelper, restartMethods, restartReadyFile, startProcessCommand } from "../web-panel/restart-launch.mjs";
-import { openRestartLog, releaseRestartLock, restartLogName, runRestart, takeRestartLock } from "../web-panel/restart.mjs";
+import { openRestartLog } from "../web-panel/restart-log.mjs";
+import { releaseRestartLock, restartLogName, runRestart, takeRestartLock } from "../web-panel/restart.mjs";
 
 const FIXTURE = fileURLToPath(new URL("./fixtures/restart-ready.mjs", import.meta.url));
 const RESTART = fileURLToPath(new URL("../web-panel/restart.mjs", import.meta.url));
