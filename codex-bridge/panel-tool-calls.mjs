@@ -130,7 +130,8 @@ export function createPanelToolCalls(bridge) {
     } catch (error) {
       if (reserved) groupRelease(context);
       const message = safeErrorForTelegram(error);
-      console.error(`[${name}] ${message}`);
+      // details — только журналу: в них пути компьютера (claude-router/pdf-render.mjs).
+      console.error(`[${name}] ${message}${error?.details ? `\n${error.details}` : ""}`);
       return { success: false, text: message };
     }
   }

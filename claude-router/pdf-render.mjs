@@ -33,6 +33,8 @@ import "../console-core/platform/exec-search.mjs"; // не искать прог
 
 export const PDF_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline' data:; img-src data:; font-src data:; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
 const TIMEOUT_MS = 60_000;
+/** Сколько знаков о сбое печати — журналу: конец, там причина. */
+const DETAILS_MAX = 4000;
 
 export function findBrowser(explicit) {
   if (explicit) return existsSync(explicit) ? explicit : null;
@@ -88,15 +90,18 @@ function servePage(html, csp) {
 }
 
 /**
- * Почему программа печати не дала PDF — агенту и журналу: чем кончилась (код выхода, сигнал, срок),
- * дошла ли до страницы и последние строки её stderr. Командной строки с путями компьютера здесь нет.
+ * Почему программа печати не дала PDF: чем кончилась (код выхода, сигнал, срок) и дошла ли до страницы.
+ * message видит агент, в том числе в чате гостя: слов самой программы там нет — в них бывают пути
+ * компьютера с именем пользователя. Они — в details, для журнала (его пишет тот, кто печатал).
  */
 export function printFailure(error, stderr, { served }) {
-  const how = error.killed ? `не уложился в ${TIMEOUT_MS / 1000} с и снят`
-    : error.signal ? `завершён сигналом ${error.signal}`
-      : typeof error.code === "number" ? `вышел с кодом ${error.code}${error.code > 255 ? ` (0x${error.code.toString(16)})` : ""}` : `не запустился: ${error.code ?? error.message}`;
-  const said = String(stderr ?? "").trim().split(/\r?\n/).slice(-5).join("\n").slice(-1500);
-  return `браузер не напечатал PDF: ${how}; страницу отчёта ${served ? "открыл" : "не открыл"}${said ? `\n${said}` : ""}`;
+  const how = error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "вывел слишком много текста и снят"
+    : error.killed ? `не уложился в ${TIMEOUT_MS / 1000} с и снят`
+      : error.signal ? `завершён сигналом ${error.signal}`
+        : typeof error.code === "number" ? `вышел с кодом ${error.code}${error.code > 255 ? ` (0x${error.code.toString(16)})` : ""}` : `не запустился${error.code ? `: ${error.code}` : ""}`;
+  const message = `браузер не напечатал PDF: ${how}; страницу отчёта ${served ? "открыл" : "не открыл"}`;
+  const said = String(stderr ?? "").trim();   // execFile уже дописывает его к «Command failed: …»
+  return Object.assign(new Error(message), { details: (error.message.includes(said) ? error.message : `${error.message}\n${said}`).trim().slice(-DETAILS_MAX) });
 }
 
 /**
@@ -113,7 +118,7 @@ export async function renderPdf(html, outPdf, { browser, csp = PDF_CSP, printer 
   try {
     if (existsSync(outPdf)) rmSync(outPdf);
     await new Promise((resolve, reject) => {
-      const done = (err, _stdout, stderr) => (err && !existsSync(outPdf) ? reject(new Error(printFailure(err, stderr, { served: srv.served() }))) : resolve());
+      const done = (err, _stdout, stderr) => (err && !existsSync(outPdf) ? reject(printFailure(err, stderr, { served: srv.served() })) : resolve());
       if (printer.kind === "electron") {
         const env = { ...desktopAppEnv(process.env), LIVER_PDF_URL: srv.url, LIVER_PDF_PROXY: `http://127.0.0.1:${srv.port}`, LIVER_PDF_OUT: outPdf, LIVER_PDF_PROFILE: profile };
         return execFile(program, [ELECTRON_SCRIPT], { windowsHide: true, timeout: TIMEOUT_MS, env }, done);

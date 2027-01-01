@@ -18,6 +18,9 @@ import { SAFE_INPUT_ARGS } from "../console-core/media-input.mjs";
 import { VIDEO_MARK, applyCaptionPatch, applyReplyPatch, applyVideoPatch } from "../console-core/plugin-reply-patch.mjs";
 import { routerSource } from "./helpers/router-source.mjs";
 
+/** Печать, сбой которой в отчёте теста виден целиком: message — для агента, причина — в details. */
+const print = (...args) => renderPdf(...args).catch((error) => { throw new Error([error.message, error.details].filter(Boolean).join("\n"), { cause: error }); });
+
 async function withDir(run) {
   const dir = mkdtempSync(join(tmpdir(), "media-safety-"));
   try { await run(dir); } finally { removeTestDir(dir); }
@@ -49,11 +52,11 @@ test(`PDF (${printerName}): ни переход, ни вставка не обр
       }
     }
     const out = join(dir, "good.pdf");
-    await renderPdf(`${page}<style>h1{color:red}</style><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">`, out, { printer });
+    await print(`${page}<style>h1{color:red}</style><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">`, out, { printer });
     assert.equal(readFileSync(out).subarray(0, 5).toString(), "%PDF-");
     assert.ok(statSync(out).size > 500);
     // Переход заблокирован самой страницей: отчёт печатается, а не страница ошибки прокси.
-    await renderPdf(page + attacks["переход"], out, { printer });
+    await print(page + attacks["переход"], out, { printer });
     assert.ok(existsSync(out));
   } finally {
     canary.closeAllConnections();
@@ -68,15 +71,22 @@ test("PDF: без браузера печатает Electron программы 
   await assert.rejects(renderPdf("<p>x</p>", "x.pdf", { printer: null }), /Edge, Chrome или Chromium/);
 });
 
-test("PDF не напечатан: в ошибке — код выхода, сигнал или срок, дошёл ли до страницы и stderr; без командной строки", () => {
-  const command = "Command failed: C:\\Edge\\msedge.exe --user-data-dir=C:\\Users\\x";
-  const failure = (error, stderr, served) => printFailure(Object.assign(new Error(command), error), stderr, { served });
-  assert.equal(failure({ code: 21 }, "строка\r\n", true), "браузер не напечатал PDF: вышел с кодом 21; страницу отчёта открыл\nстрока");
-  assert.match(failure({ code: 3221225477 }, "", false), /вышел с кодом 3221225477 \(0xc0000005\); страницу отчёта не открыл$/);
-  assert.match(failure({ code: null, killed: true, signal: "SIGTERM" }, "", false), /не уложился в 60 с и снят/);
-  assert.match(failure({ code: null, signal: "SIGSEGV" }, "", false), /завершён сигналом SIGSEGV/);
-  assert.match(failure({ code: "ENOENT" }, "", false), /не запустился: ENOENT/);
-  assert.doesNotMatch(failure({ code: 1 }, Array.from({ length: 9 }, (_, i) => `s${i}`).join("\n"), true), /user-data-dir|s3/);
+test("PDF не напечатан: агенту — код выхода, сигнал или срок и дошёл ли до страницы; пути компьютера — только журналу", () => {
+  const command = "Command failed: C:\\Edge\\msedge.exe --user-data-dir=C:\\Users\\Имя Фамилия\\Temp";
+  const failure = (error, stderr = "", served = false) => printFailure(Object.assign(new Error(command), error), stderr, { served });
+  assert.equal(failure({ code: 21 }, "строка\r\n", true).message, "браузер не напечатал PDF: вышел с кодом 21; страницу отчёта открыл");
+  assert.match(failure({ code: 3221225477 }).message, /вышел с кодом 3221225477 \(0xc0000005\); страницу отчёта не открыл$/);
+  assert.match(failure({ code: null, killed: true, signal: "SIGTERM" }).message, /не уложился в 60 с и снят/);
+  assert.match(failure({ code: null, signal: "SIGSEGV" }).message, /завершён сигналом SIGSEGV/);
+  assert.match(failure({ code: "ENOENT" }).message, /не запустился: ENOENT/);
+  // Так о переполнении вывода говорит execFile: и код строкой, и killed.
+  assert.match(failure({ code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER", killed: true }).message, /PDF: вывел слишком много текста и снят;/);
+  const said = "ERROR: Failed to open C:\\Users\\Имя Фамилия\\AppData\\Local\\Temp\\x, file:///home/person/y";
+  for (const error of [{ code: 1 }, {}]) {
+    const { message, details } = failure(error, said);
+    assert.doesNotMatch(message, /[\\]|Users|home|Фамилия|person/, "путей у агента нет");
+    assert.ok(details.includes(command) && details.includes(said), "журналу — всё");
+  }
 });
 
 test("PDF: браузер не запросил страницу — ошибка, а не чужой PDF", () => withDir(async (dir) => {

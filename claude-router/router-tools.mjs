@@ -44,7 +44,11 @@ export function createToolChannel(router) {
         if (!bound) { log.warn("отклонено подключение с неизвестным секретом"); socket.destroy(); }
         return;
       }
-      const run = () => callTool(bound, msg.tool, msg.args ?? {}).catch((e) => ({ error: e.message })).then((answer) => {
+      const run = () => callTool(bound, msg.tool, msg.args ?? {}).catch((e) => {
+        // Подробности сбоя (слова программы печати, pdf-render.mjs) — журналу, не агенту: в них пути компьютера.
+        if (e.details) log.warn(`${msg.tool}: ${e.message}\n${e.details}`);
+        return { error: e.message };
+      }).then((answer) => {
         if (!socket.destroyed) socket.write(`${JSON.stringify({ id: msg.id, ...answer })}\n`);
       });
       // Сбой одного вызова не останавливает очередь: следующие идут дальше.
