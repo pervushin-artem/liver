@@ -20,7 +20,6 @@ import { existsSync } from "node:fs";
 import { readFile as fsReadFile, readdir as fsReaddir, statfs as fsStatfs } from "node:fs/promises";
 import * as nodeOs from "node:os";
 import { posix, resolve, win32 } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import { windowsProgram } from "./platform/exec-search.mjs"; // и не искать программы в текущей папке
 import { windowsPowerShellEnv } from "./winps.mjs";
@@ -119,8 +118,6 @@ try { $p=@(Get-CimInstance Win32_Processor); $r.cores=($p|Measure-Object NumberO
 try { $r.battery=@(Get-CimInstance Win32_Battery | ForEach-Object { @{ percent=$_.EstimatedChargeRemaining; status=$_.BatteryStatus } }) } catch { $r.batteryError=$_.Exception.Message }
 try { Add-Type -Namespace LiverHw -Name Cpu -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool IsProcessorFeaturePresent(uint f);'; $r.avx2=[LiverHw.Cpu]::IsProcessorFeaturePresent(40); $r.avx512=[LiverHw.Cpu]::IsProcessorFeaturePresent(41); $r.neon=[LiverHw.Cpu]::IsProcessorFeaturePresent(19) } catch { $r.flagsError=$_.Exception.Message }
 [Console]::Out.Write(($r | ConvertTo-Json -Compress -Depth 4))`;
-
-export const WINDOWS_PS_SCRIPT = WINDOWS_PS;
 
 function realArch({ platform, nodeArch, machine, env, cpuModel, darwin }) {
   const isArm = (s) => /^(arm64|aarch64|armv8)/i.test(String(s ?? ""));

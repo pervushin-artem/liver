@@ -6,7 +6,6 @@
 // Это только ход для страницы. «Не поднимать службу и сервер, пока идёт переезд» — одна
 // метка на все переезды: console-core/panel-stop-mark.mjs (reason "move", moveHold).
 
-import { rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { loadConfig } from "./config.mjs";
@@ -31,8 +30,6 @@ export function writeMoveProgress(env, { step, ...details }, { pid = process.pid
 export function readMoveProgress(env = process.env) {
   return readJsonOrDefault(moveProgressPath(env), null);
 }
-
-export function clearMoveProgress(env = process.env) { rmSync(moveProgressPath(env), { force: true }); }
 
 /** Идёт ли переезд вообще (любой шаг до итога, процесс жив). */
 export function moveActive(env = process.env, { isAlive = pidAlive } = {}) {

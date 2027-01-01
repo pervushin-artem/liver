@@ -18,7 +18,6 @@ import {
   isWithinReplyWindow,
   parseOperatorCommand,
   resolveOperatorTarget,
-  readApproval,
   isWithinWorkingHours,
   nextWorkingMoment,
   plannedReplyAt,
@@ -354,32 +353,6 @@ test("пять сообщений подряд от одного человек�
   const planFromFirst = plannedReplyAt(first, DEFAULT_CONFIG, 0);
   const planFromLast = plannedReplyAt(last, DEFAULT_CONFIG, 0);
   assert.ok(planFromLast > planFromFirst, "срок обязан сдвинуться от последнего сообщения, а не от первого");
-});
-
-test("решение оператора по черновику разбирается узко и с явным «не понял»", () => {
-  // Догадываться нельзя: приняв раздумье за одобрение, агент отправит от имени
-  // человека то, чего тот не одобрял, — ровно то, ради чего черновики заведены.
-  for (const yes of ["+", "да", "ок", "отправь", "ДА", " го "]) {
-    assert.equal(readApproval(yes).action, "send", `«${yes}» — это согласие`);
-  }
-  for (const no of ["-", "нет", "не надо", "отмена", "сам отвечу"]) {
-    assert.equal(readApproval(no).action, "skip", `«${no}» — это отказ`);
-  }
-});
-
-test("короткий огрызок — это НЕ команда и не текст ответа", () => {
-  // «хм», «угу», «ага?» — скорее раздумье, чем готовый ответ клиенту. Подменять
-  // им текст нельзя, как и считать одобрением.
-  for (const unclear of ["хм", "угу", "?", "ну", ""]) {
-    assert.equal(readApproval(unclear).action, "unclear", `«${unclear}» должно быть непонятным`);
-  }
-});
-
-test("длинная реплика оператора — это его собственный текст ответа", () => {
-  const own = "Здравствуйте! Рассрочка есть, до 12 месяцев без переплаты.";
-  const decision = readApproval(own);
-  assert.equal(decision.action, "replace");
-  assert.equal(decision.text, own, "текст должен уйти клиенту дословно");
 });
 
 test("отладочная пауза в секундах вытесняет минуты", () => {

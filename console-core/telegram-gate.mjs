@@ -40,10 +40,6 @@ export function isChatKey(key) {
   return typeof key === "string" && CHAT_KEY_RE.test(key);
 }
 
-export function defaultAccess() {
-  return { dmPolicy: "pairing", allowFrom: [], groups: {}, pending: {} };
-}
-
 /** Разбор содержимого access.json — как readAccessFile() плагина (без его побочных эффектов). */
 export function normalizeAccess(parsed) {
   const p = parsed && typeof parsed === "object" ? parsed : {};
