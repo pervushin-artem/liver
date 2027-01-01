@@ -46,11 +46,14 @@ export function saveTimers(data, env = process.env) {
   writeFileAtomic(timersFile(env), `${JSON.stringify(data, null, 2)}\n`);
 }
 
+/** fn(data) правит таймеры под замком. Файл пишется, только если она что-то изменила: обход идёт
+ *  раз в 15 с, а таймеры меняются, когда подошёл срок. */
 export function mutate(env, fn) {
   return withStoreLock(env, () => {
     const data = loadTimers(env);
+    const before = JSON.stringify(data);
     const result = fn(data);
-    saveTimers(data, env);
+    if (JSON.stringify(data) !== before) saveTimers(data, env);
     return result;
   });
 }

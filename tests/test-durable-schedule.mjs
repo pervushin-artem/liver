@@ -5,7 +5,7 @@
 // (команды sweep и mark) сверяют ещё и золотые наборы tests/test-schedule-golden.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -238,6 +238,40 @@ test("обход для супервизора Windows (sweepSchedules): под�
 
   const [bad] = sweepSchedules([{ dir: join(dir, "c"), transcript: transcript(dir, [useHourly.replace("7 * * * *", "кривой"), resHourly.replace("7 * * * *", "кривой")], "bad.jsonl"), processStart: null }], { now: NOW });
   assert.deepEqual([bad.firable, bad.errors.map((e) => e.id)], [[], ["toolu_CCC"]], "кривой cron — ошибка задания, не выдача");
+}));
+
+test("обход без изменений копию не переписывает, новое задание и отметка — пишутся", () => withDir((dir) => {
+  const file = transcript(dir, [useHourly, resHourly]);
+  const sweep = (options = {}) => sweepSchedules([{ dir, transcript: file, processStart: null }], { now: NOW, ...options })[0];
+  const old = new Date(Date.now() - 3600_000);
+  const quiet = (run) => { utimesSync(storePath(dir), old, old); run(); return Math.abs(statSync(storePath(dir)).mtimeMs - old.getTime()) < 1000; };
+  assert.equal(sweep().saved, true);
+  assert.ok(quiet(() => { assert.equal(sweep().saved, true, "на диске уже нужное"); }), "не переписан");
+  assert.equal(quiet(() => appendFileSync(file, `${useCreate}\n${resCreate}\n`) ?? sweep()), false);
+  assert.equal(readStore(dir).length, 2);
+  const key = jobKey(readStore(dir)[0]);
+  assert.equal(quiet(() => assert.equal(markJobRun(dir, key, NOW), true)), false);
+  assert.ok(quiet(() => assert.equal(markJobRun(dir, key, NOW), true)), "та же отметка");
+}));
+
+test("испорченная копия откладывается рядом, обход сообщает куда; просмотр её не трогает", () => withDir((dir) => {
+  const file = transcript(dir, [useHourly, resHourly]);
+  writeFileSync(storePath(dir), "{ это не json");
+  const aside = () => readdirSync(dir).filter((name) => name.startsWith("panel-schedule.json.corrupt-"));
+  const agents = [{ dir, transcript: file, processStart: null }];
+  assert.deepEqual([sweepSchedules(agents, { now: NOW, save: false })[0].corrupt, aside()], [undefined, []]);
+  assert.equal(readFileSync(storePath(dir), "utf8"), "{ это не json");
+  const [answer] = sweepSchedules(agents, { now: NOW });
+  assert.deepEqual([answer.saved, aside().map((name) => join(dir, name))], [true, [answer.corrupt]]);
+  assert.equal(readFileSync(answer.corrupt, "utf8"), "{ это не json");
+  assert.deepEqual(readStore(dir).map((j) => j.Id), ["toolu_CCC"], "задание — из транскрипта");
+  assert.equal("corrupt" in sweepSchedules(agents, { now: NOW })[0], false, "дальше — обычный обход");
+
+  const t = runner(join(dir, "r"), [useHourly, resHourly]);
+  writeFileSync(storePath(t.agent.stateDir), "[");
+  t.schedule.sweep([t.row]);
+  const [left] = readdirSync(t.agent.stateDir).filter((name) => name.includes(".corrupt-"));
+  assert.deepEqual(t.logs, [translator("ru")("ps.log.schedule_store_corrupt", { bot: "sh", path: join(t.agent.stateDir, left) })]);
 }));
 
 test("копия есть, но не читается (не файл, занята) — обход и отметка её не перезаписывают, сбой виден", () => withDir((dir) => {

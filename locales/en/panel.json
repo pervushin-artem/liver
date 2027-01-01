@@ -139,6 +139,7 @@
   "ps.notice.schedule_delivery_failed": "schedule: delivery failed: {error}",
   "ps.log.schedule_agent_failed": "schedule {bot}: the sweep failed ({error}); this agent runs no tasks in this sweep, the next one tries again",
   "ps.log.schedule_core_failed": "schedule: the core did not answer the sweep ({error}); no tasks run in this sweep, the next one asks again",
+  "ps.log.schedule_store_corrupt": "schedule {bot}: the copy on disk is corrupted and was set aside as {path}; the tasks are collected from the transcript again",
   "ps.log.schedule_store_failed": "schedule {bot}: the copy on disk cannot be saved ({path}); this sweep keeps the tasks in memory and the next one re-reads the transcript",
   "ps.log.sleep_setting_failed": "sleep: the choice was not saved to {path} ({error}); it holds until the panel restarts",
   "ps.action.sleep_not_saved": "But it was not saved to disk ({error}): after the panel restarts the previous choice returns.",

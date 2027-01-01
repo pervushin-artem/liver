@@ -17,6 +17,7 @@ import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { bytesRead, withFs } from "./helpers/fs-fault.mjs";
+import { measure, parseArgs } from "../tools/measure-storage.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 async function inTemp(run) {
@@ -108,6 +109,12 @@ test("журнал с уровнем (роутер, мост) и события 
   const kept = [...linesFromEnd(events, { keep: 20 })].map((l) => JSON.parse(l)).filter((e) => e.type === "approved").map((e) => e.id);
   assert.deepEqual(kept, Array.from({ length: 11 }, (_, i) => `n${12 - i}`), "хранятся текущая и десять прежних частей");
 }));
+
+test("замер чтений и записей (tools/measure-storage.mjs): без изменений — ни одной записи, лента — только хвост", async () => {
+  const { found, received, tick, beat, sweep } = await measure({ ...parseArgs([]), mb: 2 });
+  assert.deepEqual([tick, beat, sweep].map((spent) => spent.writes), [0, 0, 0]);
+  assert.ok(received.writes === 1 && Math.max(received.read, found.read) <= 128 * 1024, JSON.stringify({ received, found }));
+});
 
 test("сценарии PowerShell: предел и замок ротации — те же", () => {
   const ps = readFileSync(join(root, "panel", "log-file.ps1"), "utf8");

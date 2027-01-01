@@ -202,6 +202,7 @@ function Invoke-ScheduleSweep([object[]]$Rows, $Now = $null) {
         if (-not $row) { continue }
         if ([string]$agent.error) { [void](Write-SupervisorProblem "schedule-core:$dir" 'ps.log.schedule_agent_failed' @{ bot = $row.Бот; error = [string]$agent.error }); continue }
         Clear-SupervisorProblem "schedule-core:$dir"
+        if ($agent.PSObject.Properties['corrupt']) { Write-SupervisorLog (Get-PanelText 'ps.log.schedule_store_corrupt' @{ bot = $row.Бот; path = $agent.corrupt } -Lang 'ru') }
         if (-not $agent.known) { continue }
         # Не сохранилось — задания и так в ответе этого обхода; следующий перечитает то же
         # приращение транскрипта. Молчать нельзя: копия расписания на диске стареет.

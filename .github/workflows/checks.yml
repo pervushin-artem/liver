@@ -94,6 +94,9 @@ jobs:
       # ответа, чтения файлов, остановка потока сервера. Только отчёт.
       - name: Measure panel state
         run: node tools/measure-state.mjs --label "Linux"
+      # Сколько байт панель читает и пишет: сообщение чата и обходы без изменений. Только отчёт.
+      - name: Measure storage
+        run: node tools/measure-storage.mjs --label "Linux"
       # Настоящий Claude Code — отдельно, вне PATH и домашней папки: по его `claude --help`
       # тест сверяет шкалу --effort с console-core/engines.json (tests/test-claude-cli-effort.mjs).
       # Свежая версия — намеренно: проверка ловит смену шкалы в новом CLI. Не поставился (сбой
@@ -147,6 +150,9 @@ jobs:
       # ответа, чтения файлов, остановка потока сервера. Только отчёт.
       - name: Measure panel state
         run: node tools/measure-state.mjs --label "macOS"
+      # Сколько байт панель читает и пишет: сообщение чата и обходы без изменений. Только отчёт.
+      - name: Measure storage
+        run: node tools/measure-storage.mjs --label "macOS"
       - name: Node tests (macOS)
         run: node tools/portable-tests.mjs
 
@@ -252,6 +258,9 @@ jobs:
       # ответа, чтения файлов, остановка потока сервера. Только отчёт.
       - name: Measure panel state
         run: node tools/measure-state.mjs --label "Windows"
+      # Сколько байт панель читает и пишет: сообщение чата и обходы без изменений. Только отчёт.
+      - name: Measure storage
+        run: node tools/measure-storage.mjs --label "Windows"
       # То же у супервизора PowerShell. Только отчёт.
       - name: Measure transcripts (PowerShell)
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/measure-transcripts.ps1

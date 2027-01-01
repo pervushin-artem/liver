@@ -101,6 +101,12 @@ export function tick({ env = process.env, now = new Date(), adapterSet = adapter
   const summary = { fired: [], skipped: [], failed: [], finished: [], startRequests: [], unclear: [] };
   if (isPaused(pause)) return summary;
   const age = (iso) => now.getTime() - Date.parse(iso) - pausedWithin(pause, Date.parse(iso), now.getTime());
+  // Расписание, которое не разбирается, — в историю один раз, а не каждый обход.
+  const badSchedule = (timer, error) => {
+    const why = detailOf("timer.detail.bad_schedule", { error: errorPhrase(error) });
+    if (timer.lastResult?.status === "failed" && timer.lastResult.detail === why.detail) return;
+    record(timer, { status: "failed", at: now.toISOString(), ...why }, env);
+  };
   mutate(env, (data) => {
     for (const timer of data.timers) {
       if (!timer.enabled) continue;
@@ -108,7 +114,7 @@ export function tick({ env = process.env, now = new Date(), adapterSet = adapter
       const due = Date.parse(timer.nextFireAt);
       if (!Number.isFinite(due)) {
         try { timer.nextFireAt = computeNext(timer.schedule, now).toISOString(); } catch (error) {
-          record(timer, { status: "failed", at: now.toISOString(), ...detailOf("timer.detail.bad_schedule", { error: errorPhrase(error) }) }, env);
+          badSchedule(timer, error);
         }
         continue;
       }
@@ -122,7 +128,7 @@ export function tick({ env = process.env, now = new Date(), adapterSet = adapter
       const scheduledFor = new Date(due).toISOString();
       try { timer.nextFireAt = computeNext(timer.schedule, now).toISOString(); }
       catch (error) {
-        record(timer, { status: "failed", at: now.toISOString(), ...detailOf("timer.detail.bad_schedule", { error: errorPhrase(error) }) }, env);
+        badSchedule(timer, error);
         continue;
       }
       timer.lastFiredAt = now.toISOString();

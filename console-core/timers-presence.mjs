@@ -4,10 +4,10 @@
 
 import { rmSync } from "node:fs";
 
-import { readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
+import { readJsonOptional, readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
 import { isValidId } from "./ids.mjs";
 import { pidAlive } from "./platform/processes.mjs";
-import { beatFresh } from "./timers-base.mjs";
+import { beatFresh, touchBeat } from "./timers-base.mjs";
 import { daemonFile, panelStateFile, withStoreLock } from "./timers-store.mjs";
 
 // --- процессы -----------------------------------------------------------------
@@ -23,9 +23,16 @@ export function readPanelState(env, now) {
   return { fresh, sleeping: fresh && Array.isArray(state.sleeping) ? state.sleeping.map(String) : [] };
 }
 
+/** Тот же список повторяется раз в минуту: верят ему пять минут (readPanelState). */
+const PANEL_STATE_BEAT_MS = 60_000;
+
 /** Панель сообщает, кто сейчас спит (выключен режимом сна, а не закрыт оператором). */
 export function writePanelState({ sleeping = [] }, { env = process.env, now = new Date() } = {}) {
-  writeFileAtomic(panelStateFile(env), JSON.stringify({ updatedAt: now.toISOString(), sleeping: sleeping.filter(isValidId) }));
+  const ids = sleeping.filter(isValidId);
+  const last = readJsonOrDefault(panelStateFile(env), null);
+  const age = now.getTime() - Date.parse(last?.updatedAt);
+  if (age >= 0 && age < PANEL_STATE_BEAT_MS && JSON.stringify(last.sleeping) === JSON.stringify(ids)) return;
+  writeFileAtomic(panelStateFile(env), JSON.stringify({ updatedAt: now.toISOString(), sleeping: ids }));
 }
 
 // --- демон ------------------------------------------------------------------------------------------
@@ -46,7 +53,7 @@ export function claimDaemon(env = process.env, now = new Date(), { tickMs = DAEM
   return withStoreLock(env, () => {
     const current = readDaemon(env);
     if (current.alive && current.pid !== process.pid) return false;
-    writeFileAtomic(daemonFile(env), JSON.stringify({ pid: process.pid, startedAt: now.toISOString(), lastTickAt: null, tickMs }));
+    writeFileAtomic(daemonFile(env), JSON.stringify({ pid: process.pid, startedAt: now.toISOString(), tickMs }));
     return true;
   });
 }
@@ -63,9 +70,13 @@ export function stopDaemon(env = process.env, { kill = (pid) => process.kill(pid
   return stopped;
 }
 
-export function heartbeat(env = process.env, now = new Date(), extra = {}) {
-  const current = readJsonOrDefault(daemonFile(env), null);
-  if (!current || current.pid !== process.pid) return false;   // место занял другой
-  writeFileAtomic(daemonFile(env), JSON.stringify({ ...current, lastTickAt: now.toISOString(), ...extra }));
+/** Пульс демона — время файла, без записи. false — место занял другой: демону пора выйти. */
+export function heartbeat(env = process.env) {
+  const file = daemonFile(env);
+  let current;
+  // Файл на миг занят — не «место занял другой»: пульс поставит следующий обход.
+  try { current = readJsonOptional(file); } catch { return true; }
+  if (current?.pid !== process.pid) return false;
+  touchBeat(file);
   return true;
 }

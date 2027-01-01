@@ -23,7 +23,7 @@ import { join } from "node:path";
 import { consoleRetryDelayMs } from "./console-retry.mjs";
 import { nextRun } from "./cron-schedule.mjs";
 import { knownEngine } from "./engines.mjs";
-import { readJsonRequired, stripBom, writeFileAtomic } from "./fsutil.mjs";
+import { readJsonOptional, readJsonRequired, readJsonState, stripBom, writeFileAtomic } from "./fsutil.mjs";
 import { translator } from "./i18n.mjs";
 import { isMain } from "./platform/is-main.mjs";
 import { createProblemLog } from "./problem-log.mjs";
@@ -59,16 +59,6 @@ const time = (text) => {
 
 export const storePath = (stateDir) => (stateDir ? join(stateDir, STORE_FILE) : "");
 
-/** Файл целиком; нет его или он битый — пусто (битый файл не роняет службу, как и панель). */
-function readStoreFile(stateDir) {
-  const path = storePath(stateDir);
-  if (!path || !existsSync(path)) return null;
-  try {
-    const raw = stripBom(readFileSync(path, "utf8"));
-    return raw.trim() ? JSON.parse(raw) : null;
-  } catch { return null; }
-}
-
 /** Приведение к форме PowerShell: строки — строками, Recurring — логическим. */
 function normalizeJob(job) {
   return {
@@ -85,39 +75,50 @@ export function jobPrompt(job) {
   return origin ? `${origin} ${String(job?.Prompt ?? "")}` : String(job?.Prompt ?? "");
 }
 
+/** Текст файла копии: им же сравнивается, изменилось ли что-нибудь. */
+const storeText = (jobs, scanOffset) => `${JSON.stringify({ version: 1, scanOffset: Number(scanOffset) || 0, jobs: (jobs ?? []).map(normalizeJob) }, null, 2)}\n`;
+
 /**
- * Файл копии есть, но не читается (занят антивирусом, не файл): копию сейчас не знаем. Битый
- * JSON — читается (пусто, как и раньше); а занятый, принятый за пустой, запись перезаписала бы
- * пустым, и отметки о запуске пропали бы насовсем. Такую копию не пишут, пока не прочтётся.
+ * Копия на диске одним чтением: { exists, unreadable, jobs, scanOffset }.
+ * unreadable — файл есть, но не читается (занят антивирусом, не файл): копию сейчас не знаем, и
+ * писать поверх нельзя — стёрлись бы отметки о запуске. Испорченная (не JSON) — пусто; кто будет
+ * писать (repair), сначала откладывает её рядом (readJsonState), onCorrupt(путь) — куда.
  */
-function storeUnreadable(stateDir) {
+function loadStore(stateDir, { repair = false, onCorrupt = () => {} } = {}) {
   const path = storePath(stateDir);
-  if (!path || !existsSync(path)) return false;
-  try { readFileSync(path); return false; } catch { return true; }
-}
-
-export function readStore(stateDir) {
-  const jobs = readStoreFile(stateDir)?.jobs;
+  let raw = null;
+  let unreadable = false;
+  if (path) {
+    try {
+      raw = repair ? readJsonState(path, { onCorrupt: ({ aside }) => onCorrupt(aside) }) : readJsonOptional(path);
+    } catch (error) { unreadable = !(error instanceof SyntaxError); }
+  }
   // ConvertTo-Json мог бы записать одиночное задание объектом, а не списком.
-  if (jobs === null || jobs === undefined) return [];
-  return (Array.isArray(jobs) ? jobs : [jobs]).filter((job) => job && typeof job === "object").map(normalizeJob);
+  const jobs = raw?.jobs === null || raw?.jobs === undefined ? [] : Array.isArray(raw.jobs) ? raw.jobs : [raw.jobs];
+  const offset = Number(raw?.scanOffset ?? 0);
+  return {
+    exists: raw !== null, unreadable, jobs: jobs.filter((job) => job && typeof job === "object").map(normalizeJob),
+    scanOffset: Number.isSafeInteger(offset) && offset > 0 ? offset : 0,
+  };
 }
 
+export const readStore = (stateDir) => loadStore(stateDir).jobs;
 /** Докуда транскрипт уже разобран; хранится в том же файле, что и задания. */
-export function readScanOffset(stateDir) {
-  const offset = Number(readStoreFile(stateDir)?.scanOffset ?? 0);
-  return Number.isSafeInteger(offset) && offset > 0 ? offset : 0;
-}
+export const readScanOffset = (stateDir) => loadStore(stateDir).scanOffset;
 
 /** Через временный файл: обрыв записи оставил бы расписание нечитаемым. */
 export function writeStore(stateDir, jobs, scanOffset = 0) {
   const path = storePath(stateDir);
   if (!path) return false;
   try {
-    writeFileAtomic(path, `${JSON.stringify({ version: 1, scanOffset: Number(scanOffset) || 0, jobs: (jobs ?? []).map(normalizeJob) }, null, 2)}\n`);
+    writeFileAtomic(path, storeText(jobs, scanOffset));
     return true;
   } catch { return false; }
 }
+
+/** Записать, если копия на диске (before — текст того, что прочитано) другая. → на диске нужное. */
+const saveStore = (stateDir, { exists, unreadable, before }, jobs, scanOffset) =>
+  !unreadable && ((exists && storeText(jobs, scanOffset) === before) || writeStore(stateDir, jobs, scanOffset));
 
 // --- разбор транскрипта -----------------------------------------------------------------
 
@@ -317,14 +318,13 @@ export function mergeDurableSchedule(stored, found, now, { expireDays = EXPIRE_D
 
 /** Отметка о срабатывании — по сути задания; граница разбора остаётся прежней. */
 export function markJobRun(stateDir, key, now, { id = "" } = {}) {
-  if (storeUnreadable(stateDir)) return false;
-  const jobs = readStore(stateDir);
-  const offset = readScanOffset(stateDir);
+  const store = loadStore(stateDir, { repair: true });
+  const before = storeText(store.jobs, store.scanOffset);
   const at = isoRoundTrip(now instanceof Date ? now.getTime() : Number(now));
   // id — только это задание: у всех отложенных пробуждений ключ один, и поздняя отметка
   // иначе легла бы и на следующее звено цепочки, поставленное уже после отправки.
-  for (const job of jobs) if (jobKey(job) === key && (!id || job.Id === id)) job.LastRunAt = at;
-  return writeStore(stateDir, jobs, offset);
+  for (const job of store.jobs) if (jobKey(job) === key && (!id || job.Id === id)) job.LastRunAt = at;
+  return saveStore(stateDir, { ...store, before }, store.jobs, store.scanOffset);
 }
 
 /** От какого момента искать следующий срок. */
@@ -378,20 +378,22 @@ export function selectFirableJobs(jobs, dueMap, processStart, now) {
 }
 
 /**
- * Обход одного агента: дочитать транскрипт, слить с сохранённым, записать. Возвращает
+ * Обход одного агента: дочитать транскрипт, слить с сохранённым, записать изменившееся. Возвращает
  * задания или null, если транскрипт неизвестен (незнание — не «заданий нет»). save: false —
  * только посмотреть: файл не трогается.
  */
-export function refreshAgentSchedule(stateDir, transcriptPath, now, { onSaved = () => {}, save = true } = {}) {
-  const unreadable = storeUnreadable(stateDir);
-  const found = readTranscriptCronJobs(transcriptPath, readScanOffset(stateDir));
+export function refreshAgentSchedule(stateDir, transcriptPath, now, { onSaved = () => {}, onCorrupt = () => {}, save = true } = {}) {
+  const store = loadStore(stateDir, { repair: save, onCorrupt });
+  const before = storeText(store.jobs, store.scanOffset);
+  const found = readTranscriptCronJobs(transcriptPath, store.scanOffset);
   if (!found.known) return null;
-  const jobs = mergeDurableSchedule(readStore(stateDir), found.jobs, now, { deletes: found.deletes, origins: scheduleOriginMap(stateDir) });
+  const jobs = mergeDurableSchedule(store.jobs, found.jobs, now, { deletes: found.deletes, origins: scheduleOriginMap(stateDir) });
   // Не сохранилось — задания этого обхода в памяти, следующий перечитает то же приращение;
   // о сбое говорит вызывающий (onSaved(false)): копия на диске стареет.
   // Копию не прочитать — задания этого обхода в памяти, а файл не трогаем: запись поверх
   // занятого стёрла бы его отметки о запуске.
-  if (save) onSaved(!unreadable && writeStore(stateDir, jobs, found.offset));
+  // Ничего не изменилось (обход раз в минуту, агент ничего не заводил) — на диске уже нужное.
+  if (save) onSaved(saveStore(stateDir, { ...store, before }, jobs, found.offset));
   return jobs;
 }
 
@@ -424,7 +426,8 @@ export function sharedTranscriptPath(stateDir, projectsRoot) {
  *            живого процесса claude (ISO) или null — агент не запущен; startUnknown — живой,
  *            но время старта не прочитать;
  *   ответ  — [{ dir, known, saved, firable, errors, error? }]: known — транскрипт прочитан
- *            (иначе копия не тронута: незнание — не «заданий нет»), saved — копия записана,
+ *            (иначе копия не тронута: незнание — не «заданий нет»), saved — копия на диске
+ *            нужная, corrupt — куда отложена испорченная копия (если была),
  *            firable — [{ id, key, text, recurring, dueAt }] к доставке (key — тождество для
  *            отметки mark, text — что набрать в консоль), errors — [{ id, error }] cron,
  *            который не разобрался; error — обход этого агента упал.
@@ -442,7 +445,7 @@ export function sweepSchedules(agents, { now = Date.now(), timeZone, save = true
     answers.push(answer);
     let jobs;
     try {
-      jobs = refreshAgentSchedule(dir, String(agent.transcript ?? ""), at, { save, onSaved: (saved) => { answer.saved = saved; } });
+      jobs = refreshAgentSchedule(dir, String(agent.transcript ?? ""), at, { save, onSaved: (saved) => { answer.saved = saved; }, onCorrupt: (aside) => { answer.corrupt = aside; } });
     } catch (error) {
       answer.error = String(error?.message ?? error);
       continue;
@@ -523,7 +526,8 @@ export function createDurableSchedule({ now = Date.now, log = () => {}, notify =
         if (saved) problems.clear(topic);
         else problems.report(topic, "ps.log.schedule_store_failed", logText("ps.log.schedule_store_failed", { bot: agent.name, path: storePath(agent.stateDir) }));
       };
-      try { jobs = refreshAgentSchedule(agent.stateDir, transcriptOf(agent), at, { onSaved }); } catch (error) { log(`${agent.key}: расписание не прочитано: ${error.message}`); continue; }
+      const onCorrupt = (aside) => log(logText("ps.log.schedule_store_corrupt", { bot: agent.name, path: aside }));
+      try { jobs = refreshAgentSchedule(agent.stateDir, transcriptOf(agent), at, { onSaved, onCorrupt }); } catch (error) { log(`${agent.key}: расписание не прочитано: ${error.message}`); continue; }
       if (jobs && unmarked.size) applyRunMarks(agent.stateDir, jobs);
       if (!jobs?.length) continue;
       let start = null;

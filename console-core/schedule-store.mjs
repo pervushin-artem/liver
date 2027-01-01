@@ -17,13 +17,19 @@
 // `owner` (каталог состояния агента), и удаление чужого невозможно. Добавлять это потом,
 // когда агентов станет двое, значит переписывать хранилище на живых данных.
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 
 import { withFileLock } from "./file-lock.mjs";
-import { readJsonRequired, writeFileAtomic } from "./fsutil.mjs";
+import { readJsonOptional, readJsonRequired, readJsonState, retryTransient, writeFileAtomic } from "./fsutil.mjs";
 
-const EMPTY = { version: 1, crons: [], wakeups: [], locks: {} };
+const listed = (value) => value === undefined || Array.isArray(value);
+/** Вид файла расписаний: объект, списки — списками. */
+const isSchedule = (data) => data !== null && typeof data === "object" && !Array.isArray(data) && listed(data.crons) && listed(data.wakeups);
+const shaped = (data) => ({ version: 1, crons: data?.crons ?? [], wakeups: data?.wakeups ?? [], locks: data?.locks && typeof data.locks === "object" ? data.locks : {} });
+
+/** Отметка дедупликации действует часы; старше двух суток она не нужна никому и убирается. */
+const LOCK_KEEP_MS = 2 * 24 * 60 * 60_000;
 
 export class ScheduleStore {
   /** @param {string} dir каталог состояния агента (там же state.json моста) */
@@ -35,30 +41,32 @@ export class ScheduleStore {
     if (!existsSync(this.locksDir)) mkdirSync(this.locksDir, { recursive: true });
   }
 
-  read({ strict = false } = {}) {
+  /**
+   * Расписание сейчас. Нет файла — пустое. Занят дольше короткого повтора — исключение: пустое
+   * вместо занятого значило бы «будить некого», а правка поверх стёрла бы всё. Испорченный
+   * откладывается рядом (schedule.json.corrupt-<время>) и расписание начинается с чистого —
+   * под замком хранилища: иначе отложили бы то, что в этот миг уже записал другой процесс.
+   */
+  read() {
     try {
-      const parsed = JSON.parse(readFileSync(this.file, "utf8"));
-      return {
-        version: 1,
-        crons: Array.isArray(parsed.crons) ? parsed.crons : [],
-        wakeups: Array.isArray(parsed.wakeups) ? parsed.wakeups : [],
-        locks: parsed.locks && typeof parsed.locks === "object" ? parsed.locks : {},
-      };
-    } catch (error) {
-      // Правка (strict) не начинается с пустого, если файл просто не прочитался (занят
-      // антивирусом): запись поверх стёрла бы всё расписание.
-      if (strict && error?.code && error.code !== "ENOENT") throw error;
-      // Нет файла — первый запуск. Битый файл — тоже начинаем с чистого, но ГРОМКО:
-      // молча потерянное расписание выглядит как «агент больше не просыпается».
-      if (error?.code !== "ENOENT") console.error(`[schedule] файл расписаний повреждён, начинаю заново: ${error}`);
-      return structuredClone(EMPTY);
-    }
+      const data = retryTransient(() => readJsonOptional(this.file), { attempts: 3, stepMs: 20 });
+      if (data === null || isSchedule(data)) return shaped(data);
+    } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+    return this.locked(() => this.readLocked());
+  }
+
+  readLocked() {
+    return shaped(readJsonState(this.file, {
+      valid: isSchedule,
+      // Громко: молча потерянное расписание выглядит как «агент больше не просыпается».
+      onCorrupt: ({ aside, error }) => console.error(`[schedule] файл расписаний испорчен (${error.message}), отложен: ${aside}`),
+    }));
   }
 
   /** Правка под замком: fn(data) меняет данные и возвращает { result, changed }. */
   mutate(fn) {
     return this.locked(() => {
-      const data = this.read({ strict: true });
+      const data = this.readLocked();
       const { result, changed } = fn(data);
       if (changed) this.write(data);
       return result;
@@ -108,7 +116,7 @@ export class ScheduleStore {
     const expired = () => {
       try { return Date.now() - Date.parse(readJsonRequired(path).at) > ttlSeconds * 1000; } catch { return false; }
     };
-    if (create()) return true;
+    if (create()) { this.sweepLocks(); return true; }
     if (!expired()) return false;
     // Протухшая отметка упавшего процесса не держит задачу вечно. Снимают её по одному, под
     // замком хранилища, и перечитав: опоздавший иначе стёр бы уже новую, и работу сделали бы двое.
@@ -119,13 +127,13 @@ export class ScheduleStore {
     });
   }
 
-  releaseLock(key) {
+  /** Отметки прошлых дней: их ключ (дата в нём) больше не встретится, а файлы копились бы годами. */
+  sweepLocks() {
     try {
-      unlinkSync(this.lockPath(key));
-      return true;
-    } catch {
-      return false;
-    }
+      const old = readdirSync(this.locksDir).map((name) => join(this.locksDir, name)).filter((path) => Date.now() - statSync(path).mtimeMs > LOCK_KEEP_MS);
+      // Под замком хранилища, как и снятие протухшей отметки: её не взяли заново между взглядом и удалением.
+      if (old.length) this.locked(() => { for (const path of old) if (Date.now() - statSync(path).mtimeMs > LOCK_KEEP_MS) unlinkSync(path); });
+    } catch { /* уборка: отметка уже взята, остальное уберёт следующий захват */ }
   }
 
   addCron({ owner, expression, timezone, prompt, idempotencyKey, dedupeKey, nextRunAt, expiresAt }) {

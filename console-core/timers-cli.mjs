@@ -10,8 +10,8 @@
 //   * человек в консоли — то же, что панель.
 
 import { spawn } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join, resolve as resolvePath } from "node:path";
+import { readFileSync } from "node:fs";
+import { join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -25,6 +25,7 @@ import { sendAgentMessageShown } from "./agent-mail-copy.mjs";
 import { translator } from "./i18n.mjs";
 import { hasForeign, whoText } from "./foreign-log.mjs";
 import { readJsonRequired, stripBom, writeFileAtomic } from "./fsutil.mjs";
+import { appendLog } from "./log-file.mjs";
 import { securePrivateRoots } from "./private-dirs.mjs";
 import { nodeChildEnv } from "./platform/programs.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
@@ -207,7 +208,7 @@ async function runDaemon(env) {
   securePrivateRoots(env);
   if (!claimDaemon(env, new Date(), { tickMs: TICK_MS })) return 0;   // уже работает — второй не нужен
   const logFile = join(timersDir(env), "daemon.log");
-  const log = (message) => { try { mkdirSync(dirname(logFile), { recursive: true }); appendFileSync(logFile, `${new Date().toISOString()} ${message}\n`); } catch { /* ignore */ } };
+  const log = (message) => { try { appendLog(logFile, `${new Date().toISOString()} ${message}\n`); } catch { /* журнал не важнее обхода */ } };
   log(`демон таймеров запущен, pid ${process.pid}`);
   for (;;) {
     try {
@@ -215,7 +216,7 @@ async function runDaemon(env) {
       const fired = summary.fired.length + summary.skipped.length + summary.failed.length;
       if (fired) log(`сработало ${summary.fired.length}, пропущено ${summary.skipped.length}, сбоев ${summary.failed.length}`);
       if (summary.unclear.length) log(`ввод в консоль мог не дойти до агента, повтора не будет: ${summary.unclear.join(", ")}`);
-      if (!heartbeat(env, new Date(), { lastSummary: summary })) { log("место демона занял другой процесс — выхожу"); return 0; }
+      if (!heartbeat(env)) { log("место демона занял другой процесс — выхожу"); return 0; }
     } catch (error) {
       log(`сбой тика: ${error.message}`);
     }

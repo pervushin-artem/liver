@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
@@ -19,7 +19,7 @@ import {
   addTimer, computeNext, deleteTimer, fireNow, inboxDir, listStartRequests, listTimers, listenerFile, loadTimers,
   markDelivered, parseEvery, readHistory, readInbox, chatsOfEvents, signEvent, staleEvents, tick, timersFile, updateTimer,
   verifyEvent, writePanelState, agentKey, DELIVERY_GIVE_UP_MS, failPending, dayRuns, readDayRuns, localDay,
-  beatFresh, claimDaemon, daemonFile, readDaemon, readListener, stopDaemon, timerEnded,
+  beatFresh, claimDaemon, daemonFile, heartbeat, panelStateFile, saveTimers, readDaemon, readListener, stopDaemon, timerEnded,
   CONSOLE_CLAIM_MS, claimConsole, consoleState, markConsoleTyped, markConsoleUnclear, releaseConsole, takeEvents,
 } from "../console-core/timers.mjs";
 
@@ -402,6 +402,48 @@ function staticImports(entry) {
   }
   return seen;
 }
+
+test("обход без изменений хранилище не пишет; пульс демона — время файла; список спящих — раз в минуту", () => {
+  const s = sandbox();
+  const old = new Date(Date.now() - 3600_000);
+  const untouched = (file, run) => { utimesSync(file, old, old); run(); return Math.abs(statSync(file).mtimeMs - old.getTime()) < 1000; };
+  try {
+    fakeListening(s.env, "mail");
+    const timer = addTimer(hourly(), { env: s.env, caller: OPERATOR, now: T0 });
+    const store = timersFile(s.env);
+    assert.ok(untouched(store, () => tick({ env: s.env, now: at(minutes(30)) })), "срок не подошёл");
+    assert.equal(untouched(store, () => tick({ env: s.env, now: at(minutes(61)) })), false, "сработал — записан");
+    assert.ok(untouched(store, () => tick({ env: s.env, now: at(minutes(61)) })), "второй раз не срабатывает");
+    assert.deepEqual(readInbox("mail", s.env).map((e) => e.timerId), [timer.id]);
+
+    assert.equal(claimDaemon(s.env), true);
+    const before = readFileSync(daemonFile(s.env), "utf8");
+    assert.equal(untouched(daemonFile(s.env), () => assert.equal(heartbeat(s.env), true)), false);
+    assert.equal(readFileSync(daemonFile(s.env), "utf8"), before, "содержимое — прежнее");
+    writeFileSync(daemonFile(s.env), JSON.stringify({ ...JSON.parse(before), pid: process.pid + 1 }));
+    assert.equal(heartbeat(s.env), false, "место занял другой");
+
+    const panel = panelStateFile(s.env);
+    const sleeping = (ids, ms) => writePanelState({ sleeping: ids }, { env: s.env, now: at(ms) });
+    sleeping(["mail"], 0);
+    assert.ok(untouched(panel, () => sleeping(["mail"], 30_000)));
+    assert.equal(untouched(panel, () => sleeping(["mail", "other"], 31_000)), false, "список другой — сразу");
+    assert.equal(untouched(panel, () => sleeping(["mail", "other"], 92_000)), false, "прошла минута");
+  } finally { s.done(); }
+});
+
+test("расписание, которое не разбирается, — в истории один раз, а не на каждом обходе", () => {
+  const s = sandbox();
+  try {
+    const timer = addTimer(hourly(), { env: s.env, caller: OPERATOR, now: T0 });
+    const data = loadTimers(s.env);
+    Object.assign(data.timers[0], { nextFireAt: null, schedule: { kind: "cron", cron: "не расписание", timezone: "UTC" } });
+    saveTimers(data, s.env);
+    for (let i = 1; i <= 3; i++) tick({ env: s.env, now: at(minutes(i)) });
+    assert.equal(loadTimers(s.env).timers[0].lastResult.status, "failed");
+    assert.equal(readHistory("mail", { env: s.env }).filter((r) => r.timerId === timer.id).length, 1);
+  } finally { s.done(); }
+});
 
 test("слушатель, пока ждёт, держит только лёгкую основу: словари, реестр и расписание — по событию", () => {
   const heavy = ["console-core/timers.mjs", "console-core/i18n.mjs", "console-core/config.mjs", "console-core/timers-store.mjs", "console-core/cron-schedule.mjs"];

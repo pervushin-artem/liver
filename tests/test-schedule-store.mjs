@@ -3,8 +3,9 @@
 // Главное здесь — дедупликация. Оба будильника (cron и разовый) будят ОДНУ задачу, и
 // без атомарного замка работа сделается дважды: в случае Codex-агента это повторные
 // production-загрузки картинок. Проверяем именно это, а не «функция вернула объект».
-import { mkdtempSync, existsSync, writeFileSync } from "node:fs";
+import { mkdtempSync, existsSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
+import { withFs } from "./helpers/fs-fault.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -35,8 +36,6 @@ try {
   check("первый захват удался", store.acquireLock(key) === true);
   check("второй захват того же ключа отбит", store.acquireLock(key) === false);
   check("другой день — свой замок", store.acquireLock("missing-covers:2026-08-21:Europe/Moscow") === true);
-  check("снятие замка освобождает ключ", store.releaseLock(key) === true && store.acquireLock(key) === true);
-  store.releaseLock(key);
 
   // Протухший замок от упавшего процесса не должен держать задачу вечно.
   const stale = "stale-key";
@@ -44,6 +43,13 @@ try {
   writeFileSync(store.lockPath(stale),
     JSON.stringify({ key: stale, at: new Date(Date.now() - 24 * 3600_000).toISOString() }), "utf8");
   check("протухший замок перехватывается", store.acquireLock(stale, { ttlSeconds: 3600 }) === true);
+
+  // Отметки прошлых дней не копятся: новый захват убирает те, что старше двух суток.
+  const ago = (ms) => new Date(Date.now() - ms);
+  utimesSync(store.lockPath(key), ago(3 * 86_400_000), ago(3 * 86_400_000));
+  utimesSync(store.lockPath(stale), ago(86_400_000), ago(86_400_000));
+  check("новый день — новая отметка", store.acquireLock("missing-covers:2026-08-25:Europe/Moscow") === true);
+  check("старая отметка убрана, вчерашняя на месте", !existsSync(store.lockPath(key)) && existsSync(store.lockPath(stale)));
 
   console.log("Cron-задания:");
   const created = store.addCron({
@@ -119,6 +125,25 @@ try {
   writeFileSync(join(dir, "schedule.json"), "{ это не json", "utf8");
   const afterCorruption = new ScheduleStore(dir);
   check("читается как пустое, без исключения", afterCorruption.listCrons(OWNER).length === 0);
+  const aside = () => readdirSync(dir).filter((name) => name.startsWith("schedule.json.corrupt-"));
+  check("испорченный файл отложен рядом целым", aside().length === 1 && readFileSync(join(dir, aside()[0]), "utf8") === "{ это не json");
+  writeFileSync(join(dir, "schedule.json"), JSON.stringify({ crons: "не список" }), "utf8");
+  afterCorruption.addWakeup({ owner: OWNER, prompt: "новое", runAt: "2026-08-21T06:34:00.000Z" });
+  check("не того вида — тоже, а правка ложится на чистое", aside().length === 2 && afterCorruption.listWakeups(OWNER).length === 1);
+
+  console.log("Занятый файл — не пустой:");
+  const before = readFileSync(join(dir, "schedule.json"), "utf8");
+  const busy = (original) => (path, ...rest) => {
+    if (String(path).endsWith("schedule.json")) throw Object.assign(new Error("EBUSY"), { code: "EBUSY" });
+    return original(path, ...rest);
+  };
+  const refused = (action) => { try { withFs("readFileSync", busy, action); return false; } catch (error) { return error.code === "EBUSY"; } };
+  check("чтение отказывает, а не отвечает «расписаний нет»", refused(() => afterCorruption.due(new Date())));
+  check("правка отказывает и файл не трогает", refused(() => afterCorruption.addWakeup({ owner: OWNER, prompt: "x", runAt: "2026-08-21T06:34:00.000Z" }))
+    && readFileSync(join(dir, "schedule.json"), "utf8") === before && aside().length === 2);
+  let blinks = 2;
+  const blink = (original) => (path, ...rest) => (String(path).endsWith("schedule.json") && blinks-- > 0 ? busy(original)(path) : original(path, ...rest));
+  check("занят на миг — прочитан повтором", withFs("readFileSync", blink, () => afterCorruption.listWakeups(OWNER)).length === 1);
 } finally {
   removeTestDir(dir);
 }
