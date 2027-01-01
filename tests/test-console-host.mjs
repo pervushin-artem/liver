@@ -374,9 +374,12 @@ async function replayConpty({ widths }) {
     const provider = widths ? pageDash().consoleUnicode(snap.unicode) : null;
     if (provider) { page.unicode.register(provider); page.unicode.activeVersion = provider.version; }
     const written = [new Promise((r) => page.write(snap.data, r))];
-    client.on("out", (m) => written.push(new Promise((r) => page.write(Buffer.from(m.data, "base64").toString("utf8"), r))));
-    child.emit(fixture.data.slice(half));
-    await tick(300);
+    const rest = fixture.data.slice(half);
+    let received = 0;
+    client.on("out", (m) => { const text = Buffer.from(m.data, "base64").toString("utf8"); received += text.length; written.push(new Promise((r) => page.write(text, r))); });
+    child.emit(rest);
+    for (let i = 0; i < 1000 && received < rest.length; i++) await tick();
+    assert.equal(received, rest.length, "окно получило весь вывод");
     await Promise.all(written);
     const b = page.buffer.active;
     const lines = Array.from({ length: page.rows }, (_, i) => b.getLine(b.viewportY + i).translateToString(true));
@@ -711,7 +714,7 @@ test("медленный зритель не копит память держа�
     const slow = connect(status.pipe);
     slow.on("error", () => {});
     let slowClosed = false;
-    const closed = new Promise((resolve) => slow.on("close", () => { slowClosed = true; resolve(); }));
+    slow.on("close", () => { slowClosed = true; });
     const nonce = newNonce();
     await new Promise((resolve) => lineReader(slow, (m) => {
       if (m.type === "hello") send(slow, { type: "auth", nonce, proof: sign(status.key, "client", m.nonce) });
@@ -728,7 +731,7 @@ test("медленный зритель не копит память держа�
     let slowGot = 0;
     slow.on("data", (data) => { slowGot += data.length; });
     slow.resume();
-    await Promise.race([closed, tick(5000)]);
+    for (let i = 0; i < 300 && !slowClosed; i++) await tick(100);
     assert.ok(slowClosed, `отставший зритель не отключён после ${sent} знаков вывода`);
     // Вывод уходит base64 в строках JSON: весь он — больше 4/3 sent.
     assert.ok(slowGot < sent, `отставшему досталась только часть вывода: ${slowGot} знаков из ${Math.ceil(sent / 3) * 4} в base64`);

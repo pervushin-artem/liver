@@ -85,7 +85,8 @@ test("срок: зависший запрос обрывается; NO_TIMEOUTS 
   assert.equal(perCall?.name, "TimeoutError", "срок одного вызова");
   // Как опрос роутера: свой signal остановки и срок — зависший опрос обрывается сроком.
   const stop = new AbortController();
-  const withSignal = await createTelegramApi(TOKEN, { fetchImpl: hang }).call("getUpdates", { timeout: 0 }, { signal: stop.signal, timeoutMs: 30 }).catch((e) => e);
+  // Запас сверх срока опроса — свой, короткий: настоящие 15 с проверять ожиданием незачем.
+  const withSignal = await createTelegramApi(TOKEN, { fetchImpl: hang, longPollGraceMs: 30 }).call("getUpdates", { timeout: 0 }, { signal: stop.signal, timeoutMs: 30 }).catch((e) => e);
   assert.equal(withSignal?.name, "TimeoutError", "свой signal не отменяет срок");
   const stopping = new AbortController();
   const stopped = createTelegramApi(TOKEN, { fetchImpl: hang, longPollGraceMs: 60_000 }).call("getUpdates", { timeout: 0 }, { signal: stopping.signal }).catch((e) => e);

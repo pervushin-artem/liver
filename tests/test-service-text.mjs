@@ -71,12 +71,15 @@ test("роутер чатов: вопрос о разрешении и его ч
   for (const lang of langs) {
     const t = translator(lang);
     const sent = [];
-    const tg = { async call(method, params) { if (method === "sendMessage") sent.push(params.text); return { message_id: sent.length }; } };
+    const tg = { async call(method, params) { if (method === "sendMessage") sent.push(params); return { message_id: sent.length }; } };
     const relay = createPermissionRelay({ tg, ownerId: "1", timeoutMs: 60_000, t });
-    void relay.request({ key: "dm-1", label: "", profile: "full", args: { tool_name: "Bash", input: { command: "ls" } } });
+    const answer = relay.request({ key: "dm-1", label: "", profile: "full", args: { tool_name: "Bash", input: { command: "ls" } } });
     for (let i = 0; i < 100 && sent.length < 2; i++) await new Promise((r) => setTimeout(r, 1));
     assert.equal(sent.length, 2);
-    for (const text of sent) assert.ok(text.startsWith(`${t(SERVICE_PREFIX_KEY)} `), `${lang}: ${text.slice(0, 40)}`);
+    for (const { text } of sent) assert.ok(text.startsWith(`${t(SERVICE_PREFIX_KEY)} `), `${lang}: ${text.slice(0, 40)}`);
+    // Ответ владельца: неотвеченный вопрос держал бы процесс теста весь свой срок.
+    await relay.handleCallback({ id: "c", data: sent[1].reply_markup.inline_keyboard[0][1].callback_data, from: { id: 1 } });
+    assert.equal(JSON.parse((await answer).text).behavior, "deny");
   }
 });
 

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, realpath, symlink } from "node:fs/promises";
-import { removeTestDir } from "./helpers/cleanup.mjs";
+import { killAndWait, removeTestDir } from "./helpers/cleanup.mjs";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -108,7 +108,7 @@ try {
     windowsHide: true,
   });
   await new Promise((resolveReady, rejectReady) => {
-    const timeout = setTimeout(() => rejectReady(new Error("lease owner child start timeout")), 5_000);
+    const timeout = setTimeout(() => rejectReady(new Error("lease owner child start timeout")), 30_000);
     ownerChild.once("error", rejectReady);
     ownerChild.stdout.once("data", (chunk) => {
       clearTimeout(timeout);
@@ -123,9 +123,7 @@ try {
     crossProcessConflict = error;
   }
   check("orphaned Node owner blocks a replacement process", crossProcessConflict?.code === "BRIDGE_ALREADY_RUNNING");
-  const ownerExit = new Promise((resolveExit) => ownerChild.once("exit", resolveExit));
-  ownerChild.kill();
-  await ownerExit;
+  await killAndWait(ownerChild, { what: "владелец замка" });
   ownerChild = null;
   replacement = await acquireBridgeInstanceLease(childStateDir);
   check("OS releases the lease when owning Node exits", Boolean(replacement?.pipeName));
@@ -136,7 +134,7 @@ try {
   const pollingAt = bridgeSource.indexOf('telegram("getUpdates"');
   check("bridge acquires lease before Telegram polling", acquireAt >= 0 && acquireAt < pollingAt);
 } finally {
-  ownerChild?.kill();
+  if (ownerChild) await killAndWait(ownerChild, { what: "владелец замка" });
   await first?.release();
   await replacement?.release();
   await junctionLease?.release();

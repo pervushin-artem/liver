@@ -22,6 +22,7 @@ async function withSecretary(run, { draftMode = true, decision = { ok: false, er
     secretary.send = async (chatId, text) => { t.sent.push([chatId, text]); return t.sendOk; };
     secretary.replan = (chatId) => { t.replanned.push(chatId); };
     secretary.showTyping = () => {};
+    secretary.ensureTitle = async () => "";   // имя собеседника спрашивают у Telegram
     secretary.decideForOperator = async () => { t.asked++; return t.decision; };
     return secretary;
   };

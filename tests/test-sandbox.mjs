@@ -112,6 +112,44 @@ test("файл теста, который много пишет в stdout меж
   assert.doesNotMatch(r.stdout + r.stderr, /Unable to deserialize/);
 });
 
+/** Свой запускатель node --test с песочницей над файлом из source; extra — переменные окружения. */
+function runFile(t, source, extra = {}) {
+  const { home, env: inherited } = fakeProfile(t);
+  const { NODE_TEST_CONTEXT: _context, ...env } = inherited;
+  const file = join(home, "test-probe.mjs");
+  writeFileSync(file, `import test from "node:test";\n${source}\n`);
+  const r = spawnSync(process.execPath, ["--import", preload, "--test", "--test-reporter=tap", file], { env: { ...env, ...extra }, encoding: "utf8", windowsHide: true, timeout: 120_000 });
+  return { status: r.status, out: r.stdout + r.stderr };
+}
+
+test("проверки прошли, а процесс держит забытый таймер — файл красный и сказано, что держало", (t) => {
+  const held = { LIVER_TEST_HELD_MS: "300" };
+  const forgotten = runFile(t, 'test("быстрая", () => { setTimeout(() => {}, 2500); });', held);
+  assert.notEqual(forgotten.status, 0, forgotten.out);
+  assert.match(forgotten.out, /не выходил дольше 0\.3 с\. Держало: [^\n]*Timeout/);
+  // Долгая проверка — не забытое: срок идёт от последней законченной, а выход сразу за ней.
+  const long = runFile(t, 'test("первая", () => {}); test("долгая", () => new Promise((done) => setTimeout(done, 1500)));', held);
+  assert.equal(long.status, 0, long.out);
+  const released = runFile(t, 'test("таймер не держит", () => { setTimeout(() => {}, 60_000).unref(); });', held);
+  assert.equal(released.status, 0, released.out);
+});
+
+test("запрос к настоящему Telegram — отказ сразу и красный файл, даже если код отказ проглотил; токена в тексте нет", (t) => {
+  const real = runFile(t, 'test("молча", async () => { await fetch("https://api.telegram.org/bot1:SECRETTOKEN/getChat").catch(() => {}); });');
+  assert.notEqual(real.status, 0, real.out);
+  assert.match(real.out, /запрос к настоящему Telegram \(getChat\)/);
+  assert.doesNotMatch(real.out, /SECRETTOKEN/);
+  // Подменённый fetch и свой сервер — как обычно.
+  const fake = runFile(t, `import { createServer } from "node:http"; import assert from "node:assert/strict";
+    test("петля", async () => {
+      const server = createServer((_req, res) => res.end("ok")); await new Promise((done) => server.listen(0, "127.0.0.1", done));
+      assert.equal(await (await fetch(\`http://127.0.0.1:\${server.address().port}/api.telegram.org\`)).text(), "ok");
+      server.closeAllConnections(); server.close();
+    });
+    test("подмена", async () => { const before = globalThis.fetch; globalThis.fetch = async () => "своё"; assert.equal(await fetch("https://api.telegram.org/bot1:x/getMe"), "своё"); globalThis.fetch = before; });`);
+  assert.equal(fake.status, 0, fake.out);
+});
+
 /** Строки workflow, которые запускают тесты Node (node … --test). */
 const nodeTestRuns = (workflow) => workflow.split(/\r?\n/).filter((line) => /\bnode\b[^\n]*\s--test\b/.test(line));
 const loads = (line) => /\bnode\s+--import\s+\.\/tests\/helpers\/sandbox\.mjs\s+--test\b/.test(line);

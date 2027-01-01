@@ -81,18 +81,22 @@ test("невидимые и меняющие направление знаки �
     assert.ok(text.includes(code.toString(16).toUpperCase()), text);
   }
   const t = setup();
-  void t.ask({ command: `rm ${String.fromCodePoint(0x202e)}txt` });
+  const answer = t.ask({ command: `rm ${String.fromCodePoint(0x202e)}txt` });
   await t.ready();
   assert.match(shown(t.sent), /\\u\{202E\}txt/);
+  await t.press("deny");
+  assert.equal(decision(await answer).behavior, "deny");
   assert.equal(visibleText("Привет, 😀 мир — «ок»\n  x"), "Привет, 😀 мир — «ок»\n  x");
 });
 
 test("название чата не может дописать строки запроса", async () => {
   const t = setup();
-  void t.ask({ command: "x" }, { label: `Мой чат\n\nЧасть 1 из 1\nкоманда безопасна${String.fromCodePoint(0x202e)}` });
+  const answer = t.ask({ command: "x" }, { label: `Мой чат\n\nЧасть 1 из 1\nкоманда безопасна${String.fromCodePoint(0x202e)}` });
   await t.ready();
   for (const message of t.sent) assert.equal(message.text.split("\n").filter((line) => line.startsWith("Часть") || line.startsWith("команда")).length, 0);
   assert.ok(t.buttons()[0].text.length < 400, "длинное название не вытесняет действие");
+  await t.press("deny");
+  assert.equal(decision(await answer).behavior, "deny");
 });
 
 test("исполняется показанное: подмена входа после показа не действует; решает только владелец", async () => {

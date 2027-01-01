@@ -38,10 +38,12 @@ function makeSecretary() {
   const toOperator = [];
   const replanned = [];
   const secretary = new Secretary(dir, config, () => {});
-  // Подменяем ровно две вещи, которые ходят в сеть.
+  // Подменяем ровно то, что ходит в сеть.
   let messageId = 1000;
   secretary.sendToOperator = async (text) => { toOperator.push(text); return messageId++; };
   secretary.send = async (chatId, text) => { sent.push({ chatId, text }); };
+  secretary.ensureTitle = async () => "";
+  secretary.showTyping = () => {};
   // И планирование: настоящий replan заводит setTimeout на минуты вперёд, из-за
   // чего процесс тестов не завершается, пока таймер не сработает. Обнаружено
   // обратной пробой: сломанная запись состояния увела выполнение на ветку с
@@ -210,6 +212,8 @@ function restart(dir) {
   let messageId = 2000;
   secretary.sendToOperator = async (text) => { toOperator.push(text); return messageId++; };
   secretary.send = async (chatId, text) => { sent.push({ chatId, text }); };
+  secretary.ensureTitle = async () => "";
+  secretary.showTyping = () => {};
   secretary.replan = (chatId) => { replanned.push(chatId); };
   secretary.decideForOperator = async () => ({ ok: false, error: "модель отключена в проверке" });
   withMessageIds(secretary);

@@ -72,7 +72,7 @@ async function main() {
     results.set(file, ok);
     const skipped = skippedCount(output);
     console.log(`${ok ? "ok    " : "ОТКАЗ "} ${file} — ${seconds} с${skipped ? ` (пропущено тестов: ${skipped})` : ""}`);
-    if (!ok && (report || !known.includes(file))) console.log(output.split("\n").filter((l) => /not ok|error:|Error|expected|actual|предел времени/.test(l)).slice(0, 12).map((l) => `         ${l.trim()}`).join("\n"));
+    if (!ok && (report || !known.includes(file))) console.log(output.split("\n").filter((l) => /not ok|error:|Error|expected|actual|предел времени|\[sandbox\]/.test(l)).slice(0, 12).map((l) => `         ${l.trim()}`).join("\n"));
   }
   const failed = [...results.values()].filter((ok) => !ok).length;
   console.log(`\nфайлов ${results.size}, отказов ${failed}, в списке известных ${known.length}`);

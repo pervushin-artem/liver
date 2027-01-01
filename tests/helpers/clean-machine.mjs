@@ -95,7 +95,10 @@ export function cleanLocalModels() {
   };
 }
 
-/** Подмены для startServer/createPanel: всё, что сервер иначе спросил бы у этой машины. */
+/** Telegram на проверку токена (getMe): бота с таким токеном нет — так он отвечает на выдуманный. */
+export const unknownBot = async () => ({ status: 401, json: async () => ({ ok: false, error_code: 401, description: "Unauthorized" }) });
+
+/** Подмены для startServer/createPanel: всё, что сервер иначе спросил бы у этой машины и у Telegram. */
 export function cleanPanelOptions() {
-  return { accounts: offlineAccounts(), updater: noUpdates(), localModels: cleanLocalModels() };
+  return { fetchImpl: unknownBot, accounts: offlineAccounts(), updater: noUpdates(), localModels: cleanLocalModels() };
 }

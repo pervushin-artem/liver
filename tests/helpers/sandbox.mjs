@@ -25,6 +25,12 @@
 //    (куски с заголовком v8 0xFF 0x0F) идёт в stdout как прежде. Только в процессе файла теста
 //    (NODE_TEST_CONTEXT=child-v8 и главный модуль test-*.mjs): потомки теста, унаследовавшие
 //    переменную, и их stdout, который тест читает, не трогаются.
+// 6. Проверки закончились, а процесс файла теста не выходит дольше HELD_MS — файл красный. Держит
+//    забытое: таймер срока, который не снят, вопрос без ответа, незакрытый сервер. Проверки от этого
+//    зелёные, а прогон ждёт по часам. В сообщении — что держало (process.getActiveResourcesInfo).
+// 7. Процесс файла теста не ходит в настоящий Telegram: fetch к api.telegram.org — отказ сети сразу
+//    и красный файл. Продукт такой отказ переживает молча (имя собеседника, отметка «печатает»),
+//    поэтому неподменённый запрос видно только здесь. Тест подменяет fetch или сам метод.
 //
 // Тест задаёт свои значения поверх, как и прежде: песочница — страховка, а не замена.
 // tests/fixtures/clean-agent-env.mjs снимает и её переменные (они AGENT_*): такие тесты сами
@@ -105,9 +111,52 @@ export function keepReportChannel(stdout = process.stdout, stderr = process.stde
   stdout.write = (chunk, ...rest) => (isReportChunk(chunk) ? write(chunk, ...rest) : stderr.write(chunk, ...rest));
 }
 
-if (isTestFileProcess()) keepReportChannel();
+/** Сколько процесс файла теста может не выходить после последней проверки (пункт 6). */
+const HELD_MS = Number(process.env.LIVER_TEST_HELD_MS) || 10_000;
+const faults = [];
+
+/** Пункт 6: срок идёт от последнего куска отчёта; сработал и нового куска до выхода нет — держали зря. */
+function watchHeldExit() {
+  const write = process.stdout.write.bind(process.stdout);
+  let timer = null;
+  let held = null;
+  process.stdout.write = (chunk, ...rest) => {
+    if (isReportChunk(chunk)) {
+      clearTimeout(timer);
+      held = null;
+      timer = setTimeout(() => { held = process.getActiveResourcesInfo(); }, HELD_MS);
+      timer.unref();
+    }
+    return write(chunk, ...rest);
+  };
+  // Первый beforeExit — раньше, чем node:test допишет итог файла: его куски срок не сбросят.
+  process.once("beforeExit", () => {
+    if (held) faults.push(`проверки закончились, а процесс теста не выходил дольше ${HELD_MS / 1000} с. Держало: ${held.join(", ") || "неизвестно"}. Снимите таймер, ответьте на запрос, закройте сервер (docs/РАЗРАБОТКА.md, «Уборка за тестом»)`);
+  });
+}
+
+/** Пункт 7: запрос к настоящему Telegram — отказ сети и строка к выходу (без адреса: в нём токен). */
+function refuseTelegram() {
+  const real = globalThis.fetch;
+  let refused = false;
+  globalThis.fetch = (input, init) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (!/^https?:\/\/api\.telegram\.org(?:[:/]|$)/i.test(url)) return real(input, init);
+    if (!refused) faults.push(`запрос к настоящему Telegram (${url.split(/[/?]/).at(-1)}): подмените fetch или метод, который его шлёт`);
+    refused = true;
+    return Promise.reject(new TypeError("fetch failed", { cause: Object.assign(new Error("тесты не ходят в Telegram"), { code: "ENETUNREACH" }) }));
+  };
+}
+
+if (isTestFileProcess()) {
+  keepReportChannel();
+  watchHeldExit();
+  refuseTelegram();
+}
 
 process.on("exit", () => {
+  for (const fault of faults) process.stderr.write(`\n[sandbox] ${fault}\n`);
+  if (faults.length) process.exitCode = 1;
   const touched = createdRoots(missing);
   if (touched.length) {
     process.stderr.write(`\n[sandbox] пока шёл тест, появился настоящий каталог данных (docs/ЭТАЛОН-КОДА.md, «Тесты не трогают живые данные»):\n${touched.map((d) => `  ${d}`).join("\n")}\n`);

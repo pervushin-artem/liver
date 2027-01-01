@@ -356,7 +356,7 @@ test("шлюз → DeepSeek: без ключа и сверх предела дн
 
 // --- демон: второй шлюз, согласие, расход ------------------------------------------------------------
 
-test("демон: шлюз DeepSeek без локальной модели; ключ шлюза — только с согласием на агента; расход по агентам; ключа нигде на диске", async (t) => {
+test("демон: шлюз DeepSeek без локальной модели; ключ шлюза — только с согласием на агента; расход по агентам; ключа нигде на диске", { timeout: 120_000 }, async (t) => {
   const { dir, env: base } = tempHome(t);
   const env = { ...base, AGENT_CONSOLE_TEST: "1" }; // адрес DeepSeek на петле — только в проверках
   const fake = await startFakeDeepseek({ apiKey: KEY, script: () => ({ text: "Готово." }) });
@@ -408,7 +408,8 @@ test("демон: шлюз DeepSeek без локальной модели; кл
   // Выключили DeepSeek — демону делать нечего, он уходит сам.
   writeFileSync(configFile(env), JSON.stringify({ deepseek: { ...config.deepseek, enabled: false } }));
   await controlRequest(env, "reload");
-  assert.equal(await Promise.race([handle.stopped, new Promise((r) => setTimeout(() => r("timeout"), 10_000))]), "disabled");
+  // Не ушёл — ждать нечего, кроме срока самого теста.
+  assert.equal(await handle.stopped, "disabled");
   assert.ok(dir);
 });
 

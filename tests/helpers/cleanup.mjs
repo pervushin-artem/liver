@@ -6,7 +6,7 @@
 //    Это занятость, а не сбой: повтор с нарастающей паузой до срока. На Linux и macOS те же коды —
 //    настоящая ошибка (нет прав, кто-то пишет в папку), и она видна сразу. Не убралась и за срок —
 //    ошибка с кодом и путём: живой потомок теста, которого тест не дождался, должен быть виден.
-// 2. exited, killAndWait, pidGone — дождаться настоящего выхода процесса, а не считать его
+// 2. exited, killAndWait, stopAndWait, pidGone — дождаться настоящего выхода процесса, а не считать его
 //    ушедшим сразу после kill(): на медленной машине CI убитый процесс жив ещё сотни миллисекунд.
 //    Верхний предел щедрый: ждут события, а не время.
 
@@ -72,6 +72,20 @@ export function killAndWait(child, { signal = "SIGTERM", ...options } = {}) {
     try { child.kill(signal); } catch { /* уже вышел — exited ответит */ }
   }
   return gone;
+}
+
+/**
+ * Остановить так, как останавливает сама программа: ask() просит её выйти, и выхода ждут. Не вышла
+ * за срок — снимается, а ошибка идёт дальше: остановка, которая не сработала, — провал, а не мелочь
+ * уборки. what — строка или функция (вывод процесса к концу ожидания).
+ */
+export async function stopAndWait(child, ask, { timeoutMs = 30_000, what = "процесс" } = {}) {
+  if (child.exitCode !== null || child.signalCode !== null) return exited(child);
+  ask();
+  try { return await exited(child, { timeoutMs }); } catch (error) {
+    await killAndWait(child, { signal: "SIGKILL" });
+    throw new Error(`${typeof what === "function" ? what() : what}: ${error.message}`, { cause: error });
+  }
 }
 
 /**
