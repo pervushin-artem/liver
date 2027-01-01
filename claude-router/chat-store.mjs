@@ -5,14 +5,20 @@
 //   <stateDir>\chats\<ключ>\            чат.json, session.id, state.json, queue\, inbox\, outbox\, memory\, control\
 //   <consoleHome>\agents\<агент>\chats\<ключ>\   settings.json и mcp.json сессии — вне её досягаемости
 //
+// Роутер обходит все чаты дважды в секунду, поэтому прочитанное с диска — список чатов, очереди, номера
+// сессий, состояние — помнится. Разойтись с диском память не может: сначала всегда пишется диск, а
+// любая своя запись, удачная или нет, забывает прочитанное, и следующий вопрос читает диск
+// заново. Упавший роутер ничего в памяти не теряет. Правку мимо роутера (человек, починка руками)
+// замечает recheck(): обход зовёт его раз в 30 с, запуск сессии — всегда.
+//
 // Ключ чата проверяется шаблоном на КАЖДОМ входе (isChatKey): он становится частью
 // пути, и «dm-1\..\..» вывел бы запись за пределы каталога чатов.
 
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 
-import { readJsonOptional, readJsonOrDefault, readJsonState, writeFileAtomic } from "../console-core/fsutil.mjs";
+import { readJsonOptional, readJsonOrDefault, readJsonRequired, readJsonState, writeFileAtomic } from "../console-core/fsutil.mjs";
 import { isChatKey } from "../console-core/telegram-gate.mjs";
 
 const OWNED_KEEP = 2000;
@@ -63,16 +69,45 @@ export function createChatStore({ stateDir, consoleHome, agentId, onProblem = ()
     };
   };
 
+  // Прочитанное с диска; нет записи — читать. Забывается в тех же функциях, что пишут.
+  const memory = { keys: null, queues: new Map(), aside: null, sessions: new Map(), states: new Set() };
+
+  /** Забыть всё прочитанное: следующий вопрос о любом чате — с диска. */
+  function recheck() {
+    memory.keys = null;
+    memory.queues.clear();
+    memory.aside = null;
+    memory.sessions.clear();
+    memory.states.clear();
+  }
+
   function ensure(key, chat) {
     const p = paths(key);
+    if (!memory.keys?.includes(key)) memory.keys = null;
     for (const d of [p.dir, p.queue, p.inbox, p.outbox, p.memory, p.control, p.configDir]) mkdirSync(d, { recursive: true });
     if (chat && !existsSync(p.chat)) writeJson(p.chat, { key, kind: chat.kind, chatId: String(chat.chatId), createdAt: new Date().toISOString() });
     return p;
   }
 
   function listKeys() {
-    if (!existsSync(chatsDir)) return [];
-    return readdirSync(chatsDir).filter(isChatKey).sort();
+    if (!memory.keys) memory.keys = existsSync(chatsDir) ? readdirSync(chatsDir).filter(isChatKey).sort() : [];
+    return [...memory.keys];
+  }
+
+  /**
+   * Сообщения из папки по порядку имён, каждое — с путём своего файла. complete — прочитано всё:
+   * файл, занятый прямо сейчас (антивирус), в список не попал, и запоминать такой список нельзя.
+   * Испорченный не прочтётся никогда — пропускается.
+   */
+  function readItems(dir) {
+    const items = [];
+    let complete = true;
+    if (!existsSync(dir)) return { items, complete };
+    for (const name of readdirSync(dir).filter((n) => QUEUE_NAME.test(n)).sort()) {
+      const file = join(dir, name);
+      try { items.push({ ...readJsonRequired(file), file }); } catch (error) { if (!(error instanceof SyntaxError)) complete = false; }
+    }
+    return { items, complete };
   }
 
   // --- очередь ---------------------------------------------------------------------
@@ -88,20 +123,25 @@ export function createChatStore({ stateDir, consoleHome, agentId, onProblem = ()
     if (!QUEUE_NAME.test(name)) throw new Error(`номер сообщения не годится для очереди: ${item.updateId}`);
     const path = join(p.queue, name);
     if (existsSync(path)) return false;
-    writeJson(path, item);
+    try { writeJson(path, item); } finally { memory.queues.delete(p.queue); }
     return true;
   }
 
   function queued(key) {
-    const p = paths(key);
-    if (!existsSync(p.queue)) return [];
-    return readdirSync(p.queue).filter((n) => QUEUE_NAME.test(n)).sort()
-      .map((n) => ({ ...readJsonOrDefault(join(p.queue, n), {}), file: join(p.queue, n) }))
-      .filter((item) => item.updateId !== undefined);
+    const { queue } = paths(key);
+    let items = memory.queues.get(queue);
+    if (!items) {
+      const read = readItems(queue);
+      items = read.items.filter((item) => item.updateId !== undefined);
+      if (read.complete) memory.queues.set(queue, items);
+    }
+    return items.map((item) => ({ ...item })); // копии: роутер дописывает в сообщение своё
   }
 
   function dequeue(items) {
-    for (const item of items) rmSync(item.file, { force: true });
+    for (const item of items) {
+      try { rmSync(item.file, { force: true }); } finally { memory.queues.delete(dirname(item.file)); }
+    }
   }
 
   // --- запасная папка -------------------------------------------------------------
@@ -109,32 +149,62 @@ export function createChatStore({ stateDir, consoleHome, agentId, onProblem = ()
   // одного чата нельзя, а потерять сообщение — тоже.
   const unsavedDir = join(routerDir, "unsaved");
   function saveAside(key, item) {
+    memory.aside = null;
     mkdirSync(unsavedDir, { recursive: true });
     writeJson(join(unsavedDir, `${String(item.updateId).padStart(14, "0")}.json`), { key: assertKey(key), item });
   }
   function listAside() {
-    if (!existsSync(unsavedDir)) return [];
-    return readdirSync(unsavedDir).filter((n) => QUEUE_NAME.test(n)).sort()
-      .map((n) => ({ ...readJsonOrDefault(join(unsavedDir, n), {}), file: join(unsavedDir, n) }))
-      .filter((x) => isChatKey(x.key) && x.item);
+    if (memory.aside) return [...memory.aside];
+    const { items, complete } = readItems(unsavedDir);
+    const aside = items.filter((x) => isChatKey(x.key) && x.item);
+    if (complete) memory.aside = aside;
+    return [...aside];
+  }
+  function dropAside(file) {
+    memory.aside = null;
+    rmSync(file, { force: true });
   }
 
   // --- сессия и состояние ----------------------------------------------------------
+  /** Номер сессии с диска; файла нет или в нём не номер — null, не читается — исключение. */
+  function readSessionId(key) {
+    let id = null;
+    try { id = readFileSync(paths(key).session, "utf8").trim(); } catch (error) { if (error.code !== "ENOENT") throw error; }
+    return id && /^[0-9a-f-]{36}$/i.test(id) ? id : null;
+  }
+
+  /** Номер сессии для показа и запретов: не читается — null. */
   function sessionId(key) {
-    try {
-      const id = readFileSync(paths(key).session, "utf8").trim();
-      return /^[0-9a-f-]{36}$/i.test(id) ? id : null;
-    } catch { return null; }
+    if (!memory.sessions.has(key)) {
+      try { memory.sessions.set(key, readSessionId(key)); } catch { return null; }
+    }
+    return memory.sessions.get(key);
+  }
+
+  /**
+   * Какую сессию продолжить: { sessionId, started } — всегда с диска. Занятый файл — исключение, а не
+   * «сессии нет»: новая сессия поверх живой стёрла бы разговор чата. Испорченное состояние о
+   * сессии ничего не говорит: её пробуют продолжить, а неизвестную номеру claude отвергнет сам.
+   */
+  function resumePoint(key) {
+    let state;
+    try { state = readJsonOptional(paths(key).state); } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      state = { started: true };
+    }
+    return { sessionId: readSessionId(key), started: Boolean({ ...state, ...pending.state.get(key) }.started) };
   }
 
   function newSessionId(key) {
     const id = randomUUID();
     ensure(key);
+    memory.sessions.delete(key);
     writeFileAtomic(paths(key).session, `${id}\n`);
     return id;
   }
 
   function resetSession(key) {
+    memory.sessions.delete(key);
     rmSync(paths(key).session, { force: true });
   }
 
@@ -157,14 +227,17 @@ export function createChatStore({ stateDir, consoleHome, agentId, onProblem = ()
   const why = (error) => error?.code ?? error?.message ?? String(error);
   /** Прочитать для показа: не читается или испорчен — последнее известное, иначе fallback. */
   function readKnown(path, fallback) {
-    try {
-      const value = readJsonOptional(path);
-      known.set(path, value);
-      return value ?? fallback;
-    } catch { return known.get(path) ?? fallback; }
+    if (!memory.states.has(path)) {
+      try {
+        known.set(path, readJsonOptional(path));
+        memory.states.add(path);
+      } catch { /* занят или испорчен — последнее известное, в следующий раз — снова с диска */ }
+    }
+    return known.get(path) ?? fallback;
   }
   /** Записать поверх прочитанного: merge(прочитанное или null) → новое. false — записи не было. */
   function rewrite(key, path, merge) {
+    memory.states.delete(path);
     if ((troubled.get(path) ?? 0) > Date.now()) return false;
     let current;
     try {
@@ -230,20 +303,6 @@ export function createChatStore({ stateDir, consoleHome, agentId, onProblem = ()
     else pending.owned.set(key, add);
   }
 
-  // --- команды панели ---------------------------------------------------------------
-  function takeControls(key) {
-    const p = paths(key);
-    if (!existsSync(p.control)) return [];
-    const out = [];
-    for (const n of readdirSync(p.control).filter((x) => x.endsWith(".json")).sort()) {
-      const path = join(p.control, n);
-      const cmd = readJsonOrDefault(path, null);
-      rmSync(path, { force: true });
-      if (cmd && typeof cmd.action === "string") out.push(cmd);
-    }
-    return out;
-  }
-
   // --- лента чата ------------------------------------------------------------------
   // Telegram не отдаёт боту историю, а новая сессия чата (первая или после сброса) иначе
   // начинала бы с пустого места посреди разговора. Роутер пишет короткую ленту каждого
@@ -264,7 +323,7 @@ export function createChatStore({ stateDir, consoleHome, agentId, onProblem = ()
   }
 
   return {
-    routerDir, chatsDir, configRoot, paths, ensure, listKeys, enqueue, queued, dequeue, sessionId, newSessionId, resetSession,
-    saveAside, listAside, readState, patchState, readChat, owned, addOwned, takeControls, appendHistory, readHistory,
+    routerDir, chatsDir, configRoot, paths, ensure, listKeys, recheck, enqueue, queued, dequeue,
+    sessionId, resumePoint, newSessionId, resetSession, saveAside, listAside, dropAside, readState, patchState, readChat, owned, addOwned, appendHistory, readHistory,
   };
 }

@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import { MAX_MOTION_BYTES, SPOKEN_KINDS, prepareMotion } from "../console-core/motion-note.mjs";
 import { readLanguage } from "../console-core/i18n.mjs";
 import { setBounded } from "../console-core/bounded.mjs";
+import { createChatControls } from "../console-core/chat-controls.mjs";
 import { late } from "../console-core/wiring.mjs";
 import { defaultPython, transcribeVoice, voiceNote } from "../codex-bridge/voice-transcriber.mjs";
 
@@ -30,6 +31,10 @@ function voiceOptions(spec, env) {
 export function createQueue(router) {
   const { spec, env, store, log, runtime, chats, chatRouting, chatLog, loop, timers, busy, drainFile, retryMs: RETRY_MS, chatOf } = router;
   const { downloadInto, restoreAside, sendTurn, spawnChat, writeStatus } = late(router, "роутер чатов");
+  // Как часто перечитывать с диска то, что могли поправить мимо роутера (chat-store.mjs, recheck).
+  const recheckMs = Number(spec.recheckMs ?? 30_000);
+  const controls = createChatControls({ dirOf: (key) => store.paths(key).control, log: log.warn, recheckMs });
+  let recheckAt = Date.now() + recheckMs;
 
   // Мягкая остановка перед сном (router/stop.request): новые сообщения остаются у Telegram,
   // начатые ходы доводятся до конца, новые не начинаются. Что осталось в очереди, ждёт на
@@ -147,7 +152,6 @@ export function createQueue(router) {
 
   function dispatchChat(key) {
     const c = chatOf(key);
-    for (const cmd of store.takeControls(key)) handleControl(key, cmd);
     if (c.blocked || c.preparing || Date.now() < c.retryAt) return;
     if (loop.paused(key)) return;
     dequeueSent(c);
@@ -175,10 +179,15 @@ export function createQueue(router) {
 
   async function dispatch() {
     if (runtime.stopping || drain()) return;
+    if (Date.now() >= recheckAt) { store.recheck(); recheckAt = Date.now() + recheckMs; }
     try { restoreAside(); } catch (e) { log.error(`отложенные сообщения: ${e.message}`); }
     try {
       timers.poll();
-      for (const key of store.listKeys()) {
+      const keys = store.listKeys();
+      for (const { key, action } of controls.take(keys)) {
+        try { handleControl(key, action); } catch (e) { chatFailed(key, e); }
+      }
+      for (const key of keys) {
         try { dispatchChat(key); } catch (e) { chatFailed(key, e); }
       }
       busy.tick().catch((e) => log.error(`занятость: ${e.message}`));
@@ -194,10 +203,11 @@ export function createQueue(router) {
     if (context.length > CONTEXT_KEEP) store.dequeue(context.slice(0, context.length - CONTEXT_KEEP));
   }
 
-  function handleControl(key, cmd) {
+  /** Команда панели чату; перечень действий — console-core/chat-controls.mjs. */
+  function handleControl(key, action) {
     const c = chatOf(key);
-    log(`чат ${key}: команда панели ${cmd.action}`);
-    switch (cmd.action) {
+    log(`чат ${key}: команда панели ${action}`);
+    switch (action) {
       case "stop":
         if (c.proc) { if (c.inTurn) c.stopAfterTurn = true; else c.proc.end(); }
         break;
@@ -215,8 +225,6 @@ export function createQueue(router) {
       case "resume-loop":
         loop.resume(key);
         break;
-      default:
-        log.warn(`чат ${key}: неизвестная команда ${cmd.action}`);
     }
   }
 

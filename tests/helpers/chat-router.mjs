@@ -29,7 +29,7 @@ export async function waitFor(fn, ms = 15_000, what = "условие") {
   throw new Error(`не дождались: ${what}`);
 }
 
-export async function setup({ access, spec: specExtra = {}, env: envExtra = {}, guardEnrolled = false, profiles = null } = {}) {
+export async function setup({ access, spec: specExtra = {}, env: envExtra = {}, guardEnrolled = false, profiles = null, before = () => {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), "chat-router-"));
   const stateDir = join(root, "channels", "agent-a");
   const consoleHome = join(root, "console");
@@ -55,6 +55,7 @@ export async function setup({ access, spec: specExtra = {}, env: envExtra = {}, 
     claudeCommand: [process.execPath, FAKE_CLAUDE], pollTimeoutSeconds: 1, dispatchMs: 50, stopGraceMs: 3000,
     chatRouting: { idleMinutes: 10, maxLiveChats: 3, botLoop: { debounceMs: 0 } }, ...specExtra,
   };
+  before({ root, stateDir, consoleHome, workDir }); // что лежит на диске до запуска роутера
   const router = await runRouter(spec, { env });
   const turns = () => (existsSync(fakeLog) ? readFileSync(fakeLog, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
   return {

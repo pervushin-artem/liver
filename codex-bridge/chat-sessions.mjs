@@ -2,16 +2,19 @@
 import { mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { profileFor, readProfiles } from "../claude-router/chat-profiles.mjs";
+import { createChatControls } from "../console-core/chat-controls.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
 import { isChatKey } from "../console-core/telegram-gate.mjs";
 import { limitActive, limitUntil } from "../console-core/usage-limit.mjs";
 import { late } from "../console-core/wiring.mjs";
 import { formatError } from "./bridge-util.mjs";
 import { CHAT_HISTORY_TOOL } from "./chat-history-tool.mjs";
-import { chatKeysOnDisk, chatState, takeChatControls } from "./chat-router-status.mjs";
+import { chatKeysOnDisk, chatState } from "./chat-router-status.mjs";
 import { SHARED_SLOT, chatDirOf, parseThreadRecord, retireThreads } from "./chat-slots.mjs";
 import { CHAT_TOOLS } from "./telegram-chat-tools.mjs";
 import { TELEGRAM_ALBUM_REPLY_TOOL, TELEGRAM_FILE_REPLY_TOOL } from "./telegram-file-reply.mjs";
+
+const DISK_RECHECK_MS = 30_000;
 
 /** Зависимости — из объекта моста (bridge.mjs): значения сразу, функции других модулей — при вызове (late). */
 export function createChatSessions(bridge) {
@@ -67,9 +70,21 @@ export function createChatSessions(bridge) {
   /** Папки слота: у ограниченного чата — свои, иначе — папки агента. */
   const slotDirs = (slot) => slot?.limited?.dirs ?? { inbox: inboxDir, outbox: outboxDir, images: imagesDir };
 
+  // Чаты обходят раз в секунду, а папки чатов заводит сам мост: с диска — при запуске и раз в 30 с.
+  const disk = { at: 0, keys: [], activity: new Map() };
+  function chatKeys() {
+    if (Date.now() - disk.at >= DISK_RECHECK_MS) Object.assign(disk, { at: Date.now(), keys: chatKeysOnDisk(stateDir), activity: new Map() });
+    return [...new Set([...disk.keys, ...slots.all().map((slot) => slot.key).filter(isChatKey)])];
+  }
+
   /** Время последнего изменения потока чата на диске — подпись «когда» у спящего чата после перезапуска. */
   function lastActivityOnDisk(key) {
-    try { return statSync(join(chatDirOf(stateDir, key), "thread.json")).mtime.toISOString(); } catch { return null; }
+    if (!disk.activity.has(key)) {
+      let at = null;
+      try { at = statSync(join(chatDirOf(stateDir, key), "thread.json")).mtime.toISOString(); } catch { /* потока ещё не было */ }
+      disk.activity.set(key, at);
+    }
+    return disk.activity.get(key);
   }
 
   /** Что писать в state/router/status.json (chat-router-status.mjs): чаты и их состояния. */
@@ -79,7 +94,7 @@ export function createChatSessions(bridge) {
       const key = slotKeyFor(item.chatId, item.chatType);
       if (key) queued.set(key, (queued.get(key) ?? 0) + 1);
     }
-    const keys = [...new Set([...chatKeysOnDisk(stateDir), ...slots.all().map((slot) => slot.key).filter(isChatKey), ...queued.keys()])];
+    const keys = [...new Set([...chatKeys(), ...queued.keys()])];
     const chats = keys.map((key) => {
       const slot = slots.get(key);
       const queue = queued.get(key) ?? 0;
@@ -137,8 +152,9 @@ export function createChatSessions(bridge) {
     }
   }
 
+  const controls = createChatControls({ dirOf: (key) => join(chatDirOf(stateDir, key), "control"), log: (message) => console.warn(`[чаты] ${message}`) });
   function handleChatControls() {
-    for (const { key, action } of takeChatControls(stateDir, { log: (message) => console.warn(`[чаты] ${message}`) })) {
+    for (const { key, action } of controls.take(chatKeys())) {
       console.log(`[чаты] ${key}: команда панели ${action}`);
       const slot = slots.ensure(key);
       if (action === "resume-loop") { if (key.startsWith("grp-")) loopGuard.resume(key); continue; }

@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { startPanelTools } from "../codex-bridge/panel-tools.mjs";
-import { chatState, createChatStatus, takeChatControls } from "../codex-bridge/chat-router-status.mjs";
+import { chatState, createChatStatus } from "../codex-bridge/chat-router-status.mjs";
 import { activityOf, listFleet } from "../console-core/service/fleet.mjs";
 import { addAgent, addProject, emptyConfig, saveConfig } from "../console-core/config.mjs";
 import { configPath } from "../console-core/paths.mjs";
@@ -175,22 +175,6 @@ test("служба: агент Codex в «сессии на чат» читае�
   assert.equal(fleet.talk.perChat, false, "прежний агент — в общем режиме");
   assert.deepEqual(fleet.chats.checks.map((c) => c.kind), ["codex-registry", "claude-chats"]);
   assert.deepEqual(fleet.talk.checks.map((c) => c.kind), ["codex-registry"]);
-});
-
-test("команды панели чату: забираются по порядку и удаляются; неизвестное — в журнал, не исполняется", (t) => {
-  const stateDir = mkdtempSync(join(tmpdir(), "codex-per-chat-control-"));
-  t.after(() => removeTestDir(stateDir));
-  const control = join(stateDir, "chats", "dm-1", "control");
-  mkdirSync(control, { recursive: true });
-  writeFileSync(join(control, "0000000000000000002-b.json"), JSON.stringify({ action: "reset-context", at: "x" }));
-  writeFileSync(join(control, "0000000000000000001-a.json"), JSON.stringify({ action: "stop", at: "x" }));
-  writeFileSync(join(control, "0000000000000000003-c.json"), JSON.stringify({ action: "format-disk" }));
-  mkdirSync(join(stateDir, "chats", "../evil"), { recursive: true });
-  const logs = [];
-  assert.deepEqual(takeChatControls(stateDir, { log: (line) => logs.push(line) }).map((c) => [c.key, c.action]), [["dm-1", "stop"], ["dm-1", "reset-context"]]);
-  assert.deepEqual(readdirSync(control), []);
-  assert.match(logs.join("\n"), /не разобрана/);
-  assert.deepEqual(takeChatControls(stateDir), []);
 });
 
 // --- разговор чата и место на диске --------------------------------------------------------------

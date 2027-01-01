@@ -116,11 +116,12 @@ export function createSessions(router) {
     try {
       const profile = profileFor(key, { ownerId, profiles: profiles() });
       const p = store.ensure(key);
-      const state = store.readState(key);
+      store.recheck(); // номера и запреты сессии — по диску, а не по памяти обхода
       // Продолжать можно только сессию, у которой был хотя бы один законченный ход:
       // иначе транскрипта может не быть, и --resume упал бы.
-      let sessionId = store.sessionId(key);
-      const resume = Boolean(sessionId && state.started);
+      const point = store.resumePoint(key);
+      let { sessionId } = point;
+      const resume = Boolean(sessionId && point.started);
       if (!resume) sessionId = store.newSessionId(key);
       const { siblings, foreign } = siblingsAndForeign(key);
       const owner = Boolean(ownerKey) && key === ownerKey;

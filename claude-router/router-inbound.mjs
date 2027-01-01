@@ -1,6 +1,5 @@
 // Входящие роутера: опрос getUpdates, команды лички, доступ и адресат, очередь чата на диске
 // до сдвига offset, отложенные сообщения (router.mjs — корень сборки).
-import { rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { readJsonOrDefault } from "../console-core/fsutil.mjs";
@@ -143,7 +142,7 @@ export function createInbound(router) {
           restored.add(file);
           log(`чат ${key}: отложенное сообщение ${item.messageId} вернулось в очередь`);
         }
-        rmSync(file, { force: true });
+        store.dropAside(file);
         restored.delete(file);
       } catch { /* чат ещё сломан или файл занят — в следующий раз */ }
     }
