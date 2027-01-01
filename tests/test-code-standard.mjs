@@ -646,7 +646,6 @@ const SILENT_CATCHES = new Map(Object.entries({
   "codex-bridge/bridge.mjs": 3,
   "codex-bridge/telegram-dispatch.mjs": 6,
   "codex-bridge/turn-finalization.mjs": 1,
-  "codex-bridge/turns.mjs": 2,
   "console-core/outbound-file-snapshot.mjs": 1,
   "codex-bridge/telegram-album-reply.mjs": 2,
   "codex-bridge/telegram-file-reply.mjs": 2,

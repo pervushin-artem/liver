@@ -4,9 +4,8 @@ import { late } from "../console-core/wiring.mjs";
 import { say, tr } from "./bridge-texts.mjs";
 import { delay, formatError, safeErrorForTelegram } from "./bridge-util.mjs";
 import { SHARED_SLOT } from "./chat-slots.mjs";
-import { finalFallbackKey, finalReplyText } from "./final-reply.mjs";
+import { finalFallbackKey, finalReplyText, parseCodexResponse } from "./final-reply.mjs";
 import { isGroupChatId } from "./group-chat.mjs";
-import { parseCodexResponse } from "./turns.mjs";
 
 function claimsAttachment(text) {
   return /(прикрепил(?:а|и)?|отправил(?:а|и)?\s+(?:вам\s+)?(?:файл|картин|изображ|документ)|attached|sent\s+(?:the\s+)?(?:file|image|document))/iu.test(text);

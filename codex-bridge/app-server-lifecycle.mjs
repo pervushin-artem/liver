@@ -11,6 +11,7 @@ import { SHARED_SLOT } from "./chat-slots.mjs";
 import { commandEnvArgs } from "./child-env.mjs";
 import { PERMISSION_PROFILE_ID, appServerPermissionArgs, checkIsolation, issueText } from "./sandbox-profile.mjs";
 import { checkWriteLimits } from "./state-safety.mjs";
+import { stopTurnTimers } from "./turn-context.mjs";
 import { writeTurnOrigin } from "./turn-origin.mjs";
 
 /** Зависимости — из объекта моста (bridge.mjs): значения сразу, функции других модулей — при вызове (late). */
@@ -254,8 +255,7 @@ export function createAppServerLifecycle(bridge) {
       slots.unload(slot);
       if (!context?.id) continue;
       slot.activeTurn = null;
-      clearInterval(context.typingTimer);
-      clearTimeout(context.limitTimer);
+      stopTurnTimers(context);
       cut.push(slot.key);
       if (slot.key !== SHARED_SLOT) void slots.save(slot).catch(slotNotSaved);
       if (context.suppressDelivery) continue;

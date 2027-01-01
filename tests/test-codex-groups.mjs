@@ -215,7 +215,7 @@ test("мост: сбой записи состояния и отметок от�
   assert.equal(bridgeSource.match(/streamConsole\(params\.itemId, "[^"]+", params\.delta, params\.turnId\)/g)?.length, 2, "номер хода — у обоих потоков в консоль");
   assert.match(bridgeSource, /handleCompletedItem\(params\.item, activeTurn\);\s*streamedItemsEver\.complete\(params\.item\.id\);/);
   assert.match(bridgeSource, /if \(method === "turn\/completed"\) \{\s*endConsoleStream\(\);\s*streamedItemsEver\.endTurn\(params\.turn\.id\);/);
-  assert.match(bridgeSource, /slot\.record\.lastCompletedTurnId = params\.turn\.id;\s*if \(!anyActiveTurn\(\)\) streamedItemsEver\.clear\(\);/);
+  assert.match(bridgeSource, /slot\.record\.lastCompletedTurnId = turn\.id;\s*if \(!anyActiveTurn\(\)\) streamedItemsEver\.clear\(\);/);
   assert.match(bridgeSource, /оборваны ходы: [^\n]*\n\s*streamedItemsEver\.clear\(\);/);
   const receipts = ["telegram-file-reply.mjs", "telegram-album-reply.mjs", "telegram-pending-files.mjs"].map((name) => readFileSync(join(ROOT, "codex-bridge", name), "utf8")).join("\n");
   assert.doesNotMatch(receipts, /receiptStore\.mark\w+\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\.catch\(\(\) => \{\}\)/);

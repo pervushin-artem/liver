@@ -7,7 +7,12 @@
 //   app-server-client.mjs    — процесс app-server и его JSON-RPC;
 //   app-server-lifecycle.mjs — подъём, перезапуск после сбоя, изоляция, шлюз локальной модели;
 //   codex-threads.mjs        — поток Codex слота (resume, fork, start, перенос переписки);
-//   turns.mjs                — ход: turn/start, turn/steer, события хода, пределы;
+//   turns.mjs                — ход: turn/start, turn/steer, ожидание конца ходов;
+//   turn-context.mjs         — идущий ход одним объектом;
+//   turn-events.mjs          — события app-server о ходе, конец хода, помощники агента;
+//   turn-items.mjs           — законченный элемент хода: промежуточный текст, картинка, ответ;
+//   turn-limits.mjs          — предел хода локальной модели: подсказать или прервать;
+//   turn-console.mjs         — ход в консоли моста;
 //   turn-finalization.mjs    — доставка финального ответа под отметкой в state.json;
 //   telegram-dispatch.mjs    — входящее: доступ, команды, группы, ввод агенту или в очередь;
 //   telegram-inbound.mjs     — сообщение Telegram → ввод Codex (вложения, голос);
@@ -70,7 +75,11 @@ import { TELEGRAM_ALBUM_REPLY_TOOL, TELEGRAM_FILE_REPLY_TOOL } from "./telegram-
 import { createTelegramInbound } from "./telegram-inbound.mjs";
 import { createTelegramOutbound } from "./telegram-outbound.mjs";
 import { TelegramFileReceiptStore } from "./telegram-receipt-store.mjs";
+import { createTurnConsole } from "./turn-console.mjs";
+import { createTurnEvents } from "./turn-events.mjs";
 import { createTurnFinalization } from "./turn-finalization.mjs";
+import { createTurnItems } from "./turn-items.mjs";
+import { createLimitActions } from "./turn-limits.mjs";
 import { writeTurnOrigin } from "./turn-origin.mjs";
 import { createTurns } from "./turns.mjs";
 
@@ -229,7 +238,8 @@ Object.assign(bridge, {
 // Слоты чатов и очередь (chat-queue.mjs) — до остальных модулей: те берут slots и inputQueue значениями.
 const { slots, inputQueue } = Object.assign(bridge, createChatQueue(bridge));
 bridge.AppServerClient = defineAppServerClient(bridge);
-for (const create of [createAppServerLifecycle, createCodexThreads, createTurns, createTurnFinalization, createTelegramDispatch,
+for (const create of [createAppServerLifecycle, createCodexThreads, createTurns, createTurnEvents, createTurnItems, createLimitActions,
+  createTurnConsole, createTurnFinalization, createTelegramDispatch,
   createTelegramInbound, createTelegramOutbound, createGroupSend, createPanelToolCalls, createChatSessions, createScheduleGlue,
   createShutdown, createOwnerErrors]) Object.assign(bridge, create(bridge));
 assertWired(bridge, WIRING);

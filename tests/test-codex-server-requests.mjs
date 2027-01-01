@@ -1,5 +1,5 @@
 // Запросы Codex к мосту и скрытые модерацией ответы — настоящими модулями моста
-// (app-server-client.mjs, turns.mjs) с подставленными эффектами, без Telegram и без хода модели.
+// (app-server-client.mjs, turn-events.mjs, turn-items.mjs) с подставленными эффектами, без Telegram и без хода модели.
 //
 // 30.11.2026: на item/permissions/requestApproval мост выдавал ВСЁ, что просили
 // (файлы и сеть, на всю сессию), мимо изоляции проекта, хотя docs/CODEX.md обещает
@@ -9,7 +9,10 @@ import assert from "node:assert/strict";
 
 import { defineAppServerClient } from "../codex-bridge/app-server-client.mjs";
 import { createStreamedItems } from "../codex-bridge/streamed-items.mjs";
-import { createTurns, parseCodexResponse } from "../codex-bridge/turns.mjs";
+import { parseCodexResponse } from "../codex-bridge/final-reply.mjs";
+import { createTurnConsole } from "../codex-bridge/turn-console.mjs";
+import { createTurnEvents } from "../codex-bridge/turn-events.mjs";
+import { createTurnItems } from "../codex-bridge/turn-items.mjs";
 import { bridgeSource } from "./helpers/bridge-source.mjs";
 
 const ASKED = {
@@ -61,14 +64,14 @@ async function complete(items) {
   const sent = [];
   const activeTurn = { id: "turn", chatId: "1", files: new Set(), generatedFiles: new Set(), attachmentTasks: [], finalText: "", limits: null, spoke: false };
   const slot = { key: "shared", activeTurn };
-  // Настоящий createTurns (codex-bridge/turns.mjs): готовый элемент хода — уведомлением item/completed.
+  // Настоящие события хода (turn-events.mjs) и разбор элемента (turn-items.mjs): готовый элемент — уведомлением item/completed.
   const bridge = {
     slots: { slotFor: () => slot }, streamedItemsEver: createStreamedItems(), runtime: {}, localModel: null,
     sendLongText: async (_chat, text) => { sent.push(text); },
     // Личка: сторож петли групп не мешает (у группы он проверен в test-codex-groups.mjs).
     groupSendVerdict: () => ({ ok: true }), groupReserve: () => {}, groupRelease: () => {}, groupSent: () => {},
   };
-  Object.assign(bridge, createTurns(bridge));
+  for (const create of [createTurnEvents, createTurnItems, createTurnConsole]) Object.assign(bridge, create(bridge));
   const quiet = silence();
   try {
     for (const item of items) bridge.handleCodexNotification({ method: "item/completed", params: { threadId: "th", item } });
