@@ -7,7 +7,7 @@
   "settings.elevation.agents_note": "Agents that were already running before the switch get the new rights after their own restart.",
   "settings.elevation.off": "Off",
   "settings.elevation.on": "On",
-  "settings.elevation.confirm_on": "Give agents administrator rights? Windows asks for permission once, then Liver restarts.",
+  "settings.elevation.confirm_on": "Give agents administrator rights? Windows will ask once about \"Windows PowerShell\": that is Liver, it uses this Windows program to turn the rights on. Answer Yes and Liver will restart.",
   "settings.elevation.confirm_off": "Turn administrator rights off? Liver restarts without them.",
   "settings.elevation.bypass": "While the rights are on, any program running under your account can get administrator rights without a Windows prompt: the Liver folder is writable for you, and the task runs its code with the rights. Turn the rights off if this computer has programs you do not trust.",
   "settings.elevation.state_on": "Now: Liver runs with administrator rights.",

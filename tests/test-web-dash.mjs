@@ -556,6 +556,7 @@ test("«Только не спящие»: в списке — агенты с ж
   assert.match(app, /localStorage\.setItem\(AWAKE_KEY/, "выбор помнится в браузере");
   assert.match(app, /dash\.awakeOnly \? all\.filter\(\(chat\) => AgentDash\.isChatAwake\(chat\)\)/, "спящие чаты под агентом прячутся");
   assert.match(app, /role: "switch", "aria-checked"/, "переключатель доступен с клавиатуры и экранному чтецу");
+  assert.match(app, /asleep = rows\.filter\(\(row\) => !AgentDash\.isAwake\(row\.entry\)\)/, "число у переключателя — сколько агентов он скроет");
   for (const lang of ["ru", "en"]) {
     const web = JSON.parse(read(`locales/${lang}/web.json`));
     assert.ok(web["dash.awake_only"] && web["dash.awake_hint"], `подписи переключателя в ${lang}`);

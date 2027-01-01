@@ -1036,7 +1036,11 @@ body.sp-open .pj-pill.opt, body.sp-open .pj-pill.on { display: none; }
 
 /* Отступ имени агента съедает место первой колонки — колонка шире (те же сетки, что в style.css). */
 .row { grid-template-columns: minmax(200px, 1.6fr) 190px minmax(120px, 176px) minmax(100px, 150px) minmax(0, 2fr) var(--acts-w); }
-@media (max-width: 1340px) { .row { grid-template-columns: minmax(180px, 1.4fr) 180px minmax(96px, 140px) minmax(84px, 1.6fr) var(--acts-w); } }
+@media (max-width: 1340px) {
+  .row { grid-template-columns: minmax(180px, 1.4fr) 180px minmax(96px, 140px) minmax(84px, 1.6fr) var(--acts-w); }
+  .hd .lbl-full { display: none; }
+  .hd .lbl-short { display: inline; }
+}
 /* Пять колонок с отступом имени занимают ~1135 px окна: до 1140 px — без «Последнего сообщения». */
 @media (max-width: 1140px) and (min-width: 721px) { .row { grid-template-columns: minmax(200px, 1.6fr) 190px minmax(0, 2fr) var(--acts-w); } }
 /* Рядом с карточкой у таблицы ~740 px: колонки уже, чтобы значки «Журнал» и «Настройки» не

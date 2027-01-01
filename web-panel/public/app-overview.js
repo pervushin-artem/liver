@@ -359,15 +359,15 @@ function countsBar(rows, attentionKeys) {
     attentionKeys.size ? seg("attention", t("dash.filter_attention"), attentionKeys.size, " cnt-att") : null);
 }
 
-/** Переключатель «Только не спящие»: в списке остаются те, у кого есть живая сессия. Помнится в браузере. */
+/** «Скрыть спящих»: в списке остаются те, у кого есть живая сессия. Число — сколько строк он убирает. Помнится в браузере. */
 function awakeToggle(rows) {
-  const awake = rows.filter((row) => AgentDash.isAwake(row.entry)).length;
+  const asleep = rows.filter((row) => !AgentDash.isAwake(row.entry)).length;
   return h("button", { class: `awake-toggle${dash.awakeOnly ? " on" : ""}`, type: "button", role: "switch", "aria-checked": dash.awakeOnly ? "true" : "false",
     title: t("dash.awake_hint"), onclick: () => {
       dash.awakeOnly = !dash.awakeOnly;
       try { localStorage.setItem(AWAKE_KEY, dash.awakeOnly ? "1" : "0"); } catch { /* приватный режим */ }
       updateDashboard();
-    } }, h("span", { class: "knob", "aria-hidden": "true" }), t("dash.awake_only"), h("b", {}, String(awake)));
+    } }, h("span", { class: "knob", "aria-hidden": "true" }), t("dash.awake_only"), asleep ? h("b", {}, String(asleep)) : null);
 }
 
 /** Каркас обзора строится один раз: поиск и фильтры не теряют фокус при обновлении статуса. */
@@ -388,7 +388,7 @@ function viewDashboard() {
     h("div", { class: "tbl", id: "dash-table" },
       h("div", { class: "filt" }, h("label", { class: "search" }, icon("search"), search), projectSel, h("div", { class: "grow" }), collapseAll),
       h("div", { class: "tbl-scroll" }, h("div", { class: "tbl-in", role: "table", "aria-label": t("dash.table") },
-        // «Последнее сообщение» рядом с карточкой не помещается — там короткая подпись (style.css), полная — в подсказке.
+        // «Последнее сообщение» в узкую колонку не помещается — там короткая подпись (style.css), полная — в подсказке.
         h("div", { class: "row hd", role: "row" }, [t("dash.col.agent"), t("dash.col.status"), [t("dash.col.last_message"), t("dash.col.last_message_short")], t("dash.col.model"), t("dash.col.timers"), t("dash.actions")].map((label, i) =>
           h("div", { role: "columnheader", class: i === 5 ? "acts" : "", title: Array.isArray(label) ? label[0] : null },
             Array.isArray(label) ? [h("span", { class: "lbl-full" }, label[0]), h("span", { class: "lbl-short" }, label[1])] : label))),

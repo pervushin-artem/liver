@@ -60,6 +60,7 @@ function scenario(lang, width) {
       await pause(600);
       noOverflow("обзор");
       raw("обзор", document.body.innerText);
+      for (const c of document.querySelectorAll(".row.hd > *")) if (visible(c) && c.scrollWidth > c.clientWidth + 1) fail("заголовок колонки обрезан: " + c.innerText);
       // Строка агента: без обрубка id, id — в подсказке; «Модель» — словами.
       if (document.querySelector(".agent-row .nm .id")) fail("в строке агента — обрубок id");
       // Рядом с именем — только память агента (просьба владельца: видна на главной таблице);
