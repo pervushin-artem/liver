@@ -38,9 +38,9 @@ assert.equal(JSON.parse(readFileSync(marker, "utf8")).layout, 2, "новая у�
 writeFileSync(marker, "{}");
 const work = join(homedir(), "check-project");
 mkdirSync(work, { recursive: true });
-const { addAgent, addProject, emptyConfig, saveConfig } = await load("config.mjs");
+const { addAgent, addProject, emptyConfig, updateRegistry } = await load("config.mjs");
 const { agentStateDir } = await load("paths.mjs");
-saveConfig(addAgent(addProject(emptyConfig(), { id: "demo", name: "Demo", workDir: work }), { id: "demo-bot", engine: "claude", project: "demo", enabled: false }));
+updateRegistry((config) => addAgent(addProject(config ?? emptyConfig(), { id: "demo", name: "Demo", workDir: work }), { id: "demo-bot", engine: "claude", project: "demo", enabled: false }));
 mkdirSync(agentStateDir("demo-bot"), { recursive: true });
 assert.equal(agentStateDir("demo-bot"), join(data, "agents", "claude", "demo-bot"));
 writeFileSync(join(agentStateDir("demo-bot"), "session.id"), "s-1");

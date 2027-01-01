@@ -9,7 +9,8 @@
 //
 // Порядок, как у заведения агента (provision.mjs): сначала всё проверяется, потом
 // переносятся файлы, реестр — последним. Агент на время переноса остановлен и выключен в
-// реестре: спящего не разбудит сообщение посреди переноса.
+// реестре: спящего не разбудит сообщение посреди переноса. Сбой на любом шаге возвращает всё,
+// что сделано (undo-journal.mjs): прежний движок продолжает свой разговор.
 //
 //   claude → codex: токен из .env шифруется в token.dpapi (Linux, macOS — secrets/codex),
 //                   архив чата — в state/chat-log, сессия Claude — в previous-claude-<время>;
@@ -18,13 +19,12 @@
 // Одобрение списка доступа (2FA) переходит к новому виду, только если список тот же, что
 // одобрен кодом: людей перенос не добавляет. Иначе список ждёт кода владельца, как всегда.
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { windowsProgram } from "./platform/exec-search.mjs";
-import { pathToFileURL } from "node:url";
 
-import { defaultModelFor, loadConfig, modelIssue, normalizeConfig, saveConfig } from "./config.mjs";
+import { defaultModelFor, loadConfig, modelIssue, updateRegistry } from "./config.mjs";
 import { engineOf, engineOfAgent, guardKindOf, knownEngine, routerStatusPath } from "./engines.mjs";
 import { checkAccessForEngine, readAccess } from "./access.mjs";
 import { codexTokenPath, hasCodexToken, openCodexToken, writeCodexToken } from "./codex-token.mjs";
@@ -32,9 +32,10 @@ import { envPath, readBotToken, writeBotToken } from "./envfile.mjs";
 import { CHAT_LOG_DIR, chatLogRoot, createChatLog } from "./chat-log.mjs";
 import { canonical, getApproval, isEnrolled, readProjection, writeApproval } from "./guard.mjs";
 import { TextError, messageOf, translator } from "./i18n.mjs";
-import { moveAgentDir, rewriteRecords } from "./agent-place.mjs";
+import { moveAgentDir, relocateAgentDir } from "./agent-place.mjs";
 import { configPath, stateDirOf } from "./paths.mjs";
-import { readJsonOrDefault } from "./fsutil.mjs";
+import { readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
+import { undoJournal } from "./undo-journal.mjs";
 import { pidAlive } from "./platform/processes.mjs";
 import { MAIL_TIMER_ID, adapters, requestStart } from "./timers.mjs";
 import { enqueueCommand, readFleetStatus, waitForCommandResult } from "./agent-status.mjs";
@@ -104,25 +105,39 @@ function botToken(agent, dir, env) {
 
 const stamp = (now) => now.toISOString().replace(/[-:]/g, "").replace(/\..*$/, "").replace("T", "-");
 
-/** Архив чата — туда, где его читает новый движок. Строки сообщений вперёд, правки и
- *  реакции следом: свёртка (chat-log.mjs) сортирует по номеру, но правке нужно, чтобы
- *  сообщение было уже прочитано. */
-function moveChatLog(dir, from, to) {
+/**
+ * Архив чата — туда, где его читает новый движок. Строки сообщений вперёд, правки и
+ * реакции следом: свёртка (chat-log.mjs) сортирует по номеру, но правке нужно, чтобы
+ * сообщение было уже прочитано. Зовётся, когда файлы прежнего движка уже отложены в aside:
+ * архив Codex уехал туда вместе с state. → прежние файлы архива: они лишние, когда смена удалась.
+ */
+function mergeChatLog(journal, dir, aside, to) {
   const target = join(chatLogRoot(to, dir), CHAT_LOG_DIR);
+  const merged = [];
   // Codex: копии переписки агентов прежде писались мимо state — забрать и их.
-  const sources = [...new Set([join(chatLogRoot(from, dir), CHAT_LOG_DIR), join(dir, CHAT_LOG_DIR), join(dir, "state", CHAT_LOG_DIR)])].filter((s) => s !== target && existsSync(s));
+  const sources = [dir, aside].flatMap((root) => [join(root, CHAT_LOG_DIR), join(root, "state", CHAT_LOG_DIR)]).filter((s) => s !== target && existsSync(s));
   for (const source of sources) {
     for (const name of readdirSync(source).filter((n) => n.endsWith(".jsonl"))) {
-      mkdirSync(target, { recursive: true });
       const lines = [readFileSync(join(source, name), "utf8"), existsSync(join(target, name)) ? readFileSync(join(target, name), "utf8") : ""]
         .join("\n").split(/\r?\n/).filter(Boolean);
       const parsed = lines.map((line) => { try { return JSON.parse(line); } catch { return null; } }).filter(Boolean);
-      const merged = [...parsed.filter((e) => !e.event), ...parsed.filter((e) => e.event)];
-      writeFileSync(join(target, `${name}.tmp`), merged.map((e) => JSON.stringify(e)).join("\n") + (merged.length ? "\n" : ""), "utf8");
-      renameSync(join(target, `${name}.tmp`), join(target, name));
-      rmSync(join(source, name), { force: true });
+      const ordered = [...parsed.filter((e) => !e.event), ...parsed.filter((e) => e.event)];
+      journal.mkdir(target);
+      journal.keep(join(target, name));
+      writeFileAtomic(join(target, name), ordered.map((e) => JSON.stringify(e)).join("\n") + (ordered.length ? "\n" : ""));
+      merged.push(join(source, name));
     }
   }
+  return merged;
+}
+
+/** Правка записи агента в реестре: change(нынешняя запись) → новая. → сохранённая запись. */
+function updateRecord(id, path, change) {
+  const saved = updateRegistry((config) => {
+    if (!config?.agents.some((a) => a.id === id)) throw new TextError("registry.agent.missing", { id });
+    return { ...config, agents: config.agents.map((a) => (a.id === id ? change(a) : a)) };
+  }, path);
+  return saved.agents.find((a) => a.id === id);
 }
 
 /** Задания, которые прежний движок ставил себе сам: они в его формате, новый их не исполнит. */
@@ -166,7 +181,7 @@ export function handoverText({ from, to, recent, schedules, owner = "" }) {
  * Перенести остановленного агента на другой движок. Живой — отказ: перенос из-под
  * работающего бота разорвал бы ему файлы. → { agent, stateDir, approval, handover }
  */
-export function switchAgentEngine(id, engine, { model, codex, consent = false, env = process.env, path = configPath(env), now = new Date(), alive = agentAlive, writeToken = writeCodexToken, readToken = botToken, platform = process.platform } = {}) {
+export function switchAgentEngine(id, engine, { model, codex, consent = false, env = process.env, path = configPath(env), now = new Date(), alive = agentAlive, writeToken = writeCodexToken, readToken = botToken, platform = process.platform, runAcl = spawnSync } = {}) {
   const config = loadConfig(path);
   if (!config) throw new TextError("registry.provision.no_registry");
   const before = config.agents.find((a) => a.id === id);
@@ -193,41 +208,60 @@ export function switchAgentEngine(id, engine, { model, codex, consent = false, e
   // отказывает здесь, пока ничего не сдвинуто, а не посреди (перенос был бы, согласия — нет).
   readConfigForWrite(env);
 
-  // Токен в формате Codex пишется первым, ещё на старом месте: шифрование — единственный шаг,
-  // который может не удаться, и тогда не сдвинуто ничего.
+  const journal = undoJournal();
   const codexToken = engineOf(engine).tokenStore === "codex-token";
-  if (codexToken) writeToken(from, token, { env });
-
-  // Выключен в реестре на время переноса: ни сон, ни таймер не поднимут прежний движок.
-  saveConfig(normalizeConfig({ ...config, agents: config.agents.map((a) => (a.id === id ? { ...a, enabled: false } : a)) }), path);
+  // Включённым агент становится вместе с записью нового движка (или возвратом прежнего);
+  // включили его посреди переноса из другого места — останется включённым.
+  const enabledAgain = (a) => a.enabled || before.enabled;
+  let agent;
+  let merged = [];
   try {
-    if (from !== to) {
-      if (existsSync(to)) moveAgentDir(to, `${to}.previous-${stamp(now)}`);
-      moveAgentDir(from, to);
-      rewriteRecords([to], [[from, to]]);
+    // Токен в формате Codex пишется первым, ещё на старом месте: шифрование отказывает чаще
+    // прочего, и тогда не сдвинуто ничего.
+    if (codexToken) {
+      journal.keep(codexTokenPath(from, { env }));
+      writeToken(from, token, { env });
     }
-    moveChatLog(to, before.engine, engine);
+    // Выключен в реестре на время переноса: ни сон, ни таймер не поднимут прежний движок.
+    updateRecord(id, path, (a) => ({ ...a, enabled: false }));
+    journal.add(path, () => updateRecord(id, path, (a) => ({ ...a, enabled: enabledAgain(a) })));
+
+    if (from !== to) {
+      if (existsSync(to)) {
+        const old = `${to}.previous-${stamp(now)}`;
+        moveAgentDir(to, old);
+        journal.add(old, () => moveAgentDir(old, to));
+      }
+      relocateAgentDir(journal, from, to);
+    }
     const aside = join(to, `previous-${before.engine}-${stamp(now)}`);
     for (const name of engineOf(before.engine).ownFiles) {
-      if (!existsSync(join(to, name))) continue;
-      mkdirSync(aside, { recursive: true });
-      renameSync(join(to, name), join(aside, name));
+      if (existsSync(join(to, name))) journal.rename(join(to, name), join(aside, name));
     }
+    merged = mergeChatLog(journal, to, aside, engine);
     if (codexToken) {
+      journal.keep(envPath(to));
       rmSync(envPath(to), { force: true });
     } else {
-      closeFromCodexSandboxes(to, { platform });
+      // Сначала закрыть каталог, потом писать в него токен открытым текстом.
+      if (closeFromCodexSandboxes(to, { platform, run: runAcl })) journal.add(to, () => reopenToCodexSandboxes(to, { platform, run: runAcl }));
+      journal.keep(envPath(to));
       writeBotToken(to, token);
-      if (hasCodexToken(to, { env })) rmSync(codexTokenPath(to, { env }), { force: true });
+      if (hasCodexToken(to, { env })) {
+        journal.keep(codexTokenPath(to, { env }));
+        rmSync(codexTokenPath(to, { env }), { force: true });
+      }
       // Лаунчер Claude берёт модель реестра, model.txt — для консоли (provision.mjs, setAgentModel).
+      journal.keep(join(to, "model.txt"));
       writeFileSync(join(to, "model.txt"), after.defaultModel, "ascii");
     }
-  } catch (error) {
-    saveConfig(config, path);
-    throw error;
-  }
-  const saved = saveConfig(normalizeConfig({ ...config, agents: config.agents.map((a) => (a.id === id ? after : a)) }), path);
-  const agent = saved.agents.find((a) => a.id === id);
+    agent = updateRecord(id, path, (a) => {
+      // Каталог уже на месте нового движка: сменили проект или движок из другого места — не поверх.
+      if (a.engine !== before.engine || a.project !== before.project) throw new TextError("registry.config.conflict", { id });
+      return { ...switchedRecord(a, engine, { model, codex }), enabled: enabledAgain(a) };
+    });
+  } catch (error) { journal.fail(error); }
+  for (const file of merged) { try { rmSync(file, { force: true }); } catch { /* занят — лишняя копия архива: повтор свёртка сведёт по номеру сообщения */ } }
   // Согласие на DeepSeek — у агента на нём; ушёл с него — ключ шлюза ему больше не выдаётся.
   if (engineOf(engine).modelSource === "api") recordDeepseekConsent(id, { env, now });
   else forgetDeepseekAgent(id, { env });
@@ -246,7 +280,7 @@ export function switchAgentEngine(id, engine, { model, codex, consent = false, e
   let recent = "";
   if (owner) { try { recent = String(log.page(owner, { limit: HANDOVER_MESSAGES }) ?? ""); } catch { recent = ""; } }
   const handover = handoverText({ from: before.engine, to: engine, recent, schedules, owner });
-  return { agent, stateDir: to, approval, handover, enabled: before.enabled, schedules: schedules.length };
+  return { agent, stateDir: to, approval, handover, enabled: agent.enabled, schedules: schedules.length };
 }
 
 /**
@@ -259,6 +293,12 @@ export function closeFromCodexSandboxes(dir, { platform = process.platform, run 
   if (!codexUsesWindowsSandbox(platform)) return false;
   const result = run(windowsProgram("icacls.exe"), [dir, "/deny", "CodexSandboxUsers:(OI)(CI)(R)", "/Q"], { windowsHide: true, encoding: "utf8", timeout: 30_000 });
   return result.status === 0;
+}
+
+/** Возврат прежнего движка: снять этот же запрет, иначе мост Codex не прочёл бы своего каталога. */
+function reopenToCodexSandboxes(dir, { platform, run }) {
+  const result = run(windowsProgram("icacls.exe"), [dir, "/remove:d", "CodexSandboxUsers", "/Q"], { windowsHide: true, encoding: "utf8", timeout: 30_000 });
+  if (result.status !== 0) throw new Error(`icacls: ${result.status ?? result.error?.message}`);
 }
 
 /** Письмо новому движку и подъём: проснётся, прочитает и напишет владельцу. */
@@ -299,11 +339,6 @@ export async function changeEngine(id, engine, { model, codex, consent = false, 
     if (!(await waitStopped(dir, before.engine, { alive, timeoutMs: stopTimeoutMs }))) throw new TextError("registry.engine.alive", { id });
   }
   const result = switchAgentEngine(id, engine, { model, codex, consent, env, path, now, alive, ...rest });
-  if (result.enabled) {
-    const restored = loadConfig(path);
-    saveConfig(normalizeConfig({ ...restored, agents: restored.agents.map((a) => (a.id === id ? { ...a, enabled: true } : a)) }), path);
-    result.agent = { ...result.agent, enabled: true };
-  }
   deliverHandover(result.agent, result.handover, { env, now, wake: result.enabled });
   return result;
 }

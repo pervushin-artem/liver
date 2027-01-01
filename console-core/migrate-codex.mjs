@@ -17,7 +17,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve, sep } from "node:path";
 
-import { addAgent, CODEX_APPROVAL_POLICIES, CODEX_EFFORTS, CODEX_SANDBOXES, loadConfig, modelProblem, promptPath, saveConfig, writePrompt } from "./config.mjs";
+import { addAgent, CODEX_APPROVAL_POLICIES, CODEX_EFFORTS, CODEX_SANDBOXES, checkedConfig, loadConfig, modelProblem, promptPath, updateRegistry, writePrompt } from "./config.mjs";
 import { accessPath, writeAccess } from "./access.mjs";
 import { idProblem, normalizeUserId } from "./ids.mjs";
 import { readJsonRequired, stripBom } from "./fsutil.mjs";
@@ -25,6 +25,7 @@ import { moveAgentDir } from "./agent-place.mjs";
 import { codexChannelsRoot, configPath, stateDirOf } from "./paths.mjs";
 import { carryCodexApproval } from "./guard.mjs";
 import { messageOf, TextError, translator } from "./i18n.mjs";
+import { undoJournal } from "./undo-journal.mjs";
 
 function inside(child, parent) {
   const c = `${resolve(child).toLowerCase()}${sep}`;
@@ -140,26 +141,31 @@ export function planCodexImport({ env = process.env, path = configPath(env), pro
   return { config, root, items };
 }
 
-/** Выполнить план: файлы агентов, затем реестр одной записью. */
+/** Выполнить план: файлы агентов, затем реестр одной записью. Сбой возвращает папки и файлы. */
 export function applyCodexImport(plan, { env = process.env, path = configPath(env) } = {}) {
   const adds = plan.items.filter((item) => item.action === "add");
   if (!adds.length) return { added: 0, config: plan.config };
   // Реестр перечитывается: между планом и выполнением его могла поменять панель.
-  let config = loadConfig(path);
-  const added = [];
-  for (const item of adds) {
-    if (config.agents.some((a) => a.id === item.id)) continue;
-    config = addAgent(config, item.agent);
-    added.push(item);
-  }
-  for (const item of added) {
-    if (item.prompt) writePrompt(config, item.id, item.prompt, env);
-    if (item.access) writeAccess(item.dir, item.access);
-    // Агент встаёт в папку своего проекта (при прежней раскладке место то же).
-    const place = stateDirOf(config.agents.find((a) => a.id === item.id), env);
-    if (place !== item.dir) { moveAgentDir(item.dir, place); item.dir = place; }
-  }
-  const saved = saveConfig(config, path);
+  const found = loadConfig(path);
+  const added = adds.filter((item) => !found.agents.some((a) => a.id === item.id));
+  const withAdded = (config) => added.reduce((next, item) => addAgent(next, item.agent), config);
+  const config = checkedConfig(withAdded(found));
+  const places = new Map();
+  const journal = undoJournal();
+  let saved;
+  try {
+    for (const item of added) {
+      if (item.prompt) { journal.keep(promptPath(config, item.id, env)); writePrompt(config, item.id, item.prompt, env); }
+      if (item.access) { journal.keep(accessPath(item.dir)); writeAccess(item.dir, item.access); }
+      // Агент встаёт в папку своего проекта (при прежней раскладке место то же).
+      const place = stateDirOf(config.agents.find((a) => a.id === item.id), env);
+      if (place !== item.dir) { moveAgentDir(item.dir, place); journal.add(place, () => moveAgentDir(place, item.dir)); }
+      places.set(item, place);
+    }
+    // id заняли, пока переносились папки, — отказ: следующий план такого агента пропустит.
+    saved = updateRegistry((fresh) => withAdded(fresh), path);
+  } catch (error) { journal.fail(error); }
+  for (const [item, place] of places) item.dir = place;
   // Одобренный владельцем список прежней схемы — на новый access.json, если это
   // тот же человек (console-core/guard.mjs, carryCodexApproval). Иначе агент
   // встанет «доступ не одобрен» до одобрения владельцем — и это видно в выводе.

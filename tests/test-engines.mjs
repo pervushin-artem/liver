@@ -22,7 +22,7 @@ import {
   chatsDirOf, isEngine, knownEngine, perChatAgent, routerStatusPath,
 } from "../console-core/engines.mjs";
 import {
-  CODEX_EFFORTS, CODEX_FIELDS, DEFAULT_CLAUDE_MODEL, DEFAULT_CODEX_MODEL, ENGINES as CONFIG_ENGINES, addAgent, checkChatRouting, defaultModelFor,
+  CODEX_EFFORTS, DEFAULT_CLAUDE_MODEL, DEFAULT_CODEX_MODEL, ENGINES as CONFIG_ENGINES, addAgent, checkChatRouting, defaultModelFor,
   effortIssue, emptyConfig, modelIssue, normalizeConfig, promptTemplate, updateAgent, validateConfig,
 } from "../console-core/config.mjs";
 import { CODEX_DM_POLICIES, DM_POLICIES, checkAccessForEngine, readAccess } from "../console-core/access.mjs";
@@ -88,7 +88,7 @@ test("claude и codex: значения таблицы — прежнее пов
   assert.equal(DEFAULT_CLAUDE_MODEL, claude.defaultModel);
   assert.equal(DEFAULT_CODEX_MODEL, codex.defaultModel);
   assert.deepEqual([...CODEX_EFFORTS], ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
-  assert.deepEqual([...CODEX_FIELDS], ["effort", "sandbox", "networkAccess", "approvalPolicy", "allowNoIsolation", "chatRouting"]);
+  assert.deepEqual([...codex.registryFields], ["effort", "sandbox", "networkAccess", "approvalPolicy", "allowNoIsolation", "chatRouting"]);
   assert.deepEqual([...claude.registryFields], ["chatRouting", "browser", "effort"]);
   assert.deepEqual([...claude.efforts], ["low", "medium", "high", "xhigh", "max"], "шкала claude --effort");
   assert.deepEqual([claude.defaultEffort, codex.defaultEffort, ENGINE_TABLE.local.defaultEffort, ENGINE_TABLE.deepseek.defaultEffort], [null, "high", null, null]);

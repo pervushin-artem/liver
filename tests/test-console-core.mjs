@@ -11,7 +11,7 @@ import test from "node:test";
 
 import {
   accessRisks, accessWarnings, addAgent, addProject, createClaudeAgent, emptyConfig, hasBotToken, idFromName, idProblem,
-  isValidId, loadConfig, normalizeConfig, normalizeGroupId, readAccess, readBotToken, readPrompt, saveConfig, setAgentEnabled,
+  isValidId, loadConfig, normalizeConfig, normalizeGroupId, readAccess, readBotToken, readPrompt, saveConfig,
   updateAccess, updateAgent, updateProject, validateConfig, withAllowedUser, withGroup, withoutAllowedUser,
   withoutGroup, writeBotToken, writePrompt, consoleHome, agentStateDir,
 } from "../console-core/index.mjs";
@@ -74,7 +74,7 @@ test("реестр: дубли, чужой проект и неизвестна�
 test("реестр: выключение агента и правка полей", () => {
   let config = addProject(emptyConfig(), { id: "p", workDir: tmpdir() }, { createDir: false });
   config = addAgent(config, { id: "a", project: "p" });
-  config = setAgentEnabled(config, "a", false);
+  config = updateAgent(config, "a", { enabled: false });
   assert.equal(config.agents[0].enabled, false);
   config = updateAgent(config, "a", { purpose: "Почта", defaultModel: "claude-fable-5-1", id: "hijack" });
   assert.equal(config.agents[0].id, "a", "id менять нельзя");

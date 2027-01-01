@@ -5,12 +5,13 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { saveConfig, updateAgent } from "./config.mjs";
+import { checkedConfig, loadConfig, updateAgent, updateRegistry } from "./config.mjs";
 import { engineIdOf } from "./engines.mjs";
 import { writeFileAtomic } from "./fsutil.mjs";
 import { TextError } from "./i18n.mjs";
 import { OUTSIDE_PROJECT, configPath, projectsRoot, stateDirOf } from "./paths.mjs";
 import { pathsIgnoreCase } from "./platform/paths.mjs";
+import { undoJournal } from "./undo-journal.mjs";
 
 /** Полный путь в JSON записан с удвоенными обратными чертами, с одной (редко) или с прямыми. */
 export function rewritePaths(text, pairs) {
@@ -73,6 +74,17 @@ export function moveAgentDir(from, to) {
 }
 
 /**
+ * Каталог вместе с путями в своих записях; журнал (undo-journal.mjs) запоминает, как вернуть.
+ * Возврат переписывает пути обратно той же заменой: нового места в записях до переноса не было.
+ */
+export function relocateAgentDir(journal, from, to) {
+  moveAgentDir(from, to);
+  journal.add(to, () => moveAgentDir(to, from));
+  journal.add(to, () => rewriteRecords([to], [[to, from]])); // сбой посередине — часть файлов уже с новыми путями
+  rewriteRecords([to], [[from, to]]);
+}
+
+/**
  * Каталог нового агента. Агента с этим id раньше убирали из реестра, а каталог остался в
  * другом проекте — он переезжает: вернуть агента можно, заведя его снова с тем же id.
  */
@@ -93,19 +105,32 @@ export function placeNewAgent(agent, env = process.env) {
   return target;
 }
 
-/** Правка агента в реестре; сменился проект — каталог переезжает. Агент должен быть остановлен. */
-export function saveAgentChanges(config, id, changes, { env = process.env, path = configPath(env) } = {}) {
-  const before = config.agents.find((a) => a.id === id);
-  const next = updateAgent(config, id, changes);
+/**
+ * Правка агента в реестре; сменился проект — каталог переезжает. Агент должен быть остановлен.
+ * check(агент) — право на правку (код 2FA за расширение): зовётся до переноса и ещё раз под
+ * замком, для той записи, поверх которой правка ляжет. Сбой возвращает каталог на место.
+ */
+export function saveAgentChanges(id, changes, { env = process.env, path = configPath(env), check = () => {} } = {}) {
+  const agentIn = (config) => {
+    const agent = config?.agents.find((a) => a.id === id);
+    if (!agent) throw new TextError("registry.agent.missing", { id });
+    return agent;
+  };
+  const edit = (config) => {
+    check(agentIn(config));
+    return updateAgent(config, id, changes);
+  };
+  const config = loadConfig(path);
+  const before = agentIn(config);
   const from = stateDirOf(before, env);
-  const to = stateDirOf(next.agents.find((a) => a.id === id), env);
-  const moving = from !== to && existsSync(from);
-  if (moving) moveAgentDir(from, to);
-  let saved;
-  try { saved = saveConfig(next, path); } catch (error) {
-    if (moving) moveAgentDir(to, from);
-    throw error;
-  }
-  if (moving) rewriteRecords([to], [[from, to]]);
-  return saved;
+  const to = stateDirOf(agentIn(checkedConfig(edit(config))), env);
+  const journal = undoJournal();
+  try {
+    if (from !== to && existsSync(from)) relocateAgentDir(journal, from, to);
+    return updateRegistry((fresh) => {
+      // Проект сменили из другого места — его каталог уже не from.
+      if (from !== to && agentIn(fresh).project !== before.project) throw new TextError("registry.config.conflict", { id });
+      return edit(fresh);
+    }, path);
+  } catch (error) { return journal.fail(error); }
 }

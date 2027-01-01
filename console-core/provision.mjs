@@ -7,7 +7,7 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { addAgent, loadConfig, promptTemplate, saveConfig, updateAgent, writePrompt } from "./config.mjs";
+import { addAgent, loadConfig, promptTemplate, updateAgent, updateRegistry, writePrompt } from "./config.mjs";
 import { accessPath, readAccess, withAllowedUser, writeAccess } from "./access.mjs";
 import { hasCodexToken, writeCodexToken } from "./codex-token.mjs";
 import { hasBotToken, isPlausibleBotToken, writeBotToken } from "./envfile.mjs";
@@ -30,12 +30,19 @@ function closeIfNew(stateDir) {
   return fresh;
 }
 
+/** Запись нового агента — поверх реестра с диска: id заняли или проект убрали, пока писались файлы, — отказ. */
+function register(agent, path) {
+  return updateRegistry((config) => addAgent(registryOf(config), agent), path);
+}
+function registryOf(config) {
+  if (!config) throw new TextError("registry.provision.no_registry");
+  return config;
+}
+
 /** t — переводчик заготовки роли (язык панели); без него роль по-русски. */
 export function createClaudeAgent(input, { env = process.env, path = configPath(env), t = translator("ru"), changeAccess = writeDirectly("claude") } = {}) {
-  const config = loadConfig(path);
-  if (!config) throw new TextError("registry.provision.no_registry");
-
-  const next = addAgent(config, { ...input, engine: "claude" });   // бросает на неверном id/проекте/модели
+  const agent = { ...input, engine: "claude" };
+  const next = addAgent(registryOf(loadConfig(path)), agent);   // бросает на неверном id/проекте/модели
   const project = next.projects.find((p) => p.id === input.project);
   const allowed = (input.allowedUsers ?? []).map(normalizeUserId);
   const token = String(input.token ?? "").trim();
@@ -57,7 +64,7 @@ export function createClaudeAgent(input, { env = process.env, path = configPath(
   const fresh = closeIfNew(stateDir);
   changeAccess(input.id, (access) => allowed.reduce(withAllowedUser, fresh ? { ...access, dmPolicy: "allowlist" } : access), stateDir);
 
-  return { config: saveConfig(next, path), stateDir };
+  return { config: register(agent, path), stateDir };
 }
 
 /** Агент Codex: тот же порядок, свои файлы — token.dpapi и access.json в
@@ -65,13 +72,13 @@ export function createClaudeAgent(input, { env = process.env, path = configPath(
  *  без хотя бы одного допущенного агент не слышал бы никого — это ошибка сразу,
  *  а не молчаливый агент. writeToken — для проверок. */
 export function createCodexAgent(input, { env = process.env, path = configPath(env), writeToken = writeCodexToken, t = translator("ru"), changeAccess = writeDirectly("codex") } = {}) {
-  const config = loadConfig(path);
-  if (!config) throw new TextError("registry.provision.no_registry");
+  const config = registryOf(loadConfig(path));
 
   // Движок под мостом Codex: сам Codex или модель на этой машине (local).
   const engine = input.engine && engineOf(input.engine).harness === "codex" ? engineOf(input.engine).id : "codex";
   const defaultModel = gatewayAgentModel(engine, input.defaultModel, { env, consent: input.cloudConsent === true });
-  const next = addAgent(config, { ...input, engine, defaultModel });
+  const agent = { ...input, engine, defaultModel };
+  const next = addAgent(config, agent);
   const project = next.projects.find((p) => p.id === input.project);
   const stateDir = placeNewAgent(next.agents.find((a) => a.id === input.id), env);
   const token = String(input.token ?? "").trim();
@@ -97,7 +104,7 @@ export function createCodexAgent(input, { env = process.env, path = configPath(e
     return fresh || next.dmPolicy !== "disabled" ? { ...next, dmPolicy: "allowlist" } : next;
   }, stateDir);
 
-  const saved = saveConfig(next, path);
+  const saved = register(agent, path);
   if (engineOf(engine).modelSource === "api") recordDeepseekConsent(input.id, { env });
   return { config: saved, stateDir };
 }
@@ -137,9 +144,8 @@ export function createAgent(input, options = {}) {
  * никогда (06.11.2026: агенты остались на средней модели после смены в реестре).
  */
 export function setAgentModel(id, model, { env = process.env, path = configPath(env) } = {}) {
-  const next = updateAgent(loadConfig(path), id, { defaultModel: model });
-  const agent = next.agents.find((a) => a.id === id);
-  saveConfig(next, path);
+  const saved = updateRegistry((config) => updateAgent(registryOf(config), id, { defaultModel: model }), path);
+  const agent = saved.agents.find((a) => a.id === id);
   // Движок, сменяющий модель на ходу (Claude), берёт её из model.txt.
   if (engineOf(agent.engine).liveModelSwitch) {
     const dir = agentStateDir(id, env);
@@ -151,7 +157,6 @@ export function setAgentModel(id, model, { env = process.env, path = configPath(
 
 /** Ступень рассуждения агента в реестре (шкала его движка; "" — умолчание движка). Действует со следующего запуска. */
 export function setAgentEffort(id, effort, { env = process.env, path = configPath(env) } = {}) {
-  const next = updateAgent(loadConfig(path), id, { effort });
-  saveConfig(next, path);
-  return next.agents.find((a) => a.id === id);
+  const saved = updateRegistry((config) => updateAgent(registryOf(config), id, { effort }), path);
+  return saved.agents.find((a) => a.id === id);
 }

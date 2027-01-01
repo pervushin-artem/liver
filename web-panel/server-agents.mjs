@@ -6,8 +6,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import {
-  CODEX_SANDBOXES, addProject, checkAccessForEngine, createAgent, idFromName, idProblem, leftoverDir, projectsRoot, readPrompt, removeAgent,
-  saveAgentChanges, saveConfig, setAgentModel, updateProject, withAllowedUser, withDmPolicy, withGroup, withoutAllowedUser, withoutGroup,
+  CODEX_SANDBOXES, addProject, checkAccessForEngine, createAgent, emptyConfig, idFromName, idProblem, leftoverDir, projectsRoot, readPrompt, removeAgent,
+  saveAgentChanges, setAgentModel, updateProject, updateRegistry, withAllowedUser, withDmPolicy, withGroup, withoutAllowedUser, withoutGroup,
   writeBotToken, writeCodexToken, writePrompt,
 } from "../console-core/index.mjs";
 import { agentAlive, changeEngine, changeEngineText } from "../console-core/engine-switch.mjs";
@@ -83,18 +83,23 @@ export function createAgents({ env, tr, path, loadOrEmpty, findAgent }, { state,
     // перенос проекта в другую папку.
     ["POST", /^\/api\/projects$/, (body, _, session) => {
       elevateIfEnrolled(session);
-      const config = loadOrEmpty();
-      // Новичку достаточно названия: id выводится из него, папка — в agent-projects профиля.
-      const id = String(body?.id ?? "").trim() || idFromName(body?.name, { taken: config.projects.map((p) => p.id), fallback: "project" });
-      const workDir = String(body?.workDir ?? "").trim() || join(env.USERPROFILE || homedir(), "agent-projects", id);
-      saveConfig(addProject(config, { ...body, id, workDir }), path);
+      updateRegistry((found) => {
+        const config = found ?? emptyConfig();
+        // Новичку достаточно названия: id выводится из него, папка — в agent-projects профиля.
+        const id = String(body?.id ?? "").trim() || idFromName(body?.name, { taken: config.projects.map((p) => p.id), fallback: "project" });
+        const workDir = String(body?.workDir ?? "").trim() || join(env.USERPROFILE || homedir(), "agent-projects", id);
+        return addProject(config, { ...body, id, workDir });
+      }, path);
       return state(session);
     }],
     ["PATCH", /^\/api\/projects\/([a-z0-9-]+)$/, (body, [id], session) => {
-      const config = loadOrEmpty();
-      const project = config.projects.find((p) => p.id === id);
-      if (project && widensProject(project, body ?? {})) elevateIfEnrolled(session);
-      saveConfig(updateProject(config, id, body), path);
+      updateRegistry((found) => {
+        const config = found ?? emptyConfig();
+        // Расширение ли это — по той записи, поверх которой ляжет правка.
+        const project = config.projects.find((p) => p.id === id);
+        if (project && widensProject(project, body ?? {})) elevateIfEnrolled(session);
+        return updateProject(config, id, body);
+      }, path);
       return state(session);
     }],
 
@@ -145,11 +150,12 @@ export function createAgents({ env, tr, path, loadOrEmpty, findAgent }, { state,
     }],
     ["PATCH", /^\/api\/agents\/([a-z0-9-]+)$/, (body, [id], session) => {
       const { agent, stateDir } = findAgent(id);
-      if (widensAgent(agent, body ?? {})) elevateIfEnrolled(session);
+      const check = (current) => { if (widensAgent(current, body ?? {})) elevateIfEnrolled(session); };
+      check(agent);
       const { defaultModel, ...rest } = body ?? {};
       // Каталог агента лежит в папке проекта и переезжает вместе с ним.
       if (rest.project !== undefined && rest.project !== agent.project && projectsRoot(env) && pluginAlive(stateDir, agent.engine)) throw new HttpError(409, tr("server.agent_online"));
-      if (Object.keys(rest).length) saveAgentChanges(loadOrEmpty(), id, rest, { env, path });
+      if (Object.keys(rest).length) saveAgentChanges(id, rest, { env, path, check });
       if (defaultModel !== undefined) setAgentModel(id, defaultModel, { env, path });
       recordSettings(agent, loadOrEmpty().agents.find((a) => a.id === id));
       return state(session);
@@ -202,7 +208,7 @@ export function createAgents({ env, tr, path, loadOrEmpty, findAgent }, { state,
       // и агент на месте; наоборот осталось бы согласие на id, который получит новый агент.
       if (forgetDeepseekAgent(id, { env })) await deepseekRevoke();
       forgetReach(id, env);
-      saveConfig(removeAgent(loadOrEmpty(), id), path);
+      updateRegistry((config) => removeAgent(config ?? emptyConfig(), id), path);
       return state(session);
     }],
     ["GET", /^\/api\/agents\/([a-z0-9-]+)\/prompt$/, (_, [id]) => {

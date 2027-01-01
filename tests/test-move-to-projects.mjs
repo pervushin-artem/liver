@@ -260,14 +260,14 @@ test("новый агент — сразу в папке проекта; сме�
   assert.equal(make("fresh", "one").stateDir, join(p.data, "projects", "one", "fresh"));
   assert.deepEqual(readProjection("claude", "fresh", { env: p.env }).projection.allowFrom, ["42"], "сверка доступа смотрит в ту же папку");
   p.put("projects/one/fresh/chat-log/1.jsonl", JSON.stringify({ file: join(p.data, "projects", "one", "fresh", "inbox", "a") }));
-  saveAgentChanges(loadConfig(configPath(p.env)), "fresh", { project: "two" }, { env: p.env });
+  saveAgentChanges("fresh", { project: "two" }, { env: p.env });
   assert.match(p.read("projects/two/fresh/chat-log/1.jsonl"), /projects.+two.+fresh/, "пути в архиве чата — новые");
   assert.equal(loadConfig(configPath(p.env)).agents.find((a) => a.id === "fresh").project, "two");
   assert.equal(agentStateDir("fresh", p.env), join(p.data, "projects", "two", "fresh"));
   assert.ok(p.has("projects/two/fresh/.env") && !p.has("projects/one/fresh"));
   // Место занято — реестр не меняется.
   p.put("projects/one/fresh/x", "чужое");
-  assert.throws(() => saveAgentChanges(loadConfig(configPath(p.env)), "fresh", { project: "one" }, { env: p.env }), /занято/i);
+  assert.throws(() => saveAgentChanges("fresh", { project: "one" }, { env: p.env }), /занято/i);
   assert.equal(loadConfig(configPath(p.env)).agents.find((a) => a.id === "fresh").project, "two");
   rmSync(join(p.data, "projects", "one", "fresh"), { recursive: true });
   p.put("projects/two/fresh/session.id", "s-9");

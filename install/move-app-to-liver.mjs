@@ -28,7 +28,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { loadConfig, saveConfig, updateProject } from "../console-core/config.mjs";
+import { updateProject, updateRegistry } from "../console-core/config.mjs";
 import { configPath, liverDataRoot, liverDataTarget } from "../console-core/paths.mjs";
 import { isPathWithin } from "../console-core/platform/paths.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs"; // и не искать программы в текущей папке
@@ -137,10 +137,14 @@ export async function runApp({ env = process.env, log = console.log, repo = REPO
   // Код уже в новой папке: что бы ни случилось дальше, панель поднимается оттуда.
   const failures = [];
   step(log, failures, "проекты реестра", () => {
-    const config = loadConfig(configPath(env));
-    if (!config) return;
-    const { config: next, changed } = rebaseProjects(config, repo, target);
-    if (changed.length) { saveConfig(next, configPath(env)); log(`проекты на новом месте: ${changed.join(", ")}`); }
+    let moved = [];
+    updateRegistry((found) => {
+      if (!found) return null;
+      const { config, changed } = rebaseProjects(found, repo, target);
+      moved = changed;
+      return config;
+    }, configPath(env));
+    if (moved.length) log(`проекты на новом месте: ${moved.join(", ")}`);
   });
   step(log, failures, "разговоры Claude Code", () => { for (const dest of copyClaudeTranscripts({ env, from: repo, to: target, log })) log(`разговоры: ${dest}`); });
   step(log, failures, "git worktree repair", () => execFileSync("git", ["worktree", "repair"], { windowsHide: true, cwd: target, stdio: "ignore" }));

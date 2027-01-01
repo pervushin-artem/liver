@@ -19,13 +19,13 @@
 // все. Токены ботов и списки доступа не показываются никогда: их здесь просто нет (они не
 // в реестре).
 
-import { existsSync, readFileSync, renameSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 import { readFleetStatus } from "./agent-status.mjs";
 import { weakCaller } from "./caller.mjs";
 import { processAncestors } from "./platform/processes.mjs";
-import { loadConfig, readPrompt, saveConfig, updateAgent, updateProject, writePrompt } from "./config.mjs";
+import { checkedConfig, loadConfig, readPrompt, updateAgent, updateProject, updateRegistry, writePrompt } from "./config.mjs";
 import { knownEngine } from "./engines.mjs";
 import { stripBom } from "./fsutil.mjs";
 import { logEvent, readReach, requireOwnerCode } from "./guard.mjs";
@@ -34,6 +34,7 @@ import { claudeProjectKey, projectClosed } from "./isolation.mjs";
 import { configPath } from "./paths.mjs";
 import { claudeProjectsRoot } from "./session-state.mjs";
 import { isPathWithin } from "./platform/paths.mjs";
+import { undoJournal } from "./undo-journal.mjs";
 
 /** Кто спрашивает: владелец в консоли или агент (AGENT_CONSOLE_AGENT_ID). */
 export function registryCaller(env = process.env) {
@@ -123,6 +124,7 @@ function liveAgents(config, projectId, env, fleet) {
  * посреди переноса начал бы в старой. Папка разговоров Claude Code (projects/<ключ пути>)
  * переносится вместе с ней: иначе агенты начали бы разговор заново.
  * isolated — «только свои файлы»: true без кода (сужение), false — кодом.
+ * Реестр не записался или проект за это время изменили из другого места — папки возвращаются.
  * → { project, moved: { from, to } | null, transcripts: bool }
  */
 export function editProject(id, { name, workDir, move = false, isolated } = {}, code, { env = process.env, now = Date.now(), fleet = null, trust = {} } = {}) {
@@ -155,24 +157,34 @@ export function editProject(id, { name, workDir, move = false, isolated } = {}, 
   }
   if (isolated !== undefined && isolated !== (project.isolated === true)) changes.isolated = isolated;
   if (!Object.keys(changes).length) throw new TextError("guard.change.nothing");
-  const next = updateProject(config, id, changes);
+  checkedConfig(updateProject(config, id, changes)); // негодную правку отвергнуть до кода и переноса
   // Код — после всех проверок, перед первой записью: отказ по данным не тратит код.
   // Только включить изоляцию — сужение: без кода, как вернуть уровень «свой проект».
   const narrowing = Object.keys(changes).length === 1 && changes.isolated === true;
   const by = narrowing ? "narrowing" : authorize(env, code, now, trust);
   let transcripts = false;
-  if (moved) {
-    renameSync(moved.from, moved.to);
-    const root = claudeProjectsRoot(env);
-    const oldKey = resolve(root, claudeProjectKey(moved.from));
-    const newKey = resolve(root, claudeProjectKey(moved.to));
-    if (existsSync(oldKey) && !existsSync(newKey)) {
-      try { renameSync(oldKey, newKey); transcripts = true; } catch { /* разговоры останутся по старому пути */ }
+  let saved;
+  const journal = undoJournal();
+  try {
+    if (moved) {
+      journal.rename(moved.from, moved.to);
+      const root = claudeProjectsRoot(env);
+      const oldKey = resolve(root, claudeProjectKey(moved.from));
+      const newKey = resolve(root, claudeProjectKey(moved.to));
+      if (existsSync(oldKey) && !existsSync(newKey)) {
+        try { journal.rename(oldKey, newKey); transcripts = true; } catch { /* разговоры останутся по старому пути */ }
+      }
     }
-  }
-  saveConfig(next, path);
+    saved = updateRegistry((fresh) => {
+      const current = fresh?.projects.find((p) => p.id === id);
+      if (!current) throw new TextError("registry.project.missing", { id });
+      // Код и проверки — про те значения, что видели: сменились — не поверх чужой правки.
+      if (Object.keys(changes).some((key) => current[key] !== project[key])) throw new TextError("registry.config.conflict", { id });
+      return updateProject(fresh, id, changes);
+    }, path);
+  } catch (error) { journal.fail(error); }
   logEvent(env, { type: "registry-project", id, changes, moved: Boolean(moved), by });
-  return { project: next.projects.find((p) => p.id === id), moved, transcripts };
+  return { project: saved.projects.find((p) => p.id === id), moved, transcripts };
 }
 
 /**
@@ -194,10 +206,14 @@ export function editAgent(id, { name, role, promptFile } = {}, code, { env = pro
     if (!prompt.trim()) throw new TextError("registry.prompt.empty");
   }
   if (!Object.keys(changes).length && prompt === null) throw new TextError("guard.change.nothing");
-  const next = Object.keys(changes).length ? updateAgent(config, id, changes) : config;
+  const edit = (registry) => {
+    if (!registry) throw new TextError("registry.edit.no_config");
+    return updateAgent(registry, id, changes);
+  };
+  if (Object.keys(changes).length) checkedConfig(edit(config)); // негодную правку отвергнуть до кода
   const by = authorize(env, code, now, trust);
-  if (Object.keys(changes).length) saveConfig(next, path);
-  if (prompt !== null) writePrompt(next, id, prompt, env);
+  const saved = Object.keys(changes).length ? updateRegistry(edit, path) : config;
+  if (prompt !== null) writePrompt(saved, id, prompt, env);
   logEvent(env, { type: "registry-agent", id, changes, prompt: prompt !== null, by });
-  return { agent: next.agents.find((a) => a.id === id), prompt: prompt !== null };
+  return { agent: saved.agents.find((a) => a.id === id), prompt: prompt !== null };
 }

@@ -5,16 +5,22 @@
 // (tests/test-console-core.mjs). Два писателя одного файла на двух языках
 // разошлись бы в мелочах — в кодировке, в порядке полей, в обработке пустого
 // массива, — и расхождение всплыло бы у оператора, а не в тесте.
+//
+// Процессов, которые его правят, несколько: веб-панель, guard-cli, смена движка из консоли,
+// установщики. Продукт пишет реестр только через updateRegistry — чтение, правка и запись под
+// одним замком (tests/test-registry-lock.mjs).
 
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
+import { withFileLock } from "./file-lock.mjs";
 import { writeFileAtomic, stripBom } from "./fsutil.mjs";
 import { TextError, translator } from "./i18n.mjs";
 import { checkId, idProblem } from "./ids.mjs";
 import { CLAUDE_LEGACY_MODELS, CLAUDE_MODELS, isClaudeModel } from "./claude-models.mjs";
 import { DEFAULT_ENGINE, ENGINES, ENGINE_TABLE, engineOf, isEngine } from "./engines.mjs";
 import { configPath, consoleHome, defaultPromptFile, resolveFromHome } from "./paths.mjs";
+import { pidAlive } from "./platform/processes.mjs";
 
 export const CONFIG_VERSION = 1;
 // Движки и их возможности — таблица console-core/engines.json (engines.mjs).
@@ -41,7 +47,6 @@ export const DEFAULT_CODEX_MODEL = ENGINE_TABLE.codex.defaultModel;
 // см. codex-models.mjs), поэтому реестр проверяет ФОРМУ имени, а не членство в
 // списке: закрытый список устарел бы с первой новой моделью.
 const CODEX_MODEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-export const CODEX_FIELDS = ENGINE_TABLE.codex.registryFields;
 // id модели сервера моделей — та же форма, что принимает его настройка (readConfig, modelId).
 const LOCAL_MODEL_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 // Облачные модели (DeepSeek) — каталог панели console-core/deepseek.json: членство в нём.
@@ -275,14 +280,40 @@ export function loadConfig(path = configPath()) {
   return normalizeConfig(parsed);
 }
 
-export function saveConfig(config, path = configPath()) {
+/** Реестр в полной форме, годный к записи; негодный — исключение со списком проблем. */
+export function checkedConfig(config) {
   const normalized = normalizeConfig(config);
   const problems = validateConfig(normalized);
   // Список проблем — по-русски и в тексте для веб-панели: до сюда доходит только реестр,
   // испорченный руками, — функции правки выше проверяют каждое поле сами.
   if (problems.length) throw new TextError("registry.config.not_saved", { problems: problems.join("; ") });
+  return normalized;
+}
+
+/** Записать реестр целиком, не глядя на прежний, — заготовки проверок. Правка — updateRegistry. */
+export function saveConfig(config, path = configPath()) {
+  const normalized = checkedConfig(config);
   writeFileAtomic(path, `${JSON.stringify(normalized, null, 2)}\n`);
   return normalized;
+}
+
+/**
+ * Правка реестра: fn(реестр с диска) → новый реестр, всё под межпроцессным замком
+ * (config.json.lock). Реестра нет — fn получает null; вернула null или то же самое — файл не
+ * пишется. → реестр, который теперь на диске.
+ *
+ * fn короткая: долгое (перенос папок, шифрование, icacls) делается до неё, а в ней
+ * сверяется, что запись, от которой считали, не сменилась (registry.config.conflict). Другого
+ * замка и самой updateRegistry внутри fn не берут.
+ */
+export function updateRegistry(fn, path = configPath()) {
+  return withFileLock(`${path}.lock`, () => {
+    const before = loadConfig(path);
+    const next = fn(before);
+    if (!next) return before;
+    const checked = checkedConfig(next);
+    return before && JSON.stringify(checked) === JSON.stringify(before) ? before : saveConfig(checked, path);
+  }, { alive: pidAlive, busy: () => new TextError("registry.config.busy") });
 }
 
 // --- Проекты ------------------------------------------------------------------
@@ -350,9 +381,6 @@ export function addAgent(config, agent) {
   return normalizeConfig({ ...config, agents: [...config.agents, entry] });
 }
 
-/** Почему смена режима чатов требует подтверждения — текст для человека. */
-export const MODE_SWITCH_WARNING = translator("ru")("registry.agent.mode_switch");
-
 export function updateAgent(config, id, changes) {
   const index = config.agents.findIndex((a) => a.id === id);
   if (index < 0) throw new TextError("registry.agent.missing", { id });
@@ -400,10 +428,6 @@ export function updateAgent(config, id, changes) {
 export function removeAgent(config, id) {
   if (!config.agents.some((a) => a.id === id)) throw new TextError("registry.agent.missing", { id });
   return normalizeConfig({ ...config, agents: config.agents.filter((a) => a.id !== id) });
-}
-
-export function setAgentEnabled(config, id, enabled) {
-  return updateAgent(config, id, { enabled: Boolean(enabled) });
 }
 
 // --- Промпты ------------------------------------------------------------------

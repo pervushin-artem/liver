@@ -4,13 +4,14 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { changeEngine, changeEngineText, closeFromCodexSandboxes, switchAgentEngine, switchedRecord } from "../console-core/engine-switch.mjs";
 import { beginEnrollment, confirmEnrollment, getApproval, readProjection, writeApproval } from "../console-core/guard.mjs";
 import { base32Decode, totp } from "../console-core/totp.mjs";
-import { DEFAULT_CLAUDE_MODEL, loadConfig } from "../console-core/config.mjs";
+import { codexTokenPath } from "../console-core/codex-token.mjs";
+import { DEFAULT_CLAUDE_MODEL, loadConfig, saveConfig } from "../console-core/config.mjs";
 import { readInbox, startRequestFile } from "../console-core/timers.mjs";
 
 const TOKEN = "123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -205,4 +206,80 @@ test("Windows: перенесённый в Claude каталог сразу за
   assert.deepEqual(calls[0].slice(1), ["D:\\a\\smm", "/deny", "CodexSandboxUsers:(OI)(CI)(R)", "/Q"]);
   for (const platform of ["linux", "darwin"]) assert.equal(closeFromCodexSandboxes("/a/smm", { platform, run }), false);
   assert.equal(calls.length, 1);
+});
+
+/** Все файлы папки: путь → содержимое. */
+function tree(root) {
+  return Object.fromEntries(readdirSync(root, { recursive: true, withFileTypes: true }).filter((e) => e.isFile())
+    .map((e) => join(e.parentPath, e.name)).sort().map((file) => [file, readFileSync(file, "utf8")]));
+}
+const registryOf = (s) => join(s.env.AGENT_CONSOLE_HOME, "config.json");
+const editRegistry = (s, change) => { const config = loadConfig(registryOf(s)); change(config); saveConfig(config, registryOf(s)); };
+
+test("сбой посреди переноса Claude → Codex: сессия, архив чата, токены и запись в реестре — прежние", () => {
+  const s = sandbox({ engine: "claude" });
+  try {
+    claudeAgent(s.claudeDir);
+    // session.id и model.txt уже отложены, когда файл расписания не встаёт: его место занято папкой.
+    const stamp = new Date(T0).toISOString().replace(/[-:]/g, "").replace(/\..*$/, "").replace("T", "-");
+    mkdirSync(join(s.claudeDir, `previous-claude-${stamp}`, "panel-schedule.json", "x"), { recursive: true });
+    const before = tree(s.claudeDir);
+    const registry = loadConfig(registryOf(s));
+    const writeToken = (dir, token, { env }) => { mkdirSync(dirname(codexTokenPath(dir, { env })), { recursive: true }); writeFileSync(codexTokenPath(dir, { env }), token); };
+    assert.throws(() => switchAgentEngine("smm", "codex", { env: s.env, now: new Date(T0), ...s.tokens, writeToken }));
+    assert.deepEqual(tree(s.claudeDir), before);
+    assert.equal(existsSync(codexTokenPath(s.claudeDir, { env: s.env })), false, "токен Codex убран");
+    assert.equal(existsSync(s.codexDir), false);
+    assert.deepEqual(loadConfig(registryOf(s)), registry, "агент снова включён");
+  } finally { s.cleanup(); }
+});
+
+test("сбой записи реестра Codex → Claude: всё на месте, чужая правка цела, запрет песочницам снят", () => {
+  const s = sandbox({ engine: "codex", defaultModel: "gpt-5.6-sol" });
+  try {
+    codexAgent(s.codexDir);
+    writeFileSync(join(s.codexDir, "state", "thread.json"), JSON.stringify({ at: join(s.codexDir, "state") }));
+    const before = tree(s.codexDir);
+    const acl = [];
+    // Каталог закрывается последним перед токеном: в этот миг другой процесс меняет агенту проект.
+    const runAcl = (_program, args) => {
+      acl.push(args[1]);
+      if (args[1] === "/deny") editRegistry(s, (c) => { c.projects.push({ ...c.projects[0], id: "work" }); c.agents[0].project = "work"; });
+      return { status: 0 };
+    };
+    assert.throws(() => switchAgentEngine("smm", "claude", { env: s.env, now: new Date(T0), ...s.tokens, platform: "win32", runAcl }), (e) => e.key === "registry.config.conflict");
+    assert.deepEqual(acl, ["/deny", "/remove:d"]);
+    assert.deepEqual(tree(s.codexDir), before, "состояние моста, оба архива и пути в записях — прежние, .env нет");
+    assert.equal(existsSync(s.claudeDir), false);
+    const [agent] = loadConfig(registryOf(s)).agents;
+    assert.deepEqual([agent.engine, agent.enabled, agent.project], ["codex", true, "work"]);
+  } finally { s.cleanup(); }
+});
+
+test("правка реестра из другого места посреди переноса не теряется", () => {
+  const s = sandbox({ engine: "claude" });
+  try {
+    claudeAgent(s.claudeDir);
+    const writeToken = (dir, token) => {
+      s.tokens.writeToken(dir, token);
+      editRegistry(s, (c) => { c.agents[0].role = "новая роль"; c.agents.push({ id: "other", project: "life", engine: "claude" }); });
+    };
+    switchAgentEngine("smm", "codex", { env: s.env, now: new Date(T0), ...s.tokens, writeToken });
+    const { agents } = loadConfig(registryOf(s));
+    assert.deepEqual(agents.map((a) => [a.id, a.engine, a.enabled]), [["smm", "codex", true], ["other", "claude", true]]);
+    assert.equal(agents[0].role, "новая роль");
+  } finally { s.cleanup(); }
+});
+
+test("между движками одного моста (Codex → Local) архив чата остаётся у агента, а не в отложенном", () => {
+  const s = sandbox({ engine: "codex" });
+  try {
+    codexAgent(s.codexDir);
+    const file = join(s.env.AGENT_CONSOLE_HOME, "model-server", "config.json");
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ enabled: true, engine: "b1", model: "tiny-q4.gguf", template: "qwen35" }));
+    const result = switchAgentEngine("smm", "local", { env: s.env, now: new Date(T0), ...s.tokens, readToken: () => TOKEN });
+    assert.match(readFileSync(join(s.codexDir, "state", "chat-log", `${OWNER}.jsonl`), "utf8"), /обучающее видео[^]*Монтажёр/);
+    assert.match(result.handover, /Сними обучающее видео с экрана/);
+  } finally { s.cleanup(); }
 });
