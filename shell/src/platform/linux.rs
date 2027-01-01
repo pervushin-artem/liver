@@ -69,6 +69,12 @@ pub fn adopt(webview: &WebView, hooks: Hooks) -> Result<PageKeeper, String> {
 /// WebKitGTK сам отпускает память скрытой страницы.
 pub fn set_memory_low(_webview: &WebView, _low: bool) {}
 
+/// glibc держит освобождённую страницей память у себя: вернуть системе.
+pub fn page_dropped() {
+    // SAFETY: malloc_trim можно звать в любой момент из любого потока.
+    unsafe { libc::malloc_trim(0) };
+}
+
 pub fn show_context_menu(menu: &Menu, window: &Window) {
     menu.show_context_menu_for_gtk_window(window.gtk_window().upcast_ref(), None);
 }

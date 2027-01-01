@@ -80,6 +80,7 @@ test("параметры: папка, срок, пакеты, своя кома�
   assert.equal(parseArgs([]).command, null, "без команды — Electron из <root>/desktop");
   assert.equal(parseArgs([]).idleS, 60);
   assert.deepEqual([parseArgs([]).shell, parseArgs(["--shell", "--idle", "5"]).shell, parseArgs(["--shell", "--idle", "5"]).idleS], [false, true, 5]);
+  assert.deepEqual([parseArgs([]).tray, parseArgs(["--tray", "--", "x"]).tray], [false, true]);
   assert.throws(() => parseArgs(["--shell", "--", "x"]), /not both/);
   assert.throws(() => parseArgs(["--idle", "0"]), /--idle/);
   assert.throws(() => parseArgs(["--what", "1"]), /unknown option/);

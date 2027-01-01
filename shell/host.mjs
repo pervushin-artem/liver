@@ -10,7 +10,7 @@
 //
 // Ответ — { do, ui?, … }:
 //   exit    — запущена задача с правами администратора, эта копия не нужна;
-//   open    — открыть окно: profile, secret, storeId, window, watch, controlPaths, userAgent, pauseScript;
+//   open    — открыть окно: profile, secret, storeId, window, watch, controlPaths, userAgent, pauseScript, releaseAfterMs;
 //   load    — открыть страницу: url, origin;      page — показать свою страницу: html, message;
 //   login   — войти заново (вопрос login);        title — заголовок окна: title;
 //   quit    — закрыть программу;                  none — ничего.
@@ -27,7 +27,7 @@ import { noteStartedByTask, relaunchThroughTask } from "../console-core/elevatio
 import { panelTranslator } from "../console-core/i18n.mjs";
 import { activeStopMark, startTimeInBackground } from "../console-core/panel-stop-mark.mjs";
 import { bundledNode } from "../console-core/platform/bundled.mjs";
-import { shellProfileDir } from "../console-core/platform/desktop.mjs";
+import { PAGE_RELEASE_MS, shellProfileDir } from "../console-core/platform/desktop.mjs";
 import { isMain } from "../console-core/platform/is-main.mjs";
 import { openUrl } from "../console-core/platform/open-url.mjs";
 import { formatVersion } from "../console-core/version.mjs";
@@ -38,8 +38,8 @@ import { QUIT_PATH, RELOGIN_PATH, RESTARTED_PATH, appMenuTemplate, contextTempla
 const here = dirname(fileURLToPath(import.meta.url));
 const program = join(here, "..");
 
-/** Размеры окна — те же, что у программы на Electron (сверяет tests/test-shell.mjs). */
-export const WINDOW = Object.freeze({ width: 1280, height: 860, minWidth: 720, minHeight: 480 });
+/** Размеры окна — те же, что у программы на Electron, фон — страницы панели (сверяет tests/test-shell.mjs). */
+export const WINDOW = Object.freeze({ width: 1280, height: 860, minWidth: 720, minHeight: 480, background: [0xf1, 0xf1, 0xee] });
 /** Новый вход раньше этого срока после прошлого — панель вход не принимает (как в desktop/main.mjs). */
 export const RELOGIN_MIN_MS = 10_000;
 /**
@@ -110,7 +110,7 @@ export function start({ hidden = false, viaTask = false }, { env = process.env, 
     do: "open", profile, secret: randomBytes(32).toString("hex"),
     storeId: createHash("sha256").update(profile).digest("hex").slice(0, 32),
     window: WINDOW, watch: { shownMs: SERVER_PROBE_MS, hiddenMs: SERVER_PROBE_HIDDEN_MS },
-    controlPaths: [QUIT_PATH, RELOGIN_PATH, RESTARTED_PATH], userAgent: USER_AGENT_SUFFIX, pauseScript: PAUSE_SCRIPT,
+    controlPaths: [QUIT_PATH, RELOGIN_PATH, RESTARTED_PATH], userAgent: USER_AGENT_SUFFIX, pauseScript: PAUSE_SCRIPT, releaseAfterMs: PAGE_RELEASE_MS,
     ui: shellUi({ platform }),
   };
 }

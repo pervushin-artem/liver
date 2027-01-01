@@ -165,6 +165,7 @@ async function pageServer() {
     do: (script) => { scripts.push(script); give(); },
     /** Исполнить на странице выражение (можно с await) и получить его значение или «refused: …». */
     ask: async (expression) => { const from = told.length; scripts.push(`attempt("answer", async () => ${expression.startsWith("{") ? expression : `(${expression})`})`); give(); return heard("answer", { from }); },
+    unhang: () => { for (const response of hung.splice(0)) response.end(); },
     stop: () => { server.closeAllConnections(); return new Promise((done) => server.close(done)); },
     again: () => { next = null; server = createServer(handler); return new Promise((done) => server.listen(port, "127.0.0.1", done)); },
   };
@@ -313,6 +314,88 @@ test("запуск значком: сервер поднят, страницы �
     await window.send("open");
     await window.seen(opened(page.origin));
     assert.ok((await rendererPids()).some((pid) => !renderersBefore.includes(pid)), "негатив-контроль: процесс страницы находится");
+  } finally {
+    await window.stop();
+    await page.stop();
+    removeTestDir(home);
+  }
+});
+
+test("окно в трее отпускает страницу, если ничего не потеряется; открыли — то же место; свёрнутое держит", { skip, timeout: 170_000 }, async () => {
+  const home = mkdtempSync(join(tmpdir(), "ac-shell-"));
+  const link = join(home, "link");
+  const env = { ...showing(cleanEnv(home), home), SHELL_TEST_LINK: link, SHELL_TEST_OPENED: join(home, "opened") };
+  const page = await pageServer();
+  writeFileSync(link, `${page.origin}/login?code=x`);
+  const before = await rendererPids();
+  const window = openWindow(join(ROOT, "tests", "fixtures", "shell"), env);
+  const close = async (match) => {
+    const from = window.events().length;
+    await window.send("close");
+    return window.seen(match, { from });
+  };
+  const held = (by) => (event) => event.event === "held" && event.by === by;
+  const released = (event) => event.event === "released";
+  /** Открыть окно; true — страница входила заново. */
+  const open = async () => {
+    const from = window.events().length;
+    await window.send("open");
+    await wait(1000);
+    return window.events().slice(from).some(opened(page.origin)) || window.events().slice(from).some(({ event }) => event === "login");
+  };
+  try {
+    await window.seen(opened(page.origin));
+    // Страницы WebKit держат и программы системы: появятся позже — не наши.
+    const ours = (await rendererPids()).filter((pid) => !before.includes(pid));
+    assert.ok(ours.length > 0, "процесс страницы найден");
+    const alive = async () => (await rendererPids()).filter((pid) => ours.includes(pid));
+    await page.ask('{ document.body.style.height = "4000px"; history.replaceState(null, "", "#/agent/probe?x=1"); scrollTo(0, 700); return true; }');
+
+    await page.ask('{ document.getElementById("field").focus(); return document.execCommand("insertText", false, "draft"); }');
+    await close(held("field"));
+    assert.equal(await open(), false, "страница та же");
+    assert.match(await page.ask('document.getElementById("field").value'), /draft/);
+    await page.ask('{ document.getElementById("field").value = "some text"; const dialog = document.createElement("dialog"); document.body.append(dialog); dialog.showModal(); return true; }');
+    await close(held("dialog"));
+    await open();
+    await page.ask('{ document.querySelector("dialog").remove(); fetch("/hang", { method: "POST" }); return true; }');
+    await close(held("request"));
+    await open();
+    page.unhang();
+    await page.ask("{ window.LiverUnfinished = () => true; return true; }");
+    await close(held("page"));
+    await open();
+
+    await page.ask("{ window.LiverUnfinished = undefined; scrollTo(0, 700); return true; }");
+    const events = window.events().length;
+    await window.send("minimize");
+    await wait(6000);
+    assert.deepEqual(window.events().slice(events).filter(({ event }) => event === "held" || event === "released"), [], "свёрнутое окно страницу держит и не спрашивает");
+    await open();
+
+    await close(released);
+    for (const until = Date.now() + 15_000; Date.now() < until && (await alive()).length;) await wait(500);
+    assert.deepEqual(await alive(), [], "процессов страницы нет");
+    const from = window.events().length;
+    await window.send("open");
+    await window.seen(opened(page.origin), { from });
+    assert.equal(await page.ask("location.hash"), "#/agent/probe?x=1");
+    // У страницы теста высота — по команде: прокрутка ждёт, пока страница вырастет.
+    await page.ask('{ document.body.style.height = "4000px"; document.body.append("грузилось"); return true; }');
+    assert.equal(await page.ask("new Promise((done) => setTimeout(() => done(Math.round(scrollY)), 500))"), 700);
+
+    // Повторный вход в ту же страницу прежнего места не возвращает.
+    await page.ask('{ history.replaceState(null, "", "#/"); return true; }');
+    const again = window.events().length;
+    await window.send("reload");
+    await window.seen(opened(page.origin), { from: again });
+    assert.notEqual(await page.ask("location.hash"), "#/agent/probe?x=1");
+
+    // «Пауза агентов…», когда страницы нет: окно открывается и получает просьбу.
+    await close(released);
+    const told = page.told.length;
+    await window.send("pause");
+    assert.equal(await page.heard("pause", { from: told }), true);
   } finally {
     await window.stop();
     await page.stop();

@@ -15,7 +15,7 @@ use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIc
 
 use crate::access::Access;
 use crate::host::{self, Guard, Host};
-use crate::page::{Hooks, Page, PageEvent};
+use crate::page::{Hooks, Page, PageEvent, Place};
 use crate::reply::{Action, Question, Reply, Start, Ui};
 use crate::report::Report;
 use crate::watch::Watch;
@@ -60,6 +60,12 @@ pub struct App {
     /// Меню на экране живёт, пока не открыто следующее.
     context_menu: Option<Menu>,
     page: Option<Page>,
+    /// Где человек был на отпущенной странице.
+    place: Option<Place>,
+    /// Когда отпустить страницу окна, убранного в трей.
+    release_at: Option<Instant>,
+    /// «Пауза агентов…» выбрана, пока страницы нет: открыть, когда появится.
+    pause_asked: bool,
     access: Rc<Access>,
     hooks: Hooks,
     watch: Watch,
@@ -98,6 +104,7 @@ impl App {
                 start.window.min_width,
                 start.window.min_height,
             ))
+            .with_background_color(start.window.background())
             .with_window_icon(Some(menus::window_icon()?))
             .with_visible(false)
             .build(event_loop)
@@ -152,6 +159,9 @@ impl App {
             tray: None,
             context_menu: None,
             page: None,
+            place: None,
+            release_at: None,
+            pause_asked: false,
             access,
             hooks,
             watch,
@@ -193,10 +203,13 @@ impl App {
         {
             self.failed("load", "timeout");
         }
+        if self.release_at.is_some_and(|at| Instant::now() >= at) {
+            self.release();
+        }
         self.tell_visibility();
-        *control_flow = match self.deadline {
+        *control_flow = match [self.deadline, self.release_at].into_iter().flatten().min() {
             _ if self.exiting => ControlFlow::Exit,
-            Some(deadline) => ControlFlow::WaitUntil(deadline),
+            Some(moment) => ControlFlow::WaitUntil(moment),
             None => ControlFlow::Wait,
         };
     }
@@ -211,6 +224,8 @@ impl App {
     }
 
     fn command(&mut self, command: &str) {
+        self.report
+            .note(&json!({ "event": "command", "command": command }));
         match command {
             "open" => self.show(),
             // «Обновить окно» и второй запуск: показать и войти по свежей ссылке.
@@ -222,9 +237,8 @@ impl App {
             "login" => self.login(),
             "pause" => {
                 self.show();
-                if let (true, Some(page)) = (self.ready, &self.page) {
-                    log("pause", page.run(&self.start.pause_script));
-                }
+                self.pause_asked = true;
+                self.open_pause();
             }
             "quit" => self.exiting = true,
             "uninstall" => {
@@ -246,6 +260,10 @@ impl App {
     }
 
     fn on_page(&mut self, event: PageEvent) {
+        // Последние слова отпущенной страницы.
+        if self.page.is_none() {
+            return;
+        }
         match event {
             PageEvent::Ready { url } => {
                 let address = url.split(['?', '#']).next().unwrap_or_default();
@@ -254,7 +272,17 @@ impl App {
                 self.ready = true;
                 self.loaded();
                 self.last_login = Some(Instant::now());
+                self.open_pause();
             }
+            // Пока страница отвечала, окно могли открыть или начать вход.
+            PageEvent::Rest { held, place } if !self.wanted && self.ready && !self.loading => {
+                if held.is_empty() {
+                    self.drop_page(place);
+                } else {
+                    self.report.note(&json!({ "event": "held", "by": held }));
+                }
+            }
+            PageEvent::Rest { .. } => {}
             PageEvent::OwnPageReady => {
                 if !self.loading {
                     self.report
@@ -375,6 +403,10 @@ impl App {
         self.guard = None;
         self.watch.follow(None);
         self.ask("login", Asked::Login, json!({}));
+        // WebView строится, пока Node достаёт ссылку. Не построился — скажет open_panel.
+        if self.wanted {
+            log("WebView", self.ensure_page().map(|_| ()));
+        }
     }
 
     fn open_panel(&mut self, url: &str, origin: &str) {
@@ -422,7 +454,14 @@ impl App {
 
     fn ensure_page(&mut self) -> Result<&Page, String> {
         if self.page.is_none() {
-            let page = Page::new(&self.window, &self.start, self.access.clone(), &self.hooks)?;
+            let page = Page::new(
+                &self.window,
+                &self.start,
+                self.access.clone(),
+                &self.hooks,
+                self.place.as_ref(),
+            )?;
+            self.place = None;
             // Новый WebView видим; скрытому окну об этом надо сказать заново.
             self.on_screen = true;
             self.page = Some(page);
@@ -452,6 +491,7 @@ impl App {
 
     fn show(&mut self) {
         self.wanted = true;
+        self.release_at = None;
         self.reveal();
         if self.page.is_none() {
             self.login();
@@ -473,6 +513,44 @@ impl App {
     fn hide(&mut self) {
         self.wanted = false;
         self.window.set_visible(false);
+        self.release_at = Some(self.release_time());
+    }
+
+    fn release_time(&self) -> Instant {
+        Instant::now() + Duration::from_millis(self.start.release_after_ms)
+    }
+
+    /// Окно пролежало в трее свой срок: отпустить страницу, если с ней ничего не потеряется.
+    /// Свёрнутое окно не в счёт: оно на панели задач, и его ждут сразу и таким, как было.
+    fn release(&mut self) {
+        // Занято — спросить ещё раз через тот же срок.
+        self.release_at = self.page.is_some().then(|| self.release_time());
+        if self.loading {
+            return;
+        }
+        if !self.ready {
+            // Страница ошибки: терять на ней нечего.
+            self.drop_page(None);
+        } else if let Some(page) = &self.page {
+            log("rest", page.ask_rest());
+        }
+    }
+
+    fn drop_page(&mut self, place: Option<Place>) {
+        self.page = None;
+        platform::page_dropped();
+        self.ready = false;
+        self.release_at = None;
+        self.place = place;
+        self.report.note(&json!({ "event": "released" }));
+    }
+
+    /// Открыть окно паузы — оно на странице панели.
+    fn open_pause(&mut self) {
+        if let (true, true, Some(page)) = (self.pause_asked, self.ready, &self.page) {
+            log("pause", page.run(&self.start.pause_script));
+            self.pause_asked = false;
+        }
     }
 
     /// Сказать странице и сторожам, видно ли окно, — когда это изменилось.

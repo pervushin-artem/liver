@@ -20,6 +20,12 @@ export function shellBinary(shellDir, platform = process.platform) {
   return join(shellDir, "target", "release", platform === "win32" ? "liver-shell.exe" : "liver-shell");
 }
 
+/**
+ * Окно своей оболочки пролежало в трее столько — его страница отпускается целиком, с процессами движка. Меньше —
+ * закрытое по ошибке окно открывалось бы заново; больше — память занята зря.
+ */
+export const PAGE_RELEASE_MS = 30_000;
+
 /** Профиль окна своей оболочки: хранилище страницы и замок одной копии. Только этого человека. */
 export function shellProfileDir({ platform = process.platform, env = process.env, home = homedir() } = {}) {
   if (platform === "win32") return win32.join(env.LOCALAPPDATA || win32.join(home, "AppData", "Local"), "Liver", "window");

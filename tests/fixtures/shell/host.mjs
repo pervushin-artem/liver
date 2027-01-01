@@ -11,6 +11,8 @@ const question = process.argv[2];
 const lines = createInterface({ input: process.stdin });
 const input = JSON.parse(await new Promise((done) => lines.once("line", done)));
 const answers = {
+  // Страница окна в трее отпускается через 3 с, а не через полминуты.
+  start: () => ({ ...host.start(input), releaseAfterMs: 3000 }),
   login: () => host.login(input, { link: async () => readFileSync(process.env.SHELL_TEST_LINK, "utf8") }),
   navigate: () => host.navigate(input, { open: async (url) => appendFileSync(process.env.SHELL_TEST_OPENED, `${url}\n`) }),
   // Три промаха подряд — как у программы, но без пауз по пять секунд.

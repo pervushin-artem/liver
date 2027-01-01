@@ -229,7 +229,7 @@ jobs:
           LIVER_TEST_SHOW: "1"
         run: |
           tools/with-screen.sh node tools/measure-window.mjs --label "Electron, ${{ matrix.os }}"
-          tools/with-screen.sh node tools/measure-window.mjs --label "shell, ${{ matrix.os }}" --shell
+          tools/with-screen.sh node tools/measure-window.mjs --label "shell, ${{ matrix.os }}" --shell --tray
 
   # Установка с нуля, как у нового человека: в папку программ, с правами администратора там,
   # где они нужны. Затем панель поднимается из установленной папки, а данные — рядом с ней.

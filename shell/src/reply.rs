@@ -39,6 +39,8 @@ pub struct Start {
     pub control_paths: Vec<String>,
     pub user_agent: String,
     pub pause_script: String,
+    /// Сколько окно лежит в трее до того, как его страница отпускается.
+    pub release_after_ms: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -48,6 +50,15 @@ pub struct WindowSize {
     pub height: f64,
     pub min_width: f64,
     pub min_height: f64,
+    /// Цвет окна, пока страницы нет: красный, зелёный, синий.
+    background: [u8; 3],
+}
+
+impl WindowSize {
+    pub fn background(&self) -> (u8, u8, u8, u8) {
+        let [red, green, blue] = self.background;
+        (red, green, blue, u8::MAX)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]

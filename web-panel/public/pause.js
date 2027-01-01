@@ -24,6 +24,8 @@ function pauseUntilIso(hhmm, now = new Date()) {
   return at.toISOString();
 }
 
+let pauseAsked = false;
+
 function openPauseDialog() {
   if (fleet?.pause?.active) { renderPause(); return; }
   let mode = "manual";
@@ -57,6 +59,7 @@ function openPauseDialog() {
 
 /** Выключатель в шапке и плашка — по снимку флота; зовётся при каждом обновлении снимка. */
 function renderPause() {
+  if (pauseAsked && fleet) { pauseAsked = false; openPauseDialog(); }
   const button = document.getElementById("pause-btn");
   const banner = document.getElementById("pause-banner");
   if (!button || !banner) return;
@@ -89,7 +92,8 @@ document.getElementById("pause-btn")?.addEventListener("click", () => {
   if (fleet?.pause?.active) runAction("pause", null, "off", document.getElementById("pause-btn"));
   else openPauseDialog();
 });
-window.addEventListener("liver:pause-menu", () => openPauseDialog());
+// Окно могли открыть этим самым пунктом меню: снимка и словаря ещё нет — диалог покажет renderPause.
+window.addEventListener("liver:pause-menu", () => { if (fleet) openPauseDialog(); else pauseAsked = true; });
 // Длительность на плашке — раз в полминуты, без запроса: минуты считает страница от начала паузы.
 // Опрос страницы (polls.js): в скрытом окне не тикает.
 LiverPolls.every(30_000, () => {

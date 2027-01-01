@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tao::window::Window;
 use wry::{NewWindowResponse, PermissionResponse, WebContext, WebView, WebViewBuilder};
 
@@ -28,10 +28,32 @@ pub enum PageEvent {
     Refused {
         url: String,
     },
+    /// Ответ на `Page::ask_rest`: можно ли отпустить страницу и где на ней был человек.
+    Rest {
+        /// Что потерялось бы вместе со страницей; пусто — ничего.
+        held: String,
+        place: Option<Place>,
+    },
     /// Процесс страницы упал.
     Crashed {
         reason: String,
     },
+}
+
+/// Место на странице панели: раздел с выбором и прокрутка.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Place {
+    hash: String,
+    scroll: u32,
+}
+
+impl Place {
+    /// Длиннее адрес раздела не бывает.
+    const MAX_HASH: usize = 2048;
+
+    fn new(hash: String, scroll: u32) -> Option<Self> {
+        (hash.starts_with("#/") && hash.len() <= Self::MAX_HASH).then_some(Self { hash, scroll })
+    }
 }
 
 /// Что страница просит у окна; модули систем ставят это туда, куда wry не даёт.
@@ -47,7 +69,15 @@ pub struct Hooks {
 #[serde(tag = "type", rename_all = "lowercase")]
 enum Message {
     Ready,
-    Menu { editable: bool, selected: bool },
+    Menu {
+        editable: bool,
+        selected: bool,
+    },
+    Rest {
+        held: String,
+        hash: String,
+        scroll: u32,
+    },
 }
 
 pub struct Page {
@@ -64,10 +94,12 @@ impl Page {
         start: &Start,
         access: Rc<Access>,
         hooks: &Hooks,
+        place: Option<&Place>,
     ) -> Result<Self, String> {
         let mut context = WebContext::new(Some(start.profile.join("webview")));
         let builder = WebViewBuilder::new_with_web_context(&mut context)
-            .with_initialization_script(bridge(&start.user_agent))
+            .with_initialization_script(bridge(&start.user_agent, place)?)
+            .with_background_color(start.window.background())
             .with_navigation_handler({
                 let (access, event) = (access.clone(), hooks.event.clone());
                 move |url| {
@@ -101,6 +133,10 @@ impl Page {
                         Ok(Message::Menu { editable, selected }) => {
                             event(PageEvent::Menu { editable, selected })
                         }
+                        Ok(Message::Rest { held, hash, scroll }) => event(PageEvent::Rest {
+                            held,
+                            place: Place::new(hash, scroll),
+                        }),
                         Err(error) => eprintln!("liver-shell: page message: {error}"),
                     }
                 }
@@ -156,6 +192,11 @@ impl Page {
         Ok(())
     }
 
+    /// Спросить, можно ли отпустить страницу; ответ — `PageEvent::Rest`.
+    pub fn ask_rest(&self) -> Result<(), String> {
+        self.run(r#"window.dispatchEvent(new Event("liver:rest"))"#)
+    }
+
     pub fn run(&self, script: &str) -> Result<(), String> {
         self.webview
             .evaluate_script(script)
@@ -163,9 +204,13 @@ impl Page {
     }
 }
 
-/// Мост с добавкой к User-Agent.
-fn bridge(user_agent: &str) -> String {
-    include_str!("bridge.js").replace("${__USER_AGENT__}", user_agent)
+/// Мост с добавкой к User-Agent и местом, на которое вернуться.
+fn bridge(user_agent: &str, place: Option<&Place>) -> Result<String, String> {
+    let place = serde_json::to_string(&place).map_err(|error| error.to_string())?;
+    // Место — последним: в нём текст со страницы, и подстановок после него нет.
+    Ok(include_str!("bridge.js")
+        .replace("${__USER_AGENT__}", user_agent)
+        .replace("= __PLACE__;", &format!("= {place};")))
 }
 
 #[cfg(test)]
@@ -174,11 +219,26 @@ mod tests {
 
     #[test]
     fn bridge_gets_the_user_agent() {
-        let script = bridge("Liver/1");
+        let script = bridge("Liver/1", None).unwrap();
         assert!(
             script.contains("${navigator.userAgent} Liver/1`"),
             "{script}"
         );
+    }
+
+    #[test]
+    fn bridge_gets_the_place_as_data() {
+        assert!(bridge("x", None).unwrap().contains("const place = null;"));
+        let place = Place::new("#/agent/\"+alert(1)+\"".into(), 7).unwrap();
+        let script = bridge("x", Some(&place)).unwrap();
+        assert!(
+            script.contains(r##"const place = {"hash":"#/agent/\"+alert(1)+\"","scroll":7};"##),
+            "{script}"
+        );
+        for hash in ["", "#k=secret", "https://example.com/"] {
+            assert_eq!(Place::new(hash.into(), 0), None, "{hash}");
+        }
+        assert_eq!(Place::new(format!("#/{}", "x".repeat(3000)), 0), None);
     }
 
     #[test]

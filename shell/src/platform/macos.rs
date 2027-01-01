@@ -136,6 +136,9 @@ pub fn adopt(webview: &WebView, hooks: Hooks) -> Result<PageKeeper, String> {
 /// WebKit сам отпускает память скрытой страницы.
 pub fn set_memory_low(_webview: &WebView, _low: bool) {}
 
+/// Память страницы — в процессах движка, и они уже уходят.
+pub fn page_dropped() {}
+
 pub fn show_context_menu(menu: &Menu, window: &Window) {
     // SAFETY: указатель — на вид живого окна.
     unsafe { menu.show_context_menu_for_nsview(window.ns_view(), None) };

@@ -14,6 +14,9 @@ const WIZARD_TITLES = {
 };
 const wizardTitle = (step) => (WIZARD_TITLES[step] ? t(WIZARD_TITLES[step]) : step);
 let wizard = null;
+// Черновик живёт в памяти страницы и переживает переход в другой раздел. Программа Liver не
+// отпускает страницу окна в трее, пока он не закончен (docs/АРХИТЕКТУРА.md, «Своя оболочка окна»).
+window.LiverUnfinished = () => Boolean(wizard && !wizard.created && wizard.step !== "engine");
 
 function newWizard(params) {
   const firstProject = params.get("project") || state.projects[0]?.id || "";

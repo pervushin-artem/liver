@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import { translator } from "../console-core/i18n.mjs";
 import { SERVER_REVIVE_COOLDOWN_MS } from "../desktop/server-watch.mjs";
+import { PAGE_RELEASE_MS } from "../console-core/platform/desktop.mjs";
 import { RELOGIN_MIN_MS, WINDOW, failed, guard, login, navigate, shellUi, start, title } from "../shell/host.mjs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 
@@ -20,6 +21,8 @@ const electron = readFileSync(join(ROOT, "desktop", "main.mjs"), "utf8");
 
 test("размеры окна, срок входа и событие паузы — те же, что у программы Electron", () => {
   assert.ok(electron.includes(`width: ${WINDOW.width}, height: ${WINDOW.height}, minWidth: ${WINDOW.minWidth}, minHeight: ${WINDOW.minHeight}`));
+  const [, background] = /--bg: #([0-9a-f]{6});/.exec(readFileSync(join(ROOT, "web-panel", "public", "style.css"), "utf8"));
+  assert.equal(Buffer.from(WINDOW.background).toString("hex"), background, "фон окна — фон страницы панели");
   assert.equal(Number(/RELOGIN_MIN_MS = ([\d_]+)/.exec(electron)[1].replaceAll("_", "")), RELOGIN_MIN_MS);
 });
 
@@ -33,6 +36,7 @@ test("запуск: профиль проверочной копии — ряд�
     if (process.platform !== "win32") assert.equal(statSync(first.profile).mode & 0o777, 0o700);
     assert.match(first.secret, /^[0-9a-f]{64}$/);
     assert.match(first.storeId, /^[0-9a-f]{32}$/);
+    assert.equal(first.releaseAfterMs, PAGE_RELEASE_MS);
     const second = start({}, { env });
     assert.notEqual(second.secret, first.secret);
     assert.equal(second.storeId, first.storeId, "хранилище страницы у профиля одно");

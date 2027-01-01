@@ -4,7 +4,7 @@
 // окно, которое не открылось, — валит (код 1).
 //
 //   node tools/measure-window.mjs [--root <папка app Liver>] [--idle <секунд>] [--label <имя>]
-//        [--package <файл или папка>]… [--shell | -- <программа окна> <аргументы>…]
+//        [--package <файл или папка>]… [--tray] [--shell | -- <программа окна> <аргументы>…]
 //
 // Данные — временная папка (профиль, AGENT_CONSOLE_*), не настоящие. Сервер панели — в этом же
 // процессе (web-panel/server.mjs из --root, как в тестах): его процессор и память не в счёт,
@@ -20,8 +20,13 @@
 // console-core/platform/process-usage.mjs): столько памяти вернётся, если окно закрыть; с памятью
 // агентов сравнивать его. Службы WebKit на macOS — не дети окна: у своей оболочки в счёт идут
 // появившиеся вместе с ней; у Electron их нет, а чужие за эту минуту могли бы появиться.
-// Итог — одна строка в журнал задания и строка таблицы в $GITHUB_STEP_SUMMARY.
+// --tray — ещё и окно в трее: сразу после закрытия, через срок, за который своя оболочка отпускает
+// страницу (PAGE_RELEASE_MS в console-core/platform/desktop.mjs), и снова открытое, с временем от
+// команды до первого снимка агентов на странице. Программа должна понимать LIVER_TEST_COMMAND (close, open) второго
+// запуска и записывать в отчёт событие command.
+// Итог — одна строка на состояние в журнал задания и строка таблицы в $GITHUB_STEP_SUMMARY.
 
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,7 +34,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { isMain } from "../console-core/platform/is-main.mjs";
-import { electronBinary, shellBinary } from "../console-core/platform/desktop.mjs";
+import { PAGE_RELEASE_MS, electronBinary, shellBinary } from "../console-core/platform/desktop.mjs";
 import { killTree, prepareTree, spawnTree, wrapperPid } from "../console-core/platform/process-tree.mjs";
 import { detachedWebServices, ownMemory, processUsage, treeOf } from "../console-core/platform/process-usage.mjs";
 
@@ -39,16 +44,19 @@ const MB = 1024 * 1024;
 const START_TIMEOUT_MS = 120_000;
 /** После загрузки панели — дать окну успокоиться до начала замера. */
 const SETTLE_MS = 10_000;
+/** Окно, только что убранное в трей: успокоиться и измерить раньше, чем страница будет отпущена. */
+const TRAY_SETTLE_MS = 5000;
+const TRAY_IDLE_S = 15;
 
-/** Параметры командной строки → {root, idleS, label, packages, shell, command}. */
+/** Параметры командной строки → {root, idleS, label, packages, tray, shell, command}. */
 export function parseArgs(argv) {
-  const out = { root: REPO, idleS: 60, label: `${process.platform}-${process.arch}`, packages: [], shell: false, command: null };
+  const out = { root: REPO, idleS: 60, label: `${process.platform}-${process.arch}`, packages: [], tray: false, shell: false, command: null };
   const cut = argv.indexOf("--");
   const own = cut < 0 ? argv : argv.slice(0, cut);
   if (cut >= 0) out.command = argv.slice(cut + 1);
   for (let i = 0; i < own.length; i++) {
     const [name, value] = [own[i], own[i + 1]];
-    if (name === "--shell") { out.shell = true; continue; }
+    if (name === "--shell" || name === "--tray") { out[name.slice(2)] = true; continue; }
     if (value === undefined) throw new Error(`${name}: no value`);
     if (name === "--root") out.root = resolve(value);
     else if (name === "--idle") out.idleS = Number(value);
@@ -147,6 +155,7 @@ function packageSizes(paths) {
   return out;
 }
 
+/** Замеры по порядку: [{label, usage, own, idleS, packages}]. */
 async function measure(options) {
   const home = mkdtempSync(join(tmpdir(), "liver-measure-"));
   const env = measureEnv(home);
@@ -192,17 +201,48 @@ async function measure(options) {
       if (Date.now() > deadline) throw new Error(`the window did not open the panel in ${START_TIMEOUT_MS / 1000} s`);
       await sleep(500);
     }
+    /** Память и процессор всех процессов окна за idleS секунд без дела. */
+    const state = async (label, idleS, packages = []) => {
+      const before = await processUsage();
+      await sleep(idleS * 1000);
+      if (exited !== null) throw new Error(`the window exited (${exited}) while measuring`);
+      const after = await processUsage();
+      const extra = (await webServices()).filter((pid) => !servicesBefore.includes(pid));
+      const usage = idleUsage(before, after, app.pid, wrapperPid(app), extra);
+      const each = [...(await ownMemory([...windowTree(after, app.pid, wrapperPid(app), extra)])).values()].sort((a, b) => b.bytes - a.bytes);
+      const own = each.reduce((sum, { bytes }) => sum + bytes, 0);
+      console.log(`window ${label}, without shared pages: ${each.map(({ bytes, name }) => `${name} ${mb(bytes)} MB`).join(", ")}`);
+      return { label, usage, own, idleS, packages };
+    };
     await sleep(SETTLE_MS);
-    const before = await processUsage();
-    await sleep(options.idleS * 1000);
-    if (exited !== null) throw new Error(`the window exited (${exited}) while measuring`);
-    const after = await processUsage();
-    const extra = (await webServices()).filter((pid) => !servicesBefore.includes(pid));
-    const usage = idleUsage(before, after, app.pid, wrapperPid(app), extra);
-    const each = [...(await ownMemory([...windowTree(after, app.pid, wrapperPid(app), extra)])).values()].sort((a, b) => b.bytes - a.bytes);
-    const own = each.reduce((sum, { bytes }) => sum + bytes, 0);
-    console.log(`window ${options.label}, without shared pages: ${each.map(({ bytes, name }) => `${name} ${mb(bytes)} MB`).join(", ")}`);
-    return { label: options.label, usage, own, idleS: options.idleS, packages: packageSizes(options.packages) };
+    const results = [await state(options.label, options.idleS, packageSizes(options.packages))];
+    if (!options.tray) return results;
+
+    /** Команда вторым запуском; вернёт время, когда её получило окно. */
+    const command = async (name) => {
+      const from = events(env.LIVER_TEST_REPORT).length;
+      const second = spawn(program, args, { env: { ...env, LIVER_TEST_COMMAND: name }, stdio: "ignore", windowsHide: true });
+      second.once("error", (error) => { exited = error.message; });
+      for (const until = Date.now() + 30_000; Date.now() < until; await sleep(20)) {
+        const got = events(env.LIVER_TEST_REPORT).slice(from).find((e) => e.event === "command" && e.command === name);
+        if (got) return got.at;
+      }
+      throw new Error(`the window did not get the command ${name}`);
+    };
+    const closed = await command("close");
+    await sleep(TRAY_SETTLE_MS);
+    results.push(await state(`${options.label}, tray`, TRAY_IDLE_S));
+    await sleep(Math.max(0, closed + PAGE_RELEASE_MS + SETTLE_MS - Date.now()));
+    results.push(await state(`${options.label}, tray after ${PAGE_RELEASE_MS / 1000} s`, options.idleS));
+    const seen = new Promise((done) => {
+      server.server.on("request", (request, response) => { if (request.url.startsWith("/api/status")) response.once("finish", () => done(Date.now())); });
+    });
+    const openedAt = await command("open");
+    const readyAt = await Promise.race([seen, sleep(START_TIMEOUT_MS).then(() => null)]);
+    if (readyAt === null) throw new Error("the window opened from the tray shows no data");
+    await sleep(SETTLE_MS);
+    results.push(await state(`${options.label}, opened again in ${((readyAt - openedAt) / 1000).toFixed(2)} s`, TRAY_IDLE_S));
+    return results;
   } catch (error) {
     if (stderr.trim()) error.message += `\n--- window stderr (tail) ---\n${stderr.trim()}`;
     throw error;
@@ -217,12 +257,12 @@ async function measure(options) {
 
 if (isMain(import.meta.url)) {
   try {
-    const result = await measure(parseArgs(process.argv.slice(2)));
-    console.log(summaryLine(result));
+    const results = await measure(parseArgs(process.argv.slice(2)));
+    for (const result of results) console.log(summaryLine(result));
     const summary = process.env.GITHUB_STEP_SUMMARY;
     if (summary) {
       const empty = !existsSync(summary) || !readFileSync(summary, "utf8").includes(SUMMARY_HEADER.split("\n")[0]);
-      appendFileSync(summary, `${empty ? `${SUMMARY_HEADER}\n` : ""}${summaryRow(result)}\n`);
+      appendFileSync(summary, `${empty ? `${SUMMARY_HEADER}\n` : ""}${results.map((result) => `${summaryRow(result)}\n`).join("")}`);
     }
     process.exit(0);
   } catch (error) {

@@ -34,6 +34,7 @@ objc2-web-kit = { version = "0.3.2", features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
+libc = "0.2"
 webkit2gtk = { version = "3", features = ["v2_38"] }
 
 [lints.rust]
