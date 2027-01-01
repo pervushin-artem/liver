@@ -3,7 +3,7 @@
 //   node install/webview2.mjs needed           код 0 — движка нет, его надо поставить; 1 — есть
 //   node install/webview2.mjs install <файл>   поставить молча из автономного установщика Microsoft
 // Не встал — код 2 и причина; установку это не роняет: Liver откроется прежним окном, а панель при запуске
-// попробует сама (console-core/window-shell.mjs).
+// попробует сама (console-core/window-shell.mjs). Реестр закрыт политикой — тоже 2: не узнали, есть ли движок.
 
 import { resolve } from "node:path";
 

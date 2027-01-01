@@ -10,6 +10,7 @@ import { basename, join } from "node:path";
 import test from "node:test";
 
 import { applyUpdate, backupSettings, checkForUpdate, compareVersions, currentVersion, defaultInstallHost, defaultPrepareParts } from "../console-core/update.mjs";
+import { SHELL_REASONS } from "../console-core/window-shell.mjs";
 import { GIT_SAFE_CONFIG, gitProgram, gitProxyEnv, gitRunner, isNetworkError } from "../console-core/git-exec.mjs";
 
 const git = (cwd, ...args) => execFileSync("git", args, { windowsHide: true, cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -529,19 +530,20 @@ test("части версии: ffmpeg из таблицы установщика
   await assert.rejects(defaultPrepareParts("v2.0.0", { git, ensure: async () => ({}), ensureFfmpeg: offline }), (e) => e.key === "runtime.error.download_failed");
 });
 
-test("части версии: программа окна из её таблицы; держит обновление, только если сама не скачалась", async () => {
+test("части версии: программа окна из её таблицы; обновление не держит ничем и движка страниц не касается", async () => {
   const pkg = { shell: { version: "9.9.9" } };
   const git = async (args) => {
     if (args[1] === "v2.0.0:tools/package-parts.json") return JSON.stringify(pkg);
     throw new Error("нет");
   };
   const got = [];
-  const shell = (result) => ({ git, ensure: async () => ({}), ensureShell: async ({ parts }) => { got.push(parts); return result; } });
+  const shell = (result) => ({ git, ensure: async () => ({}), ensureShell: async (options) => { got.push(options); if (result instanceof Error) throw result; return result; } });
   await defaultPrepareParts("v2.0.0", shell({ state: "ready" }));
-  assert.deepEqual(got, [pkg], "таблица — из самой версии");
-  for (const reason of ["engine_download", "engine", "start", "wrong"]) await defaultPrepareParts("v2.0.0", shell({ state: "failed", reason, detail: "x" }));
+  assert.deepEqual([got[0].parts, got[0].engine], [pkg, null], "таблица — из самой версии");
+  assert.ok(got[0].signal instanceof AbortSignal, "срок");
+  for (const reason of SHELL_REASONS) await defaultPrepareParts("v2.0.0", shell({ state: "failed", reason, detail: "x" }));
   await defaultPrepareParts("v2.0.0", shell({ state: "busy" }));
-  await assert.rejects(defaultPrepareParts("v2.0.0", shell({ state: "failed", reason: "download", detail: "offline" })), (e) => e.key === "runtime.error.download_failed" && e.params.error === "offline");
+  await defaultPrepareParts("v2.0.0", shell(new Error("x")));
 });
 
 // --- Находки независимой проверки (29.12.2026) -------------------------------------------------

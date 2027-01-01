@@ -4,12 +4,12 @@
 import { lstatSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
-import { download } from "./download.mjs";
+import { diskFree, download } from "./download.mjs";
 import { readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
 import { detectHardware } from "./hardware.mjs";
 import { configFile, enginesRoot, readConfigForWrite, readEngineMarker, readModelServer } from "./model-server/index.mjs";
 import {
-  checkSpace, cleanPartialEngines, defaultFreeBytes, defaultServer, diskNeed, DOWNLOAD_RETRIES, engineDirName,
+  checkSpace, cleanPartialEngines, defaultServer, diskNeed, DOWNLOAD_RETRIES, engineDirName,
   InstallError, keepAwake, noAccelerationError, readCatalog, recommend,
 } from "./model-install-base.mjs";
 import { defaultProbe, installEngine } from "./model-install-engine.mjs";
@@ -107,8 +107,8 @@ export function accelerationView({ env = process.env, catalog = readCatalog(), r
  * Vulkan). Встала — папки CUDA прежних сборок стираются. onProgress — как у installLocalModel, шаг acceleration.
  */
 export async function installAcceleration({
-  env = process.env, catalog = readCatalog(), hardware = null, detect = detectHardware, platform = process.platform, fetchImpl = fetch,
-  onProgress = () => {}, signal = null, freeBytes = defaultFreeBytes, probe = defaultProbe, awake = keepAwake, server = defaultServer,
+  env = process.env, catalog = readCatalog(), hardware = null, detect = detectHardware, platform = process.platform, fetchImpl,
+  onProgress = () => {}, signal = null, freeBytes = diskFree, probe = defaultProbe, awake = keepAwake, server = defaultServer,
   retries = DOWNLOAD_RETRIES, retryDelayMs = 2_000,
 } = {}) {
   const hw = hardware ?? await detect();

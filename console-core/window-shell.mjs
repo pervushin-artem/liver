@@ -3,6 +3,8 @@
 // (tools/build-package.mjs), обновление — до перехода на новую версию (update.mjs), а у копии, обновлённой
 // кодом без этой части, — запуск панели (web-panel/server-window.mjs).
 //
+// Обновление панели доставка не держит ничем: окно не единственное, и не вышло сейчас — повторит запуск.
+//
 // Порядок: архив с sha256 из таблицы → временная папка → программа проверяет себя на этом компьютере
 // (--check) → одно переименование. Негодная не встаёт; её архив остаётся, чтобы следующая попытка не
 // качала его снова. Итог — <номер>.json рядом с папкой: он о программе этого номера на этом компьютере.
@@ -13,14 +15,14 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 
+import { download, isNetworkFault } from "./download.mjs";
 import { flushDir, flushTree } from "./disk-flush.mjs";
 import { tryFileLock } from "./file-lock.mjs";
-import { isTransientFsError, readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
+import { readJsonOrDefault, retryBusy, writeFileAtomic } from "./fsutil.mjs";
 import { RUNTIME_DIR } from "./platform/bundled.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
-import { installWebview, webviewByInstaller, webviewVersion } from "./platform/webview2.mjs";
+import { WEBVIEW_SETUP, assertMicrosoftSigned, installWebview, webviewByInstaller, webviewFolder, webviewVersion } from "./platform/webview2.mjs";
 import { programRunning, screenKnown, shellProgramIn } from "./platform/window-shell.mjs";
 import { fetchPart, packageParts, partFiles, partTarget, unpack } from "./runtime-parts.mjs";
 import { lockOwnerAlive } from "./update-journal.mjs";
@@ -30,25 +32,41 @@ const SHELL_HOME = join(RUNTIME_DIR, "shell");
 const CHECK_TIMEOUT_MS = 60_000;
 /** Программа вышла, а её помощники ещё держат вывод: ждать его конца незачем. */
 const OUTPUT_GRACE_MS = 1_000;
+/** Убитую программу система убирает не сразу, а пока она жива, её файл занят. */
+const KILL_WAIT_MS = 10_000;
 const OUTPUT_LIMIT = 64 * 1024;
+/** Не встал движок страниц — сам снова не раньше: он весит сотни мегабайт. */
+const ENGINE_RETRY_MS = 24 * 3600_000;
+/** Программа окна весит несколько мегабайт: дольше — это уже не связь. */
+const DOWNLOAD_MS = 15 * 60_000;
+/** Загрузчик движка весит два мегабайта. */
+const ENGINE_DOWNLOAD_MS = 10 * 60_000;
 const LOCK_STALE_MS = 60_000;
 const VERSION = /^\d+\.\d+\.\d+$/;
 const ARCHIVE = /^liver-shell-.+\.tar\.gz(?:\.part)?$/;
 
 /**
  * Почему окно не готово — коды; слова — settings.window.reason.* словаря. Нет сети (download,
- * engine_download) или файла в выпуске (absent) — пройдёт само.
+ * engine_download), места или доступа к файлам (no_space, disk), файла в выпуске (absent) — может пройти само.
  */
-export const SHELL_REASONS = Object.freeze(["download", "absent", "engine_download", "wrong", "engine", "library", "silent", "start", "failed"]);
-const PASSING = new Set(["download", "absent", "engine_download"]);
+export const SHELL_REASONS = Object.freeze(["download", "absent", "no_space", "disk", "engine_download", "wrong", "engine", "library", "silent", "start", "failed"]);
+const PASSING = new Set(["download", "absent", "no_space", "disk", "engine_download"]);
 /** Пройдёт само: повторить позже без человека. */
 export const retryLater = (result) => result.state === "busy" || PASSING.has(result.reason);
 
 class Unfit extends Error {
   constructor(reason, detail) { super(String(detail ?? "").slice(0, 600)); this.reason = reason; }
 }
-/** Отказ словом кода; чужое исключение (диск, права) — failed. */
-const unfit = (error) => ({ state: "failed", reason: error.reason ?? "failed", detail: String(error.message).slice(0, 600) });
+const FILE_REASONS = { ENOSPC: "no_space", EDQUOT: "no_space", EACCES: "disk", EPERM: "disk", EBUSY: "disk" };
+/** Отказ словом кода; чужое исключение — по коду системы (место, доступ к файлам) или failed. */
+const unfit = (error) => ({ state: "failed", reason: error.reason ?? FILE_REASONS[error.code] ?? "failed", detail: String(error.message).slice(0, 600) });
+
+/** Почему не скачалось (DownloadError) — кодом причины: network — не дала сеть, http — отказал сервер. */
+function notDownloaded(error, { network, http }) {
+  if (error.code === "ABORTED") return error;
+  if (["no_space", "disk"].includes(error.reason)) return new Unfit(error.reason, error.message);
+  return new Unfit(isNetworkFault(error) ? network : error.reason === "http" ? http : "wrong", error.message);
+}
 
 const recordFile = (home, version) => join(home, `${version}.json`);
 
@@ -71,65 +89,76 @@ function judge({ code, stdout, stderr }, { version, protocol }) {
 
 /**
  * Годится ли программа на этом компьютере: { state: "ready", engine } или { state: "unchecked" } — экрана нет;
- * не годится — исключение с reason. Срок держится, что бы программа ни делала.
+ * не годится — исключение с reason. Срок держится, что бы программа ни делала; отмена — signal. Возвращается,
+ * когда программа вышла: её папку сейчас переименуют или сотрут.
  */
-export async function checkShell(program, part, { args = ["--check"], timeoutMs = CHECK_TIMEOUT_MS } = {}) {
+export async function checkShell(program, part, { args = ["--check"], timeoutMs = CHECK_TIMEOUT_MS, signal = null } = {}) {
+  signal?.throwIfAborted();
   const outcome = await new Promise((done) => {
     const out = { stdout: "", stderr: "" };
     // Не из своей папки: открытую папку Windows не переименует.
     const child = spawn(program, args, { cwd: tmpdir(), windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     let grace = null;
+    let late = false;
     const finish = (result) => {
       clearTimeout(limit);
       clearTimeout(grace);
+      signal?.removeEventListener("abort", stop);
       for (const name of ["stdout", "stderr"]) child[name]?.destroy();
-      done({ ...out, ...result });
+      done({ ...out, late, ...result });
     };
-    const limit = setTimeout(() => { child.kill("SIGKILL"); child.unref(); finish({ late: true }); }, timeoutMs);
+    const stop = () => {
+      late = true;
+      clearTimeout(limit);
+      child.kill("SIGKILL");
+      grace = setTimeout(() => { child.unref(); finish({}); }, KILL_WAIT_MS); // не убрать: держит драйвер
+    };
+    const limit = setTimeout(stop, timeoutMs);
+    signal?.addEventListener("abort", stop, { once: true });
     for (const name of ["stdout", "stderr"]) child[name]?.setEncoding("utf8").on("data", (text) => { out[name] = (out[name] + text).slice(-OUTPUT_LIMIT); });
     child.on("error", (error) => finish({ error }));
-    child.on("exit", (code, signal) => { grace = setTimeout(() => finish({ code: code ?? signal }), OUTPUT_GRACE_MS); });
-    child.on("close", (code, signal) => finish({ code: code ?? signal }));
+    child.on("exit", (code, by) => {
+      clearTimeout(grace);
+      if (late) finish({});
+      else grace = setTimeout(() => finish({ code: code ?? by }), OUTPUT_GRACE_MS);
+    });
+    child.on("close", (code, by) => finish({ code: code ?? by }));
   });
+  signal?.throwIfAborted();
   if (outcome.late) throw new Unfit("silent", `no answer in ${timeoutMs / 1000} s`);
   if (outcome.error) throw new Unfit("start", outcome.error.message);
   return judge(outcome, part);
 }
 
 /** Переименовать, когда антивирус отпустит только что проверенную программу. */
-async function renameSoon(from, to) {
-  for (let attempt = 0; ; attempt++) {
-    try { renameSync(from, to); return; } catch (error) {
-      if (attempt >= 40 || !isTransientFsError(error)) throw error;
-      await sleep(250);
-    }
-  }
+const renameSoon = (from, to) => retryBusy(() => renameSync(from, to));
+
+/** Убрать временное. Не вышло — не сбой: важнее, чем кончилась сама работа, а остаток сотрёт следующая попытка. */
+async function tidy(path) {
+  try { await retryBusy(() => rmSync(path, { recursive: true, force: true }), { attempts: 8 }); } catch { /* занято */ }
 }
 
-/** Адреса файла движка: своя копия, потом та же у Microsoft — sha256 один. */
-const engineFiles = (part, target) => partFiles(part, target).flatMap(([url, sha256]) => [url, part.source].filter(Boolean).map((from) => [from, sha256]));
+const WEBVIEW = Object.freeze({
+  byLiver: webviewByInstaller, version: webviewVersion, folder: webviewFolder, verify: assertMicrosoftSigned, install: installWebview,
+});
 
 /**
- * Движок страниц, который ставит Liver (Windows без WebView2). Не встал — второй раз этот же файл сам не
- * качается (tried — версия, которую уже пробовали): сотни мегабайт при каждом запуске не помогут.
+ * Движок страниц, который ставит Liver (Windows без WebView2): загрузчик Microsoft, его подпись, молча. Не
+ * встал — сам пробует снова через сутки (tried): качать сотни мегабайт при каждом запуске не помогло бы.
  */
-async function ensureEngine({ part, target, home, platform, tried, fetchImpl, engine }) {
+async function ensureEngine({ home, platform, tried, fetchImpl, engine, signal, now }) {
   if (!engine.byLiver(platform)) return;
-  const addresses = engineFiles(part, target);
-  if (!addresses.length) return;
-  const file = join(home, basename(new URL(addresses[0][0]).pathname));
-  if (await engine.version()) {
-    for (const rest of [file, `${file}.part`]) rmSync(rest, { force: true }); // движок поставили без нас
-    return;
-  }
-  if (tried?.version === part.version) throw Object.assign(new Unfit("engine", tried.detail), { tried });
-  const gaveUp = (error) => Object.assign(new Unfit("engine", error.message), { tried: { version: part.version, detail: String(error.message).slice(0, 600) } });
-  let failure = null;
-  for (const [url, sha256] of addresses) {
-    try { await fetchPart(url, file, sha256, { fetchImpl }); failure = null; break; } catch (error) { failure = error; }
-  }
-  if (failure) throw failure.key || failure.absent ? new Unfit("engine_download", failure.message) : gaveUp(failure);
-  try { await engine.install(file); } catch (error) { throw gaveUp(error); } finally { rmSync(file, { force: true }); }
+  try { if (await engine.version()) return; } catch { return; } // реестр закрыт: есть ли движок, скажет проверка программы
+  if (tried && now() - Date.parse(tried.at) < ENGINE_RETRY_MS) throw Object.assign(new Unfit("engine", tried.detail), { tried });
+  const dir = await engine.folder(home);
+  try {
+    const file = join(dir, WEBVIEW_SETUP.file);
+    try { await download(WEBVIEW_SETUP.url, file, null, { fetchImpl, retries: 3, signal: AbortSignal.any([signal, AbortSignal.timeout(ENGINE_DOWNLOAD_MS)]) }); }
+    catch (error) { throw notDownloaded(error, { network: "engine_download", http: "engine_download" }); }
+    signal.throwIfAborted();
+    try { await engine.verify(file); await engine.install(file); }
+    catch (error) { throw Object.assign(new Unfit("engine", error.message), { tried: { at: new Date(now()).toISOString(), detail: String(error.message).slice(0, 600) } }); }
+  } finally { await tidy(dir); }
 }
 
 /** Папки и файлы прежних номеров — прочь. Запущенную программу не трогает; чужое не трогает тоже. */
@@ -151,13 +180,14 @@ async function sweep(home, keep, platform) {
 
 /**
  * Поставить и проверить программу окна. parts — таблица версии, на которую переходят (по умолчанию — этой
- * копии); fresh — заново, по просьбе человека; clean — убрать прежние номера. Не бросает: { state: "ready" |
- * "unchecked" (экрана нет — проверит тот, кому он виден) | "failed" (reason, detail) | "unsupported" (для этой
- * системы сборки нет) | "busy" (ставит другой процесс) }.
+ * копии); fresh — заново, по просьбе человека; clean — убрать прежние номера; engine null — движок страниц не
+ * трогать (обновление: программу проверит запуск панели); signal — отмена и срок. Не бросает: { state: "ready" |
+ * "unchecked" (экрана или движка нет — проверит тот, у кого они будут) | "failed" (reason, detail) |
+ * "unsupported" (для этой системы сборки нет) | "busy" (ставит другой процесс) | "cancelled" }.
  */
 export async function ensureWindowShell({
-  parts = null, home = SHELL_HOME, platform = process.platform, target = partTarget(platform), env = process.env, fetchImpl = fetch,
-  check = checkShell, engine = { byLiver: webviewByInstaller, version: webviewVersion, install: installWebview }, fresh = false, clean = false,
+  parts = null, home = SHELL_HOME, platform = process.platform, target = partTarget(platform), env = process.env, fetchImpl, freeBytes,
+  check = checkShell, engine = WEBVIEW, fresh = false, clean = false, signal = new AbortController().signal, now = Date.now,
 } = {}) {
   let release = null;
   try {
@@ -169,13 +199,13 @@ export async function ensureWindowShell({
     if (!release) return { state: "busy" };
     const archive = join(home, basename(file[0]));
     if (clean) await sweep(home, [part.version, basename(archive), `${basename(archive)}.part`], platform);
-    return await provide({ part, file, archive, table, home, platform, target, env, fetchImpl, check, engine, fresh });
+    return await provide({ part, file, archive, home, platform, env, fetchImpl, freeBytes, check, engine, fresh, signal, now });
   } catch (error) {
-    return unfit(error);
+    return signal.aborted ? { state: "cancelled" } : unfit(error);
   } finally { release?.(); }
 }
 
-async function provide({ part, file: [url, sha256], archive, table, home, platform, target, env, fetchImpl, check, engine, fresh }) {
+async function provide({ part, file: [url, sha256], archive, home, platform, env, fetchImpl, freeBytes, check, engine, fresh, signal, now }) {
   const dir = join(home, part.version);
   const record = recordFile(home, part.version);
   const known = readJsonOrDefault(record);
@@ -184,28 +214,40 @@ async function provide({ part, file: [url, sha256], archive, table, home, platfo
   const work = join(home, ".new");
   let tried = fresh ? null : known?.tried;
   let result;
-  rmSync(work, { recursive: true, force: true });
+  await tidy(work);
   try {
     if (!placed) {
-      try { await fetchPart(url, archive, sha256, { fetchImpl }); } catch (error) { throw new Unfit(error.key ? "download" : error.absent ? "absent" : "wrong", error.message); }
+      try { await fetchPart(url, archive, sha256, { fetchImpl, freeBytes, signal: AbortSignal.any([signal, AbortSignal.timeout(DOWNLOAD_MS)]) }); }
+      catch (error) { throw notDownloaded(error, { network: "download", http: "absent" }); }
       await unpack(archive, work, platform);
     }
-    await ensureEngine({ part: table.webview2, target, home, platform, tried, fetchImpl, engine });
-    tried = null;
-    result = screenKnown(platform, env) ? await check(shellProgramIn(placed ? dir : work, platform), part) : { state: "unchecked" };
+    if (engine) await ensureEngine({ home, platform, tried, fetchImpl, engine, signal, now });
+    if (engine) tried = null;
+    result = await judged({ program: shellProgramIn(placed ? dir : work, platform), part, platform, env, check, engine, signal });
     if (!placed) {
       await flushTree(work); // папка с номером не должна пережить пропажу питания без своих файлов
       if (existsSync(dir)) await renameSoon(dir, join(home, `.old-${part.version}-${Date.now()}`));
       await renameSoon(work, dir);
       flushDir(home);
-      rmSync(archive, { force: true });
+      await tidy(archive);
     }
   } catch (error) {
-    result = { ...unfit(error), ...(error.tried ?? tried ? { tried: error.tried ?? tried } : {}) };
-  } finally { rmSync(work, { recursive: true, force: true }); }
-  result = { ...result, version: part.version, at: new Date().toISOString() };
+    if (signal.aborted) throw error; // отменили — о программе ничего не узнали
+    result = unfit(error);
+    tried = error.tried ?? tried;
+  } finally { await tidy(work); }
+  result = { ...result, ...(tried ? { tried } : {}), version: part.version, at: new Date(now()).toISOString() };
   writeFileAtomic(record, `${JSON.stringify(result)}\n`);
   return result;
+}
+
+/** Проверка, если есть чем: экран виден, а движок, которого программе не хватило, не оставлен запуску панели. */
+async function judged({ program, part, platform, env, check, engine, signal }) {
+  if (!screenKnown(platform, env)) return { state: "unchecked" };
+  try { return await check(program, part, { signal }); } catch (error) {
+    if (!engine && error.reason === "engine") return { state: "unchecked" };
+    throw error;
+  }
 }
 
 /** Что известно о программе окна этой копии, без запуска программ: как у ensureWindowShell и "absent" — ещё не ставили. */

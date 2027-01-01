@@ -49,6 +49,16 @@ export function retryTransient(fn, { attempts, stepMs, budgetMs = Infinity }) {
   }
 }
 
+/** То же, не останавливая процесс: fn() с повтором на «занято», до ~10 с (антивирус держит свежий файл). */
+export async function retryBusy(fn, { attempts = 40, stepMs = 250 } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try { return await fn(); } catch (error) {
+      if (!isTransientFsError(error) || attempt >= attempts) throw error;
+      await new Promise((later) => { setTimeout(later, stepMs); });
+    }
+  }
+}
+
 // Переименование — до 10 попыток (пауз в сумме ~1,4 с): без него запись не состоится вовсе.
 const renameRetrying = (from, to) => retryTransient(() => renameSync(from, to), { attempts: 10, stepMs: 30 });
 // Чтение файла состояния — коротко (пауз в сумме ~60 мс): его читают на горячем пути (роутер

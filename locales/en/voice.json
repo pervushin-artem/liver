@@ -17,6 +17,7 @@
   "voice.error.running": "Installation is already running.",
   "voice.error.unsupported": "There is no build for this system ({target}) yet.",
   "voice.error.no_space": "Not enough disk space: about {need} MB needed, {free} MB free.",
+  "voice.error.write_failed": "the download could not be written to disk ({error}). An antivirus may be holding the file, or the folder is not writable — try again.",
   "voice.error.download_failed": "the download failed ({error}). Check the internet connection and try again — it will resume where it stopped.",
   "voice.error.broken_archive": "the downloaded archive has no recognition program.",
   "voice.error.probe_failed": "the program did not start on this computer ({error}).",

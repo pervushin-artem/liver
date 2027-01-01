@@ -18,12 +18,12 @@
 // недоделанное стирается (*.part и папка без installed.json).
 
 import { execFile } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { machine } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { download, sha256File } from "./download.mjs";
+import { diskFree, download, isNetworkFault, sha256File } from "./download.mjs";
 import { detectHardware } from "./hardware.mjs";
 import { readJsonRequired } from "./fsutil.mjs";
 import { runtimeDir } from "./paths.mjs";
@@ -153,7 +153,7 @@ export function engineEnv(libDir, env = process.env, platform = process.platform
  */
 export async function installVoice({
   env = process.env, dir = runtimeDir("voice", env), parts = readParts(), target = voiceTarget(), platform = process.platform,
-  fetchImpl = fetch, onProgress = () => {}, probe = defaultProbe, freeBytes = defaultFreeBytes, seed = SEED_DIR,
+  fetchImpl, onProgress = () => {}, probe = defaultProbe, freeBytes = diskFree, seed = SEED_DIR,
 } = {}) {
   const engine = parts.engine?.targets?.[target];
   if (!engine) throw voiceError("unsupported", { target });
@@ -165,7 +165,7 @@ export async function installVoice({
   const modelReady = existsSync(modelPath) && (await sha256File(modelPath)) === model.sha256;
   const need = Number(engine[2] ?? 0) + (modelReady ? 0 : Number(model.size ?? 0)) + SPARE_BYTES;
   const free = freeBytes(dir);
-  if (free !== null && free < need) throw voiceError("no_space", { need: Math.ceil(need / 1e6), free: Math.floor(free / 1e6) });
+  if (free !== null && free < need) throw voiceError("no_space", { need: mb(need, Math.ceil), free: mb(free, Math.floor) });
 
   const engineRoot = join(dir, "engine", `${parts.version}-${target}`);
   if (seed && existsSync(seed)) onProgress({ step: "seed", done: 0, total: 0 });
@@ -268,7 +268,7 @@ export async function ensureVoice({ env = process.env, dir = runtimeDir("voice",
  */
 export async function ensureVoiceGpu({
   env = process.env, dir = runtimeDir("voice", env), parts = readParts(), target = voiceTarget(), platform = process.platform,
-  fetchImpl = fetch, onProgress = () => {}, seed = SEED_DIR, freeBytes = defaultFreeBytes,
+  fetchImpl, onProgress = () => {}, seed = SEED_DIR, freeBytes = diskFree,
   hardware = () => detectHardware({ env }), gpuProbe = defaultGpuProbe, force = false, skip = false, now = () => new Date(),
 } = {}) {
   if (skip) return { state: "skipped", reason: "later" };
@@ -313,7 +313,7 @@ export async function ensureVoiceGpu({
       const [file, sha, size] = pick.entry;
       const free = freeBytes(dir);
       const need = Number(size ?? 0) * 2 + SPARE_BYTES; // архив и распакованное
-      if (free !== null && free < need) throw voiceError("no_space", { need: Math.ceil(need / 1e6), free: Math.floor(free / 1e6) });
+      if (free !== null && free < need) throw voiceError("no_space", { need: mb(need, Math.ceil), free: mb(free, Math.floor) });
       // Новая папка на каждую установку: идущая сейчас расшифровка держит прежнюю (Windows не даст
       // её стереть, Linux стёр бы из-под неё), а gpu.json переключается одной записью.
       const root = join(dir, "engine", `${parts.version}-${target}-${pick.backend}-${now().getTime().toString(36)}`);
@@ -382,7 +382,7 @@ function dropSeed(seed) {
  * Для установщика (tools/build-package.mjs): скачать архив движка цели и модель в into с проверкой
  * sha256 — потом их возьмёт installVoice. → [файлы].
  */
-export async function prepareSeed({ into = SEED_DIR, parts = readParts(), targets = seedTargets(), fetchImpl = fetch } = {}) {
+export async function prepareSeed({ into = SEED_DIR, parts = readParts(), targets = seedTargets(), fetchImpl } = {}) {
   mkdirSync(into, { recursive: true });
   const urls = (base) => (Array.isArray(base) ? base : [base]);
   const files = [];
@@ -416,9 +416,15 @@ async function firstOk(attempts) {
   let last;
   for (const attempt of attempts) {
     try { return await attempt(); } catch (error) { last = error; }
+    if (["no_space", "disk"].includes(last.reason)) break; // дело в этом диске: другой адрес не поможет
   }
-  throw voiceError("download_failed", { error: firstLine(last?.message) });
+  const error = firstLine(last?.message);
+  if (last?.reason === "no_space") throw voiceError("no_space", { need: mb(last.need, Math.ceil), free: mb(last.free ?? 0, Math.floor), error });
+  // passing: дала бы сеть — скачалось бы. Не тот файл и «нет такого» — нет: обновление этим не держат.
+  throw Object.assign(voiceError(last?.reason === "disk" ? "write_failed" : "download_failed", { error }), { passing: isNetworkFault(last) });
 }
+
+const mb = (bytes, round) => round(bytes / 1e6);
 
 const firstLine = (text) => String(text ?? "").trim().split(/\r?\n/).filter(Boolean).at(-1)?.slice(0, 200) ?? "";
 
@@ -447,10 +453,6 @@ export function removeVoice({ env = process.env, dir = runtimeDir("voice", env) 
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, OFF_MARKER), `${JSON.stringify({ removedAt: new Date().toISOString() })}\n`);
   return voiceStatus({ dir });
-}
-
-function defaultFreeBytes(dir) {
-  try { const s = statfsSync(dir); return Number(s.bavail) * Number(s.bsize); } catch { return null; }
 }
 
 /**

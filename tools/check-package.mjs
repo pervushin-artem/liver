@@ -72,9 +72,10 @@ for (const name of ["ffmpeg", "ffprobe"]) {
 assert.ok(existsSync(join(app, "runtime", "NOTICE-ffmpeg.txt")), "нет лицензии ffmpeg");
 // Настройки → «Лицензии» видят тексты панели и ffmpeg в самой установке.
 const { readNotices } = await import(pathToFileURL(join(app, "console-core", "notices.mjs")).href);
+const { webviewByInstaller } = await import(pathToFileURL(join(app, "console-core", "platform", "webview2.mjs")).href);
 const notices = readNotices().map((n) => n.name);
 console.log(`лицензии в установке: ${notices.join(", ")}`);
-for (const name of ["Liver", "ffmpeg", "Liver window"]) assert.ok(notices.includes(name), `нет лицензии ${name} в окне «Лицензии»`);
+for (const name of ["Liver", "ffmpeg", "Liver window", ...(webviewByInstaller() ? ["Microsoft WebView2"] : [])]) assert.ok(notices.includes(name), `нет лицензии ${name} в окне «Лицензии»`);
 // Установка дошла до последней правки main (install/finish-install.mjs): пометки «не закончена» нет.
 assert.ok(!existsSync(join(data, "panel", "install-update.json")), "установка не доведена до последней правки");
 // Обновление: git из установки видит GitHub по https, файлы не считаются изменёнными.

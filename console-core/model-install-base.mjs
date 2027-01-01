@@ -3,10 +3,11 @@
 // диске и настройка сервера моделей. Общая для model-install-*.mjs; сама их не зовёт.
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync, statfsSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { diskFree } from "./download.mjs";
 import { readJsonOrDefault, readJsonRequired, writeFileAtomic } from "./fsutil.mjs";
 import { cudaVariant, findProgram, GiB, memoryBudget, pickBackend } from "./hardware.mjs";
 import { TextError } from "./i18n.mjs";
@@ -196,10 +197,6 @@ export function keepAwake(options = {}) {
 
 // --- место на диске -------------------------------------------------------------------------
 
-export function defaultFreeBytes(dir) {
-  try { const s = statfsSync(dir); return Number(s.bavail) * Number(s.bsize); } catch { return null; }
-}
-
 function nearestExisting(dir) {
   let d = resolve(dir);
   while (!existsSync(d) && dirname(d) !== d) d = dirname(d);
@@ -219,7 +216,7 @@ export function modelRemaining(path, size) {
  * остаток модели) и сколько места нужно с запасом (как проверяет установка), и сколько
  * свободно там, куда ляжет модель. rec — ответ recommend() для этой машины.
  */
-export function installNeeds({ env = process.env, catalog = readCatalog(), rec = null, freeBytes = defaultFreeBytes } = {}) {
+export function installNeeds({ env = process.env, catalog = readCatalog(), rec = null, freeBytes = diskFree } = {}) {
   const root = enginesRoot(env);
   const config = readJsonOrDefault(configFile(env), null);
   const modelsDir = modelsRoot(env, config?.modelsDir && isAbsolute(config.modelsDir) ? config : null);

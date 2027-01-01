@@ -13,7 +13,7 @@ import { ENGINE_MARKER, engineLibraryEnv, enginesRoot, fileStamp, readEngineMark
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 import { hasPosixModes, quarantineClearCommand } from "./platform/files.mjs";
 import { systemTar } from "./platform/programs.mjs";
-import { engineDirName, InstallError, isInside } from "./model-install-base.mjs";
+import { engineDirName, gb, InstallError, isInside } from "./model-install-base.mjs";
 
 // --- движок ---------------------------------------------------------------------------------
 
@@ -92,14 +92,16 @@ export const lastLine = (text) => String(text ?? "").trim().split(/\r?\n/).filte
 export function wrapDownload(error) {
   if (error?.code === "ABORTED") return new InstallError("cancelled");
   if (error instanceof InstallError) return error;
+  if (error?.reason === "no_space") return new InstallError("no_space", { need: gb(error.need), free: gb(error.free ?? 0) });
+  if (error?.reason === "disk") return new InstallError("write_failed", { error: lastLine(error.message) });
   if (/sha256 mismatch|size mismatch/.test(String(error?.message))) return new InstallError("bad_file", { file: String(error.message).split(" ").pop() });
-  return new InstallError("download_failed", { error: lastLine(error?.cause?.message ?? error?.message) });
+  return new InstallError("download_failed", { error: lastLine(error?.message) });
 }
 
 export async function firstOk(urls, fn) {
   let last;
   for (const url of urls) {
-    try { return await fn(url); } catch (error) { if (error?.code === "ABORTED") throw error; last = error; }
+    try { return await fn(url); } catch (error) { if (error?.code === "ABORTED" || ["no_space", "disk"].includes(error?.reason)) throw error; last = error; }
   }
   throw last ?? new Error("no url");
 }

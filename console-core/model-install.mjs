@@ -35,13 +35,13 @@
 import { existsSync, rmSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
-import { download } from "./download.mjs";
+import { diskFree, download } from "./download.mjs";
 import { readJsonOrDefault } from "./fsutil.mjs";
 import { quarantineClearCommand } from "./platform/files.mjs";
 import { detectHardware } from "./hardware.mjs";
 import { checkModel, configFile, ENGINE_MARKER, enginesRoot, modelCheckFile, modelsRoot } from "./model-server/index.mjs";
 import {
-  archiveBytes, checkSpace, cleanPartialEngines, defaultFreeBytes, defaultServer, disableModelServer, DOWNLOAD_RETRIES, engineDirName,
+  archiveBytes, checkSpace, cleanPartialEngines, defaultServer, disableModelServer, DOWNLOAD_RETRIES, engineDirName,
   InstallError, keepAwake, localModelsStatus, modelRemaining, noAccelerationError, readCatalog, recommend, writeServerConfig,
 } from "./model-install-base.mjs";
 import { defaultProbe, firstOk, installEngine, installEngineChain, lastLine, run, wrapDownload } from "./model-install-engine.mjs";
@@ -71,8 +71,8 @@ export { accelerationView, installAcceleration } from "./model-install-cuda.mjs"
  */
 export async function installLocalModel({
   env = process.env, catalog = readCatalog(), model: modelId, enable = false, anyway = false, backend: wantBackend = null,
-  hardware = null, detect = detectHardware, platform = process.platform, fetchImpl = fetch, onProgress = () => {}, signal = null,
-  freeBytes = defaultFreeBytes, probe = defaultProbe, awake = keepAwake, server = defaultServer,
+  hardware = null, detect = detectHardware, platform = process.platform, fetchImpl, onProgress = () => {}, signal = null,
+  freeBytes = diskFree, probe = defaultProbe, awake = keepAwake, server = defaultServer,
   retries = DOWNLOAD_RETRIES, retryDelayMs = 2_000,
 } = {}) {
   const model = catalog.models.find((m) => m.id === modelId);

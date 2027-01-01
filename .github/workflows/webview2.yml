@@ -1,8 +1,8 @@
-# Закреплённая копия движка WebView2 для установщика Windows (docs/РАЗРАБОТКА.md, «Движок WebView2»): нынешний
-# файл Microsoft, проверка подписи и установка на этой машине. Вручную и на ветке, где менялось, чем он берётся:
+# Закрепить установщик движка WebView2 для установщика Windows (docs/РАЗРАБОТКА.md, «Движок WebView2»): нынешний
+# файл Microsoft, проверка подписи и установка на этой машине; потом то же — загрузчиком, как у
+# копии без установщика. Вручную и на ветке, где менялось, чем он берётся:
 #   gh workflow run webview2.yml --ref main
-# Файл остаётся при запуске. В постоянный выпуск runtime-webview2-<версия> его выкладывает разработчик: прав на
-# запись у автопроверок нет.
+# Готовая часть для tools/package-parts.json — в итоге запуска. Сам файл не раздаётся: сборка берёт его у Microsoft.
 name: webview2
 
 on:
@@ -12,6 +12,7 @@ on:
     paths:
       - ".github/workflows/webview2.yml"
       - "tools/webview2-part.mjs"
+      - "console-core/platform/webview2.mjs"
 
 permissions:
   contents: read
@@ -38,9 +39,12 @@ jobs:
         run: |
           node tools/webview2-part.mjs dist/webview2 | tee part.json
           { echo '```json'; cat part.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: webview2
-          path: dist/webview2/*.exe
-          compression-level: 0
-          if-no-files-found: error
+      # Копия Liver без установщика на Windows без WebView2: программу окна и загрузчик Microsoft ставит запуск панели.
+      - name: Deliver to a copy without the installer
+        run: |
+          node tools/webview2-part.mjs --remove
+          node --input-type=module -e '
+            const { ensureWindowShell } = await import("./console-core/window-shell.mjs");
+            const result = await ensureWindowShell();
+            console.log(JSON.stringify(result));
+            if (result.state !== "ready") process.exit(1);'

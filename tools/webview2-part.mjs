@@ -1,6 +1,6 @@
 // Движок WebView2, который везёт установщик Windows: автономный установщик Microsoft, x64
-// (docs/РАЗРАБОТКА.md, «Движок WebView2»). Ссылка Microsoft всегда отдаёт новый файл, поэтому Liver ставит
-// закреплённую копию из своего выпуска runtime-webview2-<версия>.
+// (docs/РАЗРАБОТКА.md, «Движок WebView2»). Ссылка Microsoft всегда отдаёт новый файл, поэтому таблица закрепляет
+// адрес нынешнего и его sha256.
 //
 //   node tools/webview2-part.mjs <папка>   скачать нынешний файл, проверить подпись, поставить его здесь вместо
 //                                          прежнего и напечатать часть webview2 для tools/package-parts.json
@@ -11,28 +11,16 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { isMain } from "../console-core/platform/is-main.mjs";
-import { windowsProgram } from "../console-core/platform/exec-search.mjs";
-import { installWebview, webviewVersion } from "../console-core/platform/webview2.mjs";
-import { windowsPowerShellEnv } from "../console-core/winps.mjs";
+import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
+import { assertMicrosoftSigned, installWebview, webviewVersion } from "../console-core/platform/webview2.mjs";
 
 /** «Evergreen Standalone Installer», x64 — https://developer.microsoft.com/microsoft-edge/webview2/ */
 const LATEST = "https://go.microsoft.com/fwlink/?linkid=2124701";
 const FILE = "MicrosoftEdgeWebView2RuntimeInstallerX64.exe";
-const RELEASES = "https://github.com/pervushin-artem/liver/releases/download/";
-
-/** Подписан ли файл Microsoft, по ответу Get-AuthenticodeSignature: «состояние|владелец сертификата». */
-export const signedByMicrosoft = (answer) => /^Valid\|(?:.*, )?O=Microsoft Corporation(?:,|$)/.test(String(answer).trim());
-
-/** Подпись файла программы: не Microsoft или испорчена — исключение. */
-export function assertMicrosoftSigned(file) {
-  const script = "$s = Get-AuthenticodeSignature -LiteralPath $env:LIVER_SIGNED_FILE; \"$($s.Status)|$($s.SignerCertificate.Subject)\"";
-  const answer = execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, encoding: "utf8", env: { ...windowsPowerShellEnv(), LIVER_SIGNED_FILE: file } });
-  if (!signedByMicrosoft(answer)) throw new Error(`${file}: подпись не Microsoft (${answer.trim()})`);
-}
 
 /** Убрать WebView2, поставленный для всех: своим установщиком, как его убрал бы Windows. */
 async function removeWebview() {
@@ -51,11 +39,13 @@ async function pin(dir) {
   const file = resolve(dir, FILE); // установщик запускается не из этой папки
   mkdirSync(dir, { recursive: true });
   writeFileSync(file, Buffer.from(await response.arrayBuffer()));
-  assertMicrosoftSigned(file);
+  await assertMicrosoftSigned(file);
   await removeWebview();
   const version = await installWebview(file);
   const sha256 = createHash("sha256").update(readFileSync(file)).digest("hex");
-  return { version, base: `${RELEASES}runtime-webview2-${version}/`, source: response.url, "win32-x64": [FILE, sha256] };
+  const { origin, pathname } = new URL(response.url);
+  if (basename(pathname) !== FILE) throw new Error(`${response.url}: а ожидался ${FILE}`);
+  return { version, base: `${origin}${pathname.slice(0, -FILE.length)}`, "win32-x64": [FILE, sha256] };
 }
 
 if (isMain(import.meta.url)) {

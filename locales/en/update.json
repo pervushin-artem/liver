@@ -57,7 +57,7 @@
   "update.recovered_kept": "The Liver update was interrupted and the previous version {current} is back. The program files you had changed are saved in {dir}.",
   "update.libs_left": "The Liver update was interrupted. Version {current} is back, but another program is holding some of its libraries, so Codex agents or the Liver window may not work properly. Stop the Codex agents, close Liver and open it again: it will restore the libraries by itself.",
   "update.problem": "Update did not finish",
-  "update.parts_failed": "Version {tag} was not installed: its parts (voice recognition) could not be installed first — {error}. The panel stays on the current version; check the internet connection and try again.",
+  "update.parts_failed": "Version {tag} was not installed: its parts could not be installed first — {error}. The panel stays on the current version; check the internet connection and try again.",
   "runtime.error.download_failed": "could not download ({error}). Check the internet connection — the panel will retry by itself.",
   "install.finish_later": "Liver is installed, but the latest fixes did not install. Liver will install them itself when it starts.",
   "update.install_pending": "Installation is not finished: Liver needs the internet to install the latest fixes. It will try again by itself.",

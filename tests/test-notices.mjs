@@ -26,6 +26,10 @@ test("лицензии: установка из репозитория — то�
     mkdirSync(shell, { recursive: true });
     writeFileSync(join(shell, "NOTICE-shell.txt"), "MPL");
     assert.deepEqual(readNotices({ root, voice: () => [] }).at(-1), { name: "Liver window", text: "MPL" });
+    // Условия Microsoft WebView2 — только там, где его ставит Liver; лицензия Liver на него не распространяется.
+    const webview = (platform) => readNotices({ platform, voice: () => [] }).find((n) => n.name === "Microsoft WebView2")?.text;
+    assert.match(webview("win32"), /AGPL 3\.0\) does not apply[\s\S]+SmartScreen[\s\S]+MICROSOFT SOFTWARE LICENSE TERMS/);
+    assert.deepEqual([webview("darwin"), webview("linux")], [undefined, undefined]);
     // Нечитаемый файл не роняет список.
     assert.deepEqual(readNotices({ root, read: (p) => { if (p.includes("node")) throw new Error("EACCES"); return "x"; } }).map((n) => n.name), ["Liver", "ffmpeg", "Git", "Liver window"]);
   } finally { removeTestDir(root); }

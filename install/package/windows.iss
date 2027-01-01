@@ -64,6 +64,8 @@ en.Updating=Downloading the latest fixes…
 ru.Updating=Скачиваю последние исправления…
 en.Webview=Installing Microsoft WebView2…
 ru.Webview=Устанавливаю Microsoft WebView2…
+en.Parts=Windows component:%n      Microsoft WebView2 shows pages in the Liver window. If Windows does not have it, it is installed under Microsoft's own terms; it includes Microsoft Defender SmartScreen and sends information to Microsoft (https://aka.ms/privacy). Terms: Liver → Settings → Licenses.
+ru.Parts=Компонент Windows:%n      Microsoft WebView2 показывает страницы в окне Liver. Если в Windows его нет, он ставится на условиях самой Microsoft; в нём включён Microsoft Defender SmartScreen, он отправляет сведения в Microsoft (https://aka.ms/privacy). Условия: Liver → «Настройки» → «Лицензии».
 en.FinishLater=Liver is installed, but the latest fixes did not install. Liver will install them itself when it starts.%n%n%1
 ru.FinishLater=Liver установлен, но последние исправления не встали. Liver поставит их сам при запуске.%n%n%1
 en.Stopping=Liver could not be stopped, so nothing was removed. Open Liver, stop all agents and try again.%n%n%1
@@ -106,6 +108,14 @@ var
 function Prepared: Boolean;
 begin
   Result := Ready;
+end;
+
+{ Последняя страница перед установкой: кроме выбранного — про чужой компонент и его условия. }
+function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo, MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
+begin
+  Result := MemoDirInfo + NewLine + NewLine;
+  if MemoTasksInfo <> '' then Result := Result + MemoTasksInfo + NewLine + NewLine;
+  Result := Result + CustomMessage('Parts');
 end;
 
 function PowerShell: String;

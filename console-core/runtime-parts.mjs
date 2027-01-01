@@ -13,7 +13,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rm
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { download, sha256File } from "./download.mjs";
+import { download, isNetworkFault, sha256File } from "./download.mjs";
 import { readJsonRequired } from "./fsutil.mjs";
 import { RUNTIME_DIR, ffmpegGplBuild, ffmpegShipsDlls, ffmpegSubdir } from "./platform/bundled.mjs";
 import { hasPosixModes } from "./platform/files.mjs";
@@ -100,37 +100,36 @@ export async function unpack(archive, into, platform = process.platform) {
   else await run(tar, ["-xf", archive, "-C", into]);
 }
 
+/** Часть качается не дольше: соединение, которое еле живо, не держит ни панель, ни обновление. */
+const PART_TIMEOUT_MS = 30 * 60_000;
+/** Место на диске, кроме самого архива: он распаковывается рядом и ещё раз лежит готовым. */
+const spareForPart = (size) => size * 4 + 64 * 1024 * 1024;
+
 /**
- * Файл части — в file; уже лежит тот самый — не качается. Сеть не дала — исключение с key
- * "runtime.error.download_failed": пройдёт само. Не тот файл (sha, размер) или его нет на
- * сервере (absent) — исключение без key: обновление этим не держат.
+ * Файл части — в file; уже лежит тот самый — не качается. Не скачалось — DownloadError с причиной
+ * (console-core/download.mjs); срок и отмена — signal.
  */
-export async function fetchPart(url, file, sha256, { fetchImpl = fetch } = {}) {
+export async function fetchPart(url, file, sha256, { fetchImpl, signal = AbortSignal.timeout(PART_TIMEOUT_MS), freeBytes } = {}) {
   if (existsSync(file) && await sha256File(file) === sha256) return file;
-  try { return await download(url, file, sha256, { fetchImpl, retries: 3 }); }
-  catch (error) {
-    const message = String(error?.message ?? error).split(/\r?\n/)[0];
-    if (/sha256 mismatch|size mismatch|HTTP 4\d\d/.test(message)) throw Object.assign(new Error(message), { absent: /HTTP 4\d\d/.test(message) });
-    throw Object.assign(new Error(message), { key: "runtime.error.download_failed", params: { error: message } });
-  }
+  return download(url, file, sha256, { fetchImpl, signal, freeBytes, retries: 3, spare: spareForPart });
 }
 
 /**
  * Доставить ffmpeg из таблицы частей (tools/package-parts.json — нынешней или версии, на которую
- * переходят). Не программа из установщика, уже стоит, нет сборки цели — {skipped}. Не скачалось —
- * бросает {key: "runtime.error.download_failed"}: это держит обновление (повторится с сетью);
- * прочее (не распаковалось, нет файлов в архиве) — {skipped: "failed", error}.
+ * переходят). Не программа из установщика, уже стоит, нет сборки цели — {skipped}. Сеть не дала
+ * скачать — бросает {key: "runtime.error.download_failed"}: это держит обновление (повторится с сетью);
+ * прочее (нет места или прав, не распаковалось, нет файлов в архиве) — {skipped: "failed", error}.
  */
 export async function ensureBundledFfmpeg({
-  parts = null, runtime = RUNTIME_DIR, platform = process.platform, target = partTarget(platform), fetchImpl = fetch, gpl = GPL_FILE,
+  parts = null, runtime = RUNTIME_DIR, platform = process.platform, target = partTarget(platform), fetchImpl, gpl = GPL_FILE,
 } = {}) {
   if (!bundledFfmpegMissing({ runtime, platform })) return { skipped: "present" };
   const table = parts ?? packageParts();
   const files = partFiles(table.ffmpeg, target);
   if (!files.length) return { skipped: "unsupported" };
   const work = join(runtime, ".parts-ffmpeg");
-  rmSync(work, { recursive: true, force: true });
   try {
+    rmSync(work, { recursive: true, force: true });
     const unpacked = join(work, "unpacked");
     for (const [url, sha256] of files) {
       const archive = join(work, basename(new URL(url).pathname));
@@ -142,9 +141,10 @@ export async function ensureBundledFfmpeg({
     placeFfmpeg(dir, ffmpegHome(runtime, platform), { runtime, platform, gpl });
     return { installed: ffmpegHome(runtime, platform) };
   } catch (error) {
-    if (error?.key) throw error;
-    return { skipped: "failed", error: String(error?.message ?? error) };
+    const message = String(error?.message ?? error).split(/\r?\n/)[0];
+    if (isNetworkFault(error)) throw Object.assign(new Error(message), { key: "runtime.error.download_failed", params: { error: message } });
+    return { skipped: "failed", error: message };
   } finally {
-    rmSync(work, { recursive: true, force: true });
+    try { rmSync(work, { recursive: true, force: true }); } catch { /* занято — уберёт следующая попытка */ }
   }
 }

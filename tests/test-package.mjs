@@ -17,7 +17,7 @@ import { electronBinary, launcherPlan } from "../install/install-desktop.mjs";
 import { createWithAdmin } from "../install/install.mjs";
 import { removeLaunchers } from "../install/uninstall.mjs";
 import { FFMPEG_FILE, ffmpegNotice, partFiles, placeFfmpeg } from "../tools/build-package.mjs";
-import { signedByMicrosoft } from "../tools/webview2-part.mjs";
+import { signedByMicrosoft } from "../console-core/platform/webview2.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const read = (path) => readFileSync(join(ROOT, path), "utf8").replaceAll("\r\n", "\n");
@@ -122,7 +122,7 @@ test("сборка: у каждой чужой программы адрес htt
   const parts = JSON.parse(read("tools/package-parts.json"));
   const systems = ["win32-x64", "darwin-arm64", "darwin-x64", "linux-x64"];
   for (const [name, part] of Object.entries(parts)) {
-    assert.match(part.base, /^https:\/\/(nodejs\.org|github\.com)\//, name);
+    assert.match(part.base, name === "webview2" ? /^https:\/\/[\w.-]+\.microsoft\.com\// : /^https:\/\/(nodejs\.org|github\.com)\//, name);
     const need = name === "cliclick" ? systems.filter((s) => s.startsWith("darwin")) : name === "tmux" ? systems.slice(1) : name === "webview2" ? ["win32-x64"] : systems;
     for (const system of need) {
       const files = partFiles(part, system);
@@ -228,11 +228,12 @@ test("движок WebView2 в установщике Windows: ставится 
   assert.ok(post.indexOf("if not Ready") < post.indexOf("InstallWebview;") && post.indexOf("InstallWebview;") < post.indexOf("'finish-install.mjs'"), "до обновления: оно проверяет программу окна");
   const { webview2 } = JSON.parse(read("tools/package-parts.json"));
   const [[url, sha256]] = partFiles(webview2, "win32-x64");
-  assert.match(url, new RegExp(`/releases/download/runtime-webview2-${webview2.version.replaceAll(".", "\\.")}/`));
+  assert.match(url, /^https:\/\/[\w.-]+\.microsoft\.com\/.+\/MicrosoftEdgeWebView2RuntimeInstallerX64\.exe$/, "у самой Microsoft: своего выпуска нет");
+  assert.match(iss, /en\.Parts=.*WebView2.*terms/);
+  assert.match(iss, /Result := Result \+ CustomMessage\('Parts'\)/, "условия названы до установки");
   assert.match(sha256, /^[0-9a-f]{64}$/);
-  assert.match(webview2.source, /^https:\/\/[\w.-]+\.microsoft\.com\//);
   assert.ok(signedByMicrosoft("Valid|CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US\r\n"));
-  for (const answer of ["HashMismatch|CN=Microsoft Corporation, O=Microsoft Corporation, C=US", "Valid|CN=O=Microsoft Corporation Ltd, O=Other, C=US", "Valid|CN=x, O=Microsoft Corporation Ltd", "NotSigned|", ""]) assert.ok(!signedByMicrosoft(answer), answer);
+  for (const answer of ["HashMismatch|CN=Microsoft Corporation, O=Microsoft Corporation, C=US", "Valid|CN=O=Microsoft Corporation Ltd, O=Other, C=US", "Valid|CN=x, O=Microsoft Corporation Ltd", "NotSigned|", "", "Valid|CN=\"x, O=Microsoft Corporation, y\", O=Other", "Valid|CN=x|O=Microsoft Corporation"]) assert.ok(!signedByMicrosoft(answer), answer);
 });
 
 test("ffmpeg в установочном файле: закреплённые сборки, только ffmpeg и ffprobe, лицензия рядом, PATH у всех", () => withDir((dir) => {

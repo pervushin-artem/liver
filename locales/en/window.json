@@ -9,6 +9,8 @@
   "settings.window.command": "Terminal command (Ubuntu and Debian):",
   "settings.window.detail": "What the system answered",
   "settings.window.reason.download": "the window program could not be downloaded. Check the internet connection — the panel will try again within an hour.",
+  "settings.window.reason.no_space": "there is not enough disk space for the window program. Free some space — the panel will try again within an hour.",
+  "settings.window.reason.disk": "the window program could not be written to disk: another program, such as an antivirus, is holding the file, or the Liver folder is not writable. The panel will try again within an hour.",
   "settings.window.reason.engine_download": "Microsoft WebView2 could not be downloaded, and without it Windows cannot show pages in the window. Check the internet connection — the panel will try again within an hour.",
   "settings.window.reason.wrong": "the downloaded window program is not the one this version of Liver needs. Update Liver.",
   "settings.window.reason.engine": "this computer lacks the system component that shows pages in the window, and it could not be installed.",

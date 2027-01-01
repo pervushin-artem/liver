@@ -514,6 +514,9 @@ function partsErrorText(error, env) {
   return text.split(/\r?\n/)[0].slice(0, 300);
 }
 
+/** Столько обновление ждёт программу окна: она весит несколько мегабайт. */
+const SHELL_BUDGET_MS = 3 * 60_000;
+
 /**
  * Части версии tag, которые ставит панель: voice-parts.json из этой версии (git show) — его
  * ставит ensureVoice ещё прежним кодом (формат таблицы общий). Таблицы в версии нет — ничего.
@@ -526,12 +529,14 @@ export async function defaultPrepareParts(tag, { env = process.env, git, ensure,
     const runFfmpeg = ensureFfmpeg ?? (await import("./runtime-parts.mjs")).ensureBundledFfmpeg;
     await runFfmpeg({ parts: table });   // не скачалось — бросает: держит обновление, как голос
   }
-  // Программа своей оболочки окна — рядом с нынешней, в папку своего номера. Держит обновление тоже только
-  // «не скачалась»; движок страниц (сотни мегабайт, нужен редко) и негодную программу доделает запуск панели.
+  // Программа своей оболочки окна — рядом с нынешней, в папку своего номера. Обновление она не держит ничем:
+  // Liver открывается и прежним окном, а не вышло сейчас — поставит запуск панели. Движок страниц Windows
+  // (engine) обновление не ставит и не ждёт: он тоже за запуском панели.
   if (table?.shell) {
-    const runShell = ensureShell ?? (await import("./window-shell.mjs")).ensureWindowShell;
-    const shell = await runShell({ parts: table, env });
-    if (shell.reason === "download") throw Object.assign(new Error(shell.detail), { key: "runtime.error.download_failed", params: { error: shell.detail } });
+    try {
+      const runShell = ensureShell ?? (await import("./window-shell.mjs")).ensureWindowShell;
+      await runShell({ parts: table, env, engine: null, signal: AbortSignal.timeout(SHELL_BUDGET_MS) });
+    } catch { /* почему — запишет и скажет запуск панели */ }
   }
   let text;
   try { text = await git(["show", `${tag}:console-core/voice-parts.json`]); } catch { return { skipped: "no-table" }; }
@@ -541,10 +546,10 @@ export async function defaultPrepareParts(tag, { env = process.env, git, ensure,
   // Видеокарту (необязательную) решит запуск новой версии: обновление её не ждёт.
   try { return await runVoice({ env, parts, gpu: { skip: true } }); }
   catch (error) {
-    // Держит обновление только то, что пройдёт само: не скачалось (сеть). Сборка не запустилась
+    // Держит обновление только то, что пройдёт само: не дала сеть. Не тот файл, сборка не запустилась
     // на этой машине, мало места, нет сборки — обновлению не мешает: панель скажет об этом в
     // настройках и повторит при запуске (ensureVoice), а обновления не встанут навсегда.
-    if (error?.key === "voice.error.download_failed") throw error;
+    if (error?.key === "voice.error.download_failed" && error.passing !== false) throw error;
     return { skipped: error?.key ?? "failed" };
   }
 }

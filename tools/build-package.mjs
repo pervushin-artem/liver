@@ -25,7 +25,7 @@ import { portableGitNeedsPrefix, runtimeInBin } from "../console-core/platform/b
 import { consoleHostSupported } from "../console-core/platform/consoles.mjs";
 import { systemTar, tarReadsZip } from "../console-core/platform/programs.mjs";
 import { shellProgramIn } from "../console-core/platform/window-shell.mjs";
-import { assertMicrosoftSigned } from "./webview2-part.mjs";
+import { assertMicrosoftSigned } from "../console-core/platform/webview2.mjs";
 
 // Общие с обновлением (console-core/runtime-parts.mjs): установщик и обновление кладут ffmpeg одинаково.
 export { ffmpegNotice, FFMPEG_FILE };
@@ -76,14 +76,13 @@ async function part(name) {
   return name !== "git" && inside.length === 1 && !inside[0].startsWith("tmux") ? join(dir, inside[0]) : dir;
 }
 
-/** Установщик движка WebView2: своя копия, нет её — та же у Microsoft (sha256 один). С подписью Microsoft. */
+/** Установщик движка WebView2 — у самой Microsoft, по закреплённому адресу; с её подписью. */
 async function webviewInstaller() {
   const [[url, sha256]] = partFiles(parts.webview2);
   const file = await fetched("webview2", url, sha256).catch((error) => {
-    console.warn(`::warning::${error.message}`);
-    return fetched("webview2", parts.webview2.source, sha256);
+    throw new Error(`Установщика WebView2 по закреплённому адресу больше нет, или он другой (${error.message}). Закрепите нынешний: gh workflow run webview2.yml --ref main — и перенесите часть webview2 из итога запуска в tools/package-parts.json (docs/РАЗРАБОТКА.md, «Движок WebView2»).`, { cause: error });
   });
-  assertMicrosoftSigned(file);
+  await assertMicrosoftSigned(file);
   return file;
 }
 

@@ -6,13 +6,13 @@ import { createHash } from "node:crypto";
 import { createReadStream, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
-import { abortError } from "./download.mjs";
+import { abortError, diskFree } from "./download.mjs";
 import { readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
 import { detectHardware, memoryBudget, pickBackend } from "./hardware.mjs";
 import { BUILTIN_TEMPLATE, checkModel, configFile, ENGINE_MARKER, enginesRoot, EXTERNAL_FIELDS, modelCheckFile, readConfigForWrite } from "./model-server/index.mjs";
 import { ownModelId, readGgufInfo, safeModelFile, SOURCE_NAMES } from "./model-import.mjs";
 import {
-  archiveBytes, checkSpace, cleanPartialEngines, defaultFreeBytes, defaultServer, disableModelServer, DOWNLOAD_RETRIES, engineDirName, gb,
+  archiveBytes, checkSpace, cleanPartialEngines, defaultServer, disableModelServer, DOWNLOAD_RETRIES, engineDirName, gb,
   InstallError, keepAwake, localModelsStatus, OVERHEAD_BYTES, readCatalog, recommend, writeServerConfig,
 } from "./model-install-base.mjs";
 import { defaultProbe, installEngineChain } from "./model-install-engine.mjs";
@@ -88,8 +88,8 @@ export function ownModelPlan(hw, rec, { size, info }) {
  */
 export async function useExternalModel({
   env = process.env, catalog = readCatalog(), found, enable = false,
-  hardware = null, detect = detectHardware, platform = process.platform, fetchImpl = fetch, onProgress = () => {}, signal = null,
-  freeBytes = defaultFreeBytes, probe = defaultProbe, awake = keepAwake, server = defaultServer, hash = hashWithProgress,
+  hardware = null, detect = detectHardware, platform = process.platform, fetchImpl, onProgress = () => {}, signal = null,
+  freeBytes = diskFree, probe = defaultProbe, awake = keepAwake, server = defaultServer, hash = hashWithProgress,
   retries = DOWNLOAD_RETRIES, retryDelayMs = 2_000,
 } = {}) {
   const label = { name: String(found?.name ?? ""), source: SOURCE_NAMES[found?.source] ?? "?" };

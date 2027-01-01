@@ -12,7 +12,7 @@ import { test } from "node:test";
 import { killAndWait, removeTestDir } from "./helpers/cleanup.mjs";
 import { tryFileLock } from "../console-core/file-lock.mjs";
 import { systemTar } from "../console-core/platform/programs.mjs";
-import { installWebview, parseWebviewVersion, webviewByInstaller, webviewVersion } from "../console-core/platform/webview2.mjs";
+import { WEBVIEW_SETUP, assertMicrosoftSigned, installWebview, parseWebviewVersion, webviewByInstaller, webviewFolder, webviewVersion } from "../console-core/platform/webview2.mjs";
 import { screenKnown, shellProgramIn, webviewCommand } from "../console-core/platform/window-shell.mjs";
 import { packageParts, partTarget } from "../console-core/runtime-parts.mjs";
 import { SHELL_REASONS, checkShell, ensureWindowShell, retryLater, windowShellStatus } from "../console-core/window-shell.mjs";
@@ -122,32 +122,67 @@ test("экрана не видно — программа стоит непро�
   assert.equal(calls.length, 1);
 }));
 
-test("движок страниц: нет — ставится своей копией, нет и её — от Microsoft; не встал — сам второй раз не качается", () => withWorld(async ({ home, files, calls, net, table, ensure }) => {
-  const installer = Buffer.from("webview2");
-  const webview2 = { version: "5.0", base: "https://own.test/", source: "https://microsoft.test/w.exe", [partTarget()]: ["w.exe", sha(installer)] };
-  const parts = table("1.0.0", { webview2 });
-  const engine = { byLiver: () => true, installed: null, runs: 0, works: false, version: async () => engine.installed };
-  engine.install = async (file) => {
-    engine.runs += 1;
-    assert.equal(readFileSync(file, "utf8"), "webview2");
-    if (!engine.works) throw new Error("exit code 7");
-    engine.installed = "5.0";
-  };
-  files.set("https://microsoft.test/w.exe", installer);
-  const failed = await ensure(parts, { engine });
-  assert.deepEqual([failed.reason, failed.detail, retryLater(failed)], ["engine", "exit code 7", false]);
-  assert.deepEqual(calls.slice(-2), ["https://own.test/w.exe", "https://microsoft.test/w.exe"]);
+test("движок страниц: загрузчик Microsoft ставится только с его подписью; не встал — сам пробует через сутки", () => withWorld(async ({ home, files, calls, net, table, ensure }) => {
+  const parts = table("1.0.0");
+  const log = [];
+  const engine = { byLiver: () => true, installed: null, signed: false, works: false, version: async () => engine.installed };
+  engine.folder = async (root) => mkdtempSync(join(root, "Liver-WebView2-"));
+  engine.verify = async (file) => { log.push(["verify", readFileSync(file, "utf8")]); if (!engine.signed) throw new Error("not signed by Microsoft"); };
+  engine.install = async (file) => { log.push(["install", readFileSync(file, "utf8")]); if (!engine.works) throw new Error("exit code 7"); engine.installed = "5.0"; };
+  let clock = 1_000_000;
+  const now = () => clock;
+  files.set(WEBVIEW_SETUP.url, Buffer.from("webview2"));
+  const unsigned = await ensure(parts, { engine, now });
+  assert.deepEqual([unsigned.reason, retryLater(unsigned), log], ["engine", false, [["verify", "webview2"]]], "чужой файл не запускается");
+  assert.ok(!readdirSync(home).some((name) => name.startsWith("Liver-WebView2-")), "загрузчика не осталось");
   const before = calls.length;
-  assert.equal((await ensure(parts, { engine })).detail, "exit code 7", "причина та же");
-  assert.equal((await ensure(parts, { engine })).reason, "engine");
-  assert.deepEqual([calls.length, engine.runs], [before, 1]);
+  assert.match((await ensure(parts, { engine, now })).detail, /not signed/, "причина та же");
+  assert.match((await ensure(parts, { engine, now })).detail, /not signed/);
+  assert.equal(calls.length, before, "сутки не прошли");
+  engine.signed = true;
+  clock += 25 * 3600_000;
+  const failed = await ensure(parts, { engine, now });
+  assert.deepEqual([failed.reason, failed.detail], ["engine", "exit code 7"]);
   net.online = false;
-  const offline = await ensure(parts, { engine, fresh: true });
+  const offline = await ensure(parts, { engine, now, fresh: true });
   assert.deepEqual([offline.reason, retryLater(offline)], ["engine_download", true]);
   net.online = true;
   engine.works = true;
-  assert.equal((await ensure(parts, { engine, fresh: true })).state, "ready");
-  assert.deepEqual(readdirSync(home).sort(), ["1.0.0", "1.0.0.json"], "установщика не осталось");
+  assert.equal((await ensure(parts, { engine, now, fresh: true })).state, "ready");
+  assert.deepEqual(readdirSync(home).sort(), ["1.0.0", "1.0.0.json"]);
+}));
+
+test("узнать, есть ли движок, не дали — он не ставится: годится ли программа, скажет её проверка", () => withWorld(async ({ table, ensure }) => {
+  const engine = { byLiver: () => true, version: async () => { throw new Error("registry"); }, folder: () => assert.fail("не ставить") };
+  assert.equal((await ensure(table("1.0.0"), { engine })).state, "ready");
+}));
+
+test("обновление панели: движка не касается; программа, которой его не хватило, ждёт проверки при запуске", () => withWorld(async ({ home, table, ensure, status }) => {
+  const parts = table("1.0.0");
+  const noEngineHere = async () => { throw Object.assign(new Error("no web engine"), { reason: "engine" }); };
+  assert.equal((await ensure(parts, { engine: null, check: noEngineHere })).state, "unchecked");
+  assert.equal(status(parts).state, "unchecked");
+  assert.ok(existsSync(shellProgramIn(join(home, "1.0.0"))));
+}));
+
+test("отмена и срок: доставка сворачивается, о программе ничего не записано, архив цел", () => withWorld(async ({ home, table, ensure }) => {
+  const parts = table("1.0.0");
+  const stop = new AbortController();
+  const check = (program, part, { signal }) => { stop.abort(); return signal.aborted ? Promise.reject(signal.reason) : READY; };
+  const result = await ensure(parts, { check, signal: stop.signal });
+  assert.deepEqual([result, retryLater(result)], [{ state: "cancelled" }, false]);
+  assert.deepEqual(readdirSync(home), ["liver-shell-1.0.0-test.tar.gz"]);
+  const silent = await ensure(table("2.0.0"), { fetchImpl: () => new Promise(() => {}), signal: AbortSignal.timeout(50) });
+  assert.deepEqual(silent, { state: "cancelled" });
+}));
+
+test("не хватает места или диск не даёт записать — своя причина, и панель повторит", () => withWorld(async ({ home, table, ensure }) => {
+  const full = await ensure(table("1.0.0"), { freeBytes: () => 1000 });
+  assert.deepEqual([full.reason, retryLater(full)], ["no_space", true]);
+  const parts = table("1.1.0");
+  mkdirSync(join(home, `${parts.shell[partTarget()][0]}.part`, "busy"), { recursive: true }); // писать некуда: на месте файла папка
+  const busy = await ensure(parts, { fetchImpl: async () => new Response("x") });
+  assert.deepEqual([busy.reason, retryLater(busy)], ["disk", true], JSON.stringify(busy));
 }));
 
 test("новый номер встаёт рядом; прежний убирает запуск панели, но не из-под работающей программы", () => withWorld(async ({ home, table, ensure }) => {
@@ -209,11 +244,13 @@ test("WebView2: версия — из реестра для всех и для �
   assert.equal(parseWebviewVersion(answer("159.0.4402.78").stdout), "159.0.4402.78");
   for (const none of ["", "0.0.0.0"]) assert.equal(parseWebviewVersion(answer(none).stdout), null);
   const missing = Object.assign(new Error("нет ключа"), { code: 1 });
-  const registry = (machine, user) => async (_program, args) => { const found = args[1].startsWith("HKLM") ? machine : user; if (found instanceof Error) throw found; return answer(found); };
+  const windows = { stdout: "    ProgramFilesDir    REG_SZ    C:\\Program Files\r\n" };
+  const registry = (machine, user, rest = windows) => async (_program, args) => { if (args.includes("ProgramFilesDir")) { if (rest instanceof Error) throw rest; return rest; } const found = args[1].startsWith("HKLM") ? machine : user; if (found instanceof Error) throw found; return answer(found); };
   assert.equal(await webviewVersion({ exec: registry("1.2.3.4", missing) }), "1.2.3.4");
   assert.equal(await webviewVersion({ exec: registry(missing, "1.2.3.5") }), "1.2.3.5");
   assert.equal(await webviewVersion({ exec: registry(missing, missing) }), null);
   await assert.rejects(webviewVersion({ exec: registry(Object.assign(new Error("x"), { code: "ENOENT" }), missing) }), "не узнал — не «нет»");
+  await assert.rejects(webviewVersion({ exec: registry(missing, missing, missing) }), /registry/, "reg.exe запрещён политикой: тот же код 1, но это не «нет»");
   const asked = [];
   const exec = (error) => async (file, args) => { asked.push([file, ...args]); if (error) throw error; };
   assert.equal(await installWebview("w.exe", { exec: exec(Object.assign(new Error("x"), { code: 5 })), version: async () => "1.2" }), "1.2");
@@ -221,7 +258,26 @@ test("WebView2: версия — из реестра для всех и для �
   await assert.rejects(installWebview("w.exe", { exec: exec(Object.assign(new Error("x"), { code: 5 })), version: async () => null }), /exit code 5/);
 });
 
-test("настоящий реестр этой Windows отвечает без ошибки", { skip: webviewByInstaller() ? false : "только Windows" }, async () => {
+const windowsOnly = { skip: webviewByInstaller() ? false : "только Windows" };
+
+test("папка загрузчика: с правами администратора — в Program Files по реестру, без них — рядом с программой окна", windowsOnly, async () => {
+  const root = mkdtempSync(join(tmpdir(), "liver-webview-folder-"));
+  try {
+    const files = join(root, "Program Files");
+    mkdirSync(files);
+    const exec = async () => ({ stdout: `    ProgramFilesDir    REG_SZ    ${files}\r\n` });
+    assert.equal(dirname(await webviewFolder(root, { exec, elevated: true })), files);
+    assert.equal(dirname(await webviewFolder(root, { exec, elevated: false })), root);
+  } finally { removeTestDir(root); }
+});
+
+test("подпись: программа Microsoft проходит, чужая — нет", windowsOnly, async () => {
+  const system = join(process.env.SystemRoot, "System32");
+  await assert.rejects(assertMicrosoftSigned(process.execPath), /not signed by Microsoft/);
+  await assertMicrosoftSigned(join(system, "WindowsPowerShell", "v1.0", "powershell.exe"));
+});
+
+test("настоящий реестр этой Windows отвечает без ошибки", windowsOnly, async () => {
   const version = await webviewVersion();
   assert.ok(version === null || /^\d+(\.\d+)+$/.test(version), String(version));
 });
@@ -257,23 +313,39 @@ test("панель: ставит при запуске, без сети повт
   const route = (method, path) => panel.routes.find(([m, re]) => m === method && re.test(path))[2];
   panel.start();
   assert.ok(route("GET", "/api/window")().working);
-  await panel.forUpdate.hold();
-  assert.deepEqual(world.asked, [{ fresh: false, clean: true }]);
+  const settled = async () => { while (route("GET", "/api/window")().working) await new Promise((later) => { setTimeout(later, 5); }); };
+  const asked = () => world.asked.map(({ signal, ...options }) => options);
+  await settled();
+  assert.deepEqual(asked(), [{ fresh: false, clean: true }]);
   assert.equal(world.later.length, 1, "нет сети — повтор");
   assert.deepEqual(route("GET", "/api/window")(), { state: "failed", working: false, reason: "download", detail: "offline", command: null });
   world.updating = true;
   world.later.pop()();
-  assert.equal(panel.forUpdate.hold(), null, "идёт обновление — оно ставит само");
+  await panel.forUpdate.hold();
+  assert.equal(world.asked.length, 1, "идёт обновление — оно ставит само");
   world.updating = false;
   world.result = { state: "failed", reason: "library", detail: "x" };
   panel.forUpdate.resume();
-  await panel.forUpdate.hold();
+  await settled();
   assert.equal(world.asked.length, 2);
   assert.equal(world.later.length, 0, "не из-за сети — сам не повторяет");
   assert.equal(route("GET", "/api/window")().command, webviewCommand("linux"));
   assert.ok(route("POST", "/api/window/check")().working);
-  await panel.forUpdate.hold();
-  assert.deepEqual(world.asked.at(-1), { fresh: true, clean: true });
+  await settled();
+  assert.deepEqual(asked().at(-1), { fresh: true, clean: true });
+  // Идущую доставку обновление отменяет; не встало — она начинается снова, хотя прежняя ещё сворачивалась.
+  let end = null;
+  windowShell.ensure = (options) => { world.asked.push(options); return new Promise((done) => { end = done; options.signal.addEventListener("abort", () => done({ state: "cancelled" })); }); };
+  route("POST", "/api/window/check")();
+  const before = world.asked.length;
+  const held = panel.forUpdate.hold();
+  assert.ok(world.asked.at(-1).signal.aborted);
+  panel.forUpdate.resume();
+  await held;
+  while (world.asked.length === before) await new Promise((later) => { setTimeout(later, 5); });
+  assert.ok(!world.asked.at(-1).signal.aborted);
+  end({ state: "ready" });
+  await settled();
   world.result = { state: "failed", reason: "unknown-to-this-version" };
   assert.equal(route("GET", "/api/window")().reason, "failed");
   world.result = { state: "ready", engine: "1" };
