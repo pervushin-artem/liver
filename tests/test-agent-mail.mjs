@@ -2,7 +2,7 @@
 // сообщение доходит (очередь таймеров, роутер — в личку владельца, Codex — пробуждение
 // моста), спящего будят, лимит в час, команда агента timers.mjs send / agents.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { bytesRead } from "./helpers/fs-fault.mjs";
@@ -10,8 +10,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { promisify } from "node:util";
 
-import { MAIL_LIMITS, listColleagues, mailLogFile, mailSentSince, readMailLog, sendAgentMessage } from "../console-core/agent-mail.mjs";
+import { MAIL_LIMITS, listColleagues, mailLogFile, mailSentSince, sendAgentMessage } from "../console-core/agent-mail.mjs";
 import {
   OPERATOR_CHAT, addTimer, chatsOfEvents, formatPrompt, listStartRequests, readInbox, verifyEvent, agentKey, writePanelState, listenerFile,
 } from "../console-core/timers.mjs";
@@ -20,6 +21,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const CLI = join(root, "console-core", "timers.mjs");
 const agent = (id, extra = {}) => ({ kind: "agent", agentId: id, ...extra });
 const T0 = new Date("2026-12-08T10:00:00.000Z");
+const mailLog = (env) => readFileSync(mailLogFile(env), "utf8").trim().split("\n").map((line) => JSON.parse(line));
 
 function sandbox() {
   const dir = mkdtempSync(join(tmpdir(), "ac-mail-"));
@@ -64,7 +66,7 @@ test("сообщение коллеге: подписанное событие �
     assert.doesNotMatch(prompt, /Таймер/);
     // Роутер чатов кладёт его в личку владельца, а не отвергает как «чат неизвестен».
     assert.equal(chatsOfEvents("cook", [event], env).get(event.id), OPERATOR_CHAT);
-    const log = readFileSync(mailLogFile(env), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const log = mailLog(env);
     assert.deepEqual([log[0].from, log[0].to, log[0].project], ["buyer", "cook", "life"]);
   } finally { done(); }
 });
@@ -117,6 +119,22 @@ test("лимит считается и через прежнюю часть жу
     assert.equal(sent, MAIL_LIMITS.perHour);
     assert.ok(read <= 128 * 1024, `прочитано ${read}`);
     assert.throws(() => sendAgentMessage({ to: "cook", text: "ещё" }, { env, caller: agent("buyer"), now: T0 }), { key: "mail.error.rate" });
+  } finally { done(); }
+});
+
+test("два письма одного агента разом: место в пределе одно — уходит одно, второе — отказ, а не сверх предела", async () => {
+  const { dir, env, done } = sandbox();
+  try {
+    const now = Date.now();
+    const letter = `${JSON.stringify({ at: new Date(now - 60_000).toISOString(), id: "m", project: "life", from: "buyer", to: "cook", status: "queued", text: "x" })}\n`;
+    mkdirSync(dirname(mailLogFile(env)), { recursive: true });
+    writeFileSync(mailLogFile(env), letter.repeat(MAIL_LIMITS.perHour - 1));
+    const marks = join(dir, "marks");
+    mkdirSync(marks);
+    const send = async (name, other) => (await promisify(execFile)(process.execPath, [join(root, "tests", "fixtures", "mail-sender.mjs"), marks, name, other], { env, windowsHide: true, timeout: 60_000 })).stdout;
+    const results = await Promise.all([send("one", "two"), send("two", "one")]);
+    assert.deepEqual(results.sort(), ["mail.error.rate", "offline"]);
+    assert.equal(mailSentSince("buyer", now - 3600_000, env), MAIL_LIMITS.perHour);
   } finally { done(); }
 });
 
@@ -193,7 +211,7 @@ test("сообщение агенту другого проекта: доход�
     const prompt = formatPrompt([event]);
     assert.match(prompt, /^\[Сообщение от агента панели\] Пишет «Закупки» \(buyer\), агент другого проекта — «Дом»:/);
     assert.match(prompt, /другой агент панели, а не владелец/);
-    assert.ok(readMailLog(env).some((m) => m.from === "buyer" && m.to === "boss"), "в журнале");
+    assert.ok(mailLog(env).some((m) => m.from === "buyer" && m.to === "boss"), "в журнале");
   } finally { done(); }
 });
 
@@ -213,7 +231,7 @@ test("изолированный проект («только свои файл�
       assert.deepEqual(listColleagues({ env, caller: agent("buyer") }).agents.map((a) => a.id).sort(), ["artist", "cook", "off"]);
       assert.equal(sendAgentMessage({ to: "cook", text: "свой проект" }, { env, caller: agent("buyer"), now: T0 }).to, "cook");
     }
-    assert.ok(!readMailLog(env).some((m) => m.to === "boss" || m.from === "boss"), "отказ не пишется в журнал как сообщение");
+    assert.ok(!mailLog(env).some((m) => m.to === "boss" || m.from === "boss"), "отказ не пишется в журнал как сообщение");
   } finally { done(); }
 });
 

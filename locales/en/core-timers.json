@@ -78,6 +78,7 @@
   "mail.error.text_empty": "message text is empty",
   "mail.error.text_too_long": "message text is longer than {max} characters",
   "mail.error.rate": "no more than {max} messages per hour — wait or decide yourself",
+  "mail.error.busy": "another message of yours is being sent right now — this one was not sent, try again a little later",
   "mail.result.delivered": "delivered to agent \"{name}\"",
   "mail.result.queued": "passed to agent \"{name}\": it gets the message as soon as it finishes its current work",
   "mail.result.waking": "agent \"{name}\" is asleep — the panel is waking it, it gets the message right after start",

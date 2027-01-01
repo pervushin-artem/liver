@@ -17,7 +17,8 @@
 // проектов: агентам проекта с «только свои файлы» другие проекты не пишут, и они другим
 // тоже — projectClosed в isolation.mjs); сессия чужого чата
 // (не лички владельца) писать не может; не больше MAIL_LIMITS.perHour сообщений в час
-// от одного агента — два агента не зациклятся в вечной переписке. Коллега — не
+// от одного агента — два агента не зациклятся в вечной переписке; счёт, доставка
+// и запись — под замком отправителя, предел держится и у писем, отправленных разом. Коллега — не
 // владелец: это сказано в самом сообщении. Каждое сообщение пишется в журнал
 // timers\mail.jsonl (каталог консоли агентам закрыт), а владелец видит его в Telegram в
 // чатах обоих агентов: отправители зовут sendAgentMessageShown (agent-mail-copy.mjs).
@@ -32,6 +33,7 @@ import { engineOf, knownEngine } from "./engines.mjs";
 import { TextError, translator } from "./i18n.mjs";
 import { configPath, consoleHome } from "./paths.mjs";
 import { timerCommand } from "./agent-session.mjs";
+import { withFileLock } from "./file-lock.mjs";
 import { foreignOrigin, hasForeign, provenanceLine } from "./foreign-log.mjs";
 import { appendLog, linesFromEnd } from "./log-file.mjs";
 import { projectClosed } from "./isolation.mjs";
@@ -75,11 +77,6 @@ function* newestMail(env) {
     try { entry = JSON.parse(line); } catch { continue; } // оборванная строка
     if (entry) yield entry;
   }
-}
-
-/** Весь журнал по порядку записи; нет или не читается — пусто. */
-export function readMailLog(env = process.env) {
-  try { return [...newestMail(env)].reverse(); } catch { return []; }
 }
 
 /** Сколько писем агент отправил позже since (мс). Журнал только дописывается — дальше первого письма старше since не читаем. */
@@ -149,9 +146,6 @@ export function sendAgentMessage({ to: toId, text: rawText }, { env = process.en
   if (config && projectClosed(config, from.project, to.project)) throw new TextError("mail.error.isolated", { id: to.id });
   if (!to.enabled) throw new TextError("mail.error.disabled", { id: to.id });
   const text = cleanText(rawText);
-  const hourAgo = now.getTime() - 60 * 60_000;
-  if (mailSentSince(from.id, hourAgo, env) >= MAIL_LIMITS.perHour) throw new TextError("mail.error.rate", { max: MAIL_LIMITS.perHour });
-
   const adapter = adapterSet[knownEngine(to.engine)?.harness ?? to.engine]; // адаптер — ведущего: local доставляется как Codex
   if (!adapter) throw new TextError("mail.error.no_agent", { id: to.id });
   const event = {
@@ -161,14 +155,20 @@ export function sendAgentMessage({ to: toId, text: rawText }, { env = process.en
     scheduledFor: now.toISOString(), createdAt: now.toISOString(),
   };
   const where = adapter.status(to, env, now);
-  adapter.deliver(to, event, env);
-  let status;
-  if (where.state === "sleeping") { requestStart(to.id, env, now); status = "waking"; }
-  else if (where.state === "offline") status = "offline";
   // Очередь ящика панели (timerInbox) — «в очереди», расписание моста — «передано».
-  else status = engineOf(to.engine).timerInbox ? "queued" : "delivered";
+  const status = where.state === "sleeping" ? "waking"
+    : where.state === "offline" ? "offline"
+      : engineOf(to.engine).timerInbox ? "queued" : "delivered";
 
-  recordMail(env, { at: now.toISOString(), id: event.id, project: from.project, from: from.id, to: to.id, status, text, ...(hasForeign(marked) ? { origin: marked } : {}) });
+  // Счёт за час, доставка и запись — одним делом: два письма одного агента разом (несколько сессий
+  // чатов, команды подряд) иначе оба увидели бы место в пределе. Предел — у отправителя, и замок его же:
+  // другие агенты не ждут.
+  withFileLock(join(timersDir(env), `mail-${from.id}.lock`), () => {
+    if (mailSentSince(from.id, now.getTime() - 60 * 60_000, env) >= MAIL_LIMITS.perHour) throw new TextError("mail.error.rate", { max: MAIL_LIMITS.perHour });
+    adapter.deliver(to, event, env);
+    if (status === "waking") requestStart(to.id, env, now);
+    recordMail(env, { at: now.toISOString(), id: event.id, project: from.project, from: from.id, to: to.id, status, text, ...(hasForeign(marked) ? { origin: marked } : {}) });
+  }, { busy: () => new TextError("mail.error.busy") });
   return { status, from: from.id, to: to.id, name: to.purpose, text, eventId: event.id };
 }
 
