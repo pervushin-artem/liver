@@ -6,6 +6,7 @@ import { link, mkdir, open, readFile, rename, rmdir, unlink } from "node:fs/prom
 import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { isTransientFsRefusal } from "../console-core/platform/files.mjs";
 import {
   TelegramReceiptLockCorruptError, TelegramReceiptLockTimeoutError, TelegramReceiptStateError, isPlainObject,
 } from "./telegram-receipt-common.mjs";
@@ -37,12 +38,7 @@ async function withInterprocessMutex(storeFile, task, options) {
 // A name another process has just deleted stays "delete pending" for a moment on
 // Windows: touching it fails with one of these codes instead of EEXIST/ENOENT.
 // That is contention, so wait within the normal deadline. Elsewhere the same codes
-// are real permission errors. (The same rule for console-core: isLockContention in
-// fsutil.mjs; the bridge may be copied out of the repository, so no import.)
-function isWindowsTransient(error) {
-  return process.platform === "win32" && ["EPERM", "EBUSY", "EACCES"].includes(error?.code);
-}
-
+// are real permission errors (isTransientFsRefusal).
 async function acquireInterprocessMutex(storeFile, {
   lockTimeoutMs,
   lockPollMs,
@@ -77,7 +73,7 @@ async function acquireInterprocessMutex(storeFile, {
     } catch (error) {
       await handle?.close().catch(() => {});
       await unlink(candidate).catch(() => {});
-      if (isWindowsTransient(error)) lastTransient = error;
+      if (isTransientFsRefusal(error)) lastTransient = error;
       else if (error?.code !== "EEXIST") throw error;
       else lastTransient = undefined;
     }
@@ -108,7 +104,7 @@ async function reapDeadMutex(lockFile, { isProcessAlive }) {
   try {
     await mkdir(reaperDirectory);
   } catch (error) {
-    if (error?.code === "EEXIST" || isWindowsTransient(error)) return false;
+    if (error?.code === "EEXIST" || isTransientFsRefusal(error)) return false;
     throw error;
   }
 
@@ -118,7 +114,7 @@ async function reapDeadMutex(lockFile, { isProcessAlive }) {
       owner = await readMutexOwner(lockFile);
     } catch (error) {
       if (error?.code === "ENOENT") return true;
-      if (isWindowsTransient(error)) return false;
+      if (isTransientFsRefusal(error)) return false;
       throw error;
     }
     if (await receiptOwnerIsAlive(owner.pid, isProcessAlive)) return false;
@@ -131,7 +127,7 @@ async function reapDeadMutex(lockFile, { isProcessAlive }) {
       await rename(lockFile, quarantine);
     } catch (error) {
       if (error?.code === "ENOENT") return true;
-      if (isWindowsTransient(error)) return false;
+      if (isTransientFsRefusal(error)) return false;
       throw error;
     }
     await unlinkWithWindowsRetries(quarantine, DEFAULT_LOCK_POLL_MS);
@@ -176,7 +172,7 @@ async function readMutexOwnerWithWindowsRetries(lockFile, retryDelayMs) {
     try {
       return await readMutexOwner(lockFile);
     } catch (error) {
-      if (!isWindowsTransient(error) || attempt === 6) throw error;
+      if (!isTransientFsRefusal(error) || attempt === 6) throw error;
       await delay(Math.max(1, retryDelayMs));
     }
   }
@@ -212,18 +208,6 @@ async function rmdirWithWindowsRetries(directory, retryDelayMs) {
     }
   }
   throw lastError;
-}
-
-export async function processIsAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    if (error?.code === "ESRCH") return false;
-    // EPERM means the process exists but cannot be signalled. Unknown probe
-    // failures are also fail-closed: a possibly-live owner is never reaped.
-    return true;
-  }
 }
 
 export async function receiptOwnerIsAlive(pid, isProcessAlive) {

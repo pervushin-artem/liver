@@ -16,11 +16,10 @@ import { constants as osConstants, setPriority } from "node:os";
 import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { AUDIO_INPUT_ARGS } from "../console-core/media-input.mjs";
+import { bundledPath } from "../console-core/platform/bundled.mjs";
+import { pidAlive } from "../console-core/platform/processes.mjs";
 import { childEnv } from "./child-env.mjs";
-
-// Мост бывает скопирован без console-core: тогда ffmpeg ищется по PATH как есть, а защита входа — своя копия.
-const { AUDIO_INPUT_ARGS } = await import("../console-core/media-input.mjs").catch(() => ({ AUDIO_INPUT_ARGS: ["-protocol_whitelist", "file", "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,ogg,aac,mp3,wav,flac"] }));
-const bundledPath = await import("../console-core/platform/bundled.mjs").then((m) => m.bundledPath, () => (path) => path);
 
 export const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "transcribe_voice.py");
 export const TIMEOUT_MS = 10 * 60 * 1000;
@@ -235,8 +234,6 @@ function runText(program, args, { cwd, env, extra = {}, timeoutMs, missing, low 
 
 // --- замок: одна расшифровка на машине --------------------------------------------------------
 
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
-
 /** Взять замок (файл с pid и временем). Устаревший — у мёртвого процесса или старше staleMs. */
 export async function takeLock(file, { waitMs = TIMEOUT_MS, staleMs = TIMEOUT_MS + 60_000, pollMs = 300, now = Date.now } = {}) {
   const until = now() + waitMs;
@@ -253,7 +250,7 @@ export async function takeLock(file, { waitMs = TIMEOUT_MS, staleMs = TIMEOUT_MS
     let held = null;
     try { held = JSON.parse(readFileSync(file, "utf8")); } catch { /* пишется прямо сейчас или испорчен */ }
     const age = held?.at ? now() - held.at : (() => { try { return now() - statSync(file).mtimeMs; } catch { return 0; } })();
-    if ((held?.pid && !alive(held.pid)) || age > staleMs) { rmSync(file, { force: true }); continue; }
+    if ((held?.pid && !pidAlive(held.pid)) || age > staleMs) { rmSync(file, { force: true }); continue; }
     if (now() >= until) throw new Error("расшифровка занята другим голосовым дольше обычного");
     await new Promise((ok) => setTimeout(ok, pollMs));
   }

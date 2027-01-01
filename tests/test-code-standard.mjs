@@ -326,13 +326,8 @@ test("храповик: рост и новый файл — нарушение, 
 // решением не считается — это подача системы для проверок. Число на файл только уменьшается:
 // решение перенесли в platform/ — уменьшить число. Источник списка — аудит кода (P1, H).
 const PLATFORM_DECISIONS = new Map(Object.entries({
-  // Мост Codex на Windows бывает скопирован старым лаунчером без console-core: эти модули
-  // ничего из ядра не берут (child-env.mjs, ветка Windows замка экземпляра), а распознавание
-  // голоса берёт ядро только по месту, с запасным значением.
+  // Замок экземпляра: канал Windows или сокет; распознавание голоса: имена программ.
   "codex-bridge/bridge-instance-lease.mjs": 1,
-  "codex-bridge/child-env.mjs": 1,
-  "codex-bridge/telegram-receipt-lock.mjs": 1,
-  "codex-bridge/transcribe-voice.mjs": 1,
   "codex-bridge/voice-transcriber.mjs": 2,
   // paths.mjs грузит обновление прежних версий (console-host/runtime.mjs → consoleHome): новое
   // имя из прежнего platform/paths.mjs в его процессе было бы ошибкой загрузки.
@@ -569,15 +564,12 @@ test("адрес метода Bot API (/bot${токен}) собирает то�
 // Исключения — списками с причиной, только сокращаются; лишняя запись — тоже красное.
 const HELPER_HOMES = { readJson: "console-core/fsutil.mjs", pidAlive: "console-core/platform/processes.mjs" };
 const HELPER_COPIES = [
-  { file: "codex-bridge/telegram-receipt-lock.mjs", name: "processIsAlive", why: "хранилище квитанций моста не импортирует ядро (мост копирует к себе старый лаунчер); смысл тот же: мёртв только ESRCH" },
   { file: "tests/test-workspace-trust.mjs", name: "readJson", why: "тест нарочно разбирает .claude.json без снятия BOM: метка в файле для Claude — тоже провал" },
 ];
 const JSON_READER_COPIES = [
   { file: "console-core/voice-gpu.mjs", why: "readMark: третий ответ «broken» (испорчена отметка) — не null и не исключение" },
 ];
 const LIVENESS_COPIES = [
-  { file: "codex-bridge/telegram-receipt-lock.mjs", why: "processIsAlive — см. HELPER_COPIES" },
-  { file: "codex-bridge/voice-transcriber.mjs", why: "замок расшифровки: модуль грузится и без console-core (мост копирует к себе старый лаунчер), ядро — только импортом по месту с запасной копией" },
   { file: "console-core/model-server/engine.mjs", why: "reapEngine: проба и сверка командной строки в одном try — вышел, значит снимать нечего" },
   { file: "console-core/service/real.mjs", why: "realProcesses.exists: EPERM здесь — «не наш» (номер выдан заново процессу другого пользователя), а не «жив»" },
 ];

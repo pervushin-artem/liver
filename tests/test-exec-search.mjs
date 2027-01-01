@@ -29,7 +29,7 @@ test("каждый модуль, который запускает програ�
   assert.ok(launching.length > 12, `найдено ${launching.length}`);
   for (const path of launching) {
     const text = readFileSync(join(ROOT, path), "utf8");
-    // Мост Codex бывает скопирован без console-core: у него это делает child-env.mjs.
+    // Мост Codex запускает программы только с childEnv: защиту включает child-env.mjs.
     if (path.startsWith("codex-bridge/")) assert.match(text, /from "\.\/child-env\.mjs"/, path);
     else assert.match(text, /^import .*"[./]+(console-core\/)?(platform\/)?exec-search\.mjs";/m, path);
     // Системные программы Windows — только полным путём.

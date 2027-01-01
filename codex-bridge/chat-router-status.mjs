@@ -15,16 +15,13 @@ import { join } from "node:path";
 import { stripBom, writeFileAtomic } from "../console-core/fsutil.mjs";
 import { isChatKey } from "../console-core/telegram-gate.mjs";
 
-/** Состояния чата — коды console-core/agent-states.json; порядок — от худшего к лучшему. */
-export const CHAT_STATES = Object.freeze(["isolation-blocked", "loop-paused", "limit", "working", "queued", "idle", "sleeping"]);
-
 export const STATUS_REFRESH_MS = 10_000;
 
 /** Файл статуса: <state>/router/status.json (routerStatusPath для движков под мостом Codex). */
 export const chatStatusFile = (stateDir) => join(stateDir, "router", "status.json");
 
 /**
- * Состояние одного чата по его слоту. slot — { key, threadId, activeTurn, blocked, limit };
+ * Состояние одного чата по его слоту — код console-core/agent-states.json. slot — { key, threadId, activeTurn, blocked, limit };
  * queued — сколько сообщений чата ждёт; paused — пауза петли ботов; limitOn — лимит подписки
  * ещё действует.
  */

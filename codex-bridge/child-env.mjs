@@ -4,20 +4,8 @@
 // команда печатала токен (исполнением, Codex 0.166, Windows, 30.11.2026), и шифрование
 // token.dpapi ничего не давало. Поэтому мост забирает токен и сразу удаляет переменную,
 // а окружение дочерних программ очищает ещё раз.
-//
-// Модуль без зависимостей: старый лаунчер копирует мост в свой каталог.
 
-// Программы Windows не ищутся в текущей папке: подложенная туда запустилась бы вне песочницы
-// (подробно — console-core/platform/exec-search.mjs). Действует на весь мост и наследуется.
-if (process.platform === "win32") process.env.NoDefaultCurrentDirectoryInExePath = "1";
-
-/**
- * cmd.exe полным путём. Проверки песочницы исполняются в рабочей папке агента, и
- * подложенный туда cmd.exe мог бы подделать их результат.
- */
-export function windowsCmd(env = process.env) {
-  return `${env.SystemRoot || env.windir || "C:\\Windows"}\\System32\\cmd.exe`;
-}
+import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке: действует на весь мост и наследуется
 
 // Имена переменных Windows не различают регистр, поэтому сравнение без него.
 const isBotToken = (name) => name.toUpperCase() === "TELEGRAM_BOT_TOKEN";

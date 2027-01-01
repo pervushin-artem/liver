@@ -19,8 +19,6 @@ export {
 export { TELEGRAM_ALBUM_REPLY_TOOL, executeTelegramAlbumReply } from "./telegram-album-reply.mjs";
 export { deliverPendingFiles } from "./telegram-pending-files.mjs";
 
-export const TELEGRAM_FILE_REPLY_TOOL_VERSION = "telegram-file-reply-v3";
-
 // Dynamic app-server tool. Unlike a final response attachment, this call blocks
 // until Telegram has acknowledged one concrete file message. Keeping the
 // contract to one file makes the caption-to-file relationship unambiguous.

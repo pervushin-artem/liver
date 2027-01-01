@@ -8,10 +8,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
+import { pidAlive } from "../console-core/platform/processes.mjs";
 import {
   TelegramReceiptCollisionError, TelegramReceiptStateError, TelegramReceiptStoreCorruptError, clone, isPlainObject, stableJson,
 } from "./telegram-receipt-common.mjs";
-import { DEFAULT_LOCK_POLL_MS, DEFAULT_LOCK_TIMEOUT_MS, enqueueFile, processIsAlive, receiptOwnerIsAlive } from "./telegram-receipt-lock.mjs";
+import { DEFAULT_LOCK_POLL_MS, DEFAULT_LOCK_TIMEOUT_MS, enqueueFile, receiptOwnerIsAlive } from "./telegram-receipt-lock.mjs";
 
 // Ошибки и общее — telegram-receipt-common.mjs, межпроцессный замок — telegram-receipt-lock.mjs;
 // снаружи их по-прежнему берут отсюда.
@@ -75,7 +76,7 @@ export class TelegramFileReceiptStore {
     fileName = STORE_BASENAME,
     lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS,
     lockPollMs = DEFAULT_LOCK_POLL_MS,
-    isProcessAlive = processIsAlive,
+    isProcessAlive = pidAlive,
   } = {}) {
     if (typeof stateDir !== "string" || !stateDir.trim()) throw new TypeError("stateDir is required");
     if (typeof now !== "function") throw new TypeError("now must be a function");

@@ -3,6 +3,10 @@ import { mkdir, realpath } from "node:fs/promises";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
 
+import { foldPathCase } from "../console-core/platform/paths.mjs";
+import { acquirePosixLease, defaultRunDir } from "../console-core/platform/posix-lease.mjs";
+import { securePrivateDir } from "../console-core/private-dirs.mjs";
+
 export class BridgeAlreadyRunningError extends Error {
   constructor(stateDir, cause = null) {
     super(`Telegram bridge уже запущен для stateDir: ${resolve(stateDir)}`, cause ? { cause } : undefined);
@@ -21,12 +25,8 @@ export async function bridgeLeasePipeName(stateDir) {
   return `\\\\.\\pipe\\agent-console-codex-bridge-${digest}`;
 }
 
-// Linux и macOS: Unix-сокет (console-core/platform/posix-lease.mjs). Модули — по месту: мост может жить
-// и вне репозитория (старый лаунчер Windows копирует его к себе).
+// Linux и macOS: Unix-сокет (console-core/platform/posix-lease.mjs).
 async function acquireOnPosix(stateDir) {
-  const { acquirePosixLease, defaultRunDir } = await import("../console-core/platform/posix-lease.mjs");
-  const { securePrivateDir } = await import("../console-core/private-dirs.mjs");
-  const { foldPathCase } = await import("../console-core/platform/paths.mjs");
   await mkdir(resolve(stateDir), { recursive: true });
   const real = await realpath(resolve(stateDir));
   // Диск macOS обычно не различает регистр: одна папка — одно владение.
