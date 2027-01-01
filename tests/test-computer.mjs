@@ -773,7 +773,7 @@ test("Windows: зажатое отпускается при любом конц�
   assert.match(body("static INPUT Rel("), /dwFlags = MOVE;/);
   assert.doesNotMatch(body("static INPUT Rel("), /0x8000|ABSOLUTE/);
   assert.match(ps, /'down', 'moveBy', 'keep', 'raise'\) -contains \$cmd\.op\) \{ Assert-Free \}/, "после Ctrl+Esc не нажать и не выводить окно вперёд");
-  assert.match(ps, /@\('release', 'up', 'unstick', 'idle'\) -notcontains \$cmd\.op/, "отпустить и узнать простой человека можно всегда");
+  assert.match(ps, /@\('release', 'up', 'unstick', 'idle', 'stop', 'rest'\) -notcontains \$cmd\.op/, "отпустить, узнать простой человека и закрыть помощника можно всегда");
   assert.match(ps, /\$result\.heldKeys = /, "каждый ответ сообщает зажатое");
   for (const op of ["'down'", "'up'", "'unstick'", "'moveBy'"]) assert.ok(ps.includes(`    ${op} {`), op);
   // Человек забирает управление только своим Ctrl: вставленный ввод (флаг 0x10) хук пропускает, не считая.

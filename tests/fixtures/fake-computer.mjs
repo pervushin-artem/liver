@@ -28,6 +28,10 @@ rl.on("line", (line) => {
   if (cmd.op === process.env.FAKE_COMPUTER_CRASH_ON) process.exit(3);
   if (cmd.op === "release" || (cmd.op === "up" && cmd.all)) { held.keys.clear(); held.buttons.clear(); return out({ id: cmd.id, ok: true, ...(cmd.op === "release" && pushed ? { stopped: true } : {}), ...heldInfo() }); }
   if (cmd.op === "up") { (cmd.keys ?? []).forEach((k) => held.keys.delete(k)); if (cmd.button) held.buttons.delete(cmd.button); return out({ id: cmd.id, ok: true, ...heldInfo() }); }
+  // Закрыть от простоя можно (computer-win.ps1, rest): ничего не зажато и нет файла FAKE_COMPUTER_BUSY.
+  if (cmd.op === "rest") return out({ id: cmd.id, ok: true, rest: held.keys.size + held.buttons.size === 0 && !existsSync(process.env.FAKE_COMPUTER_BUSY || "-"), ...heldInfo() });
+  // Остановка, случившаяся при прежнем процессе.
+  if (cmd.op === "stop") { pushed = true; return out({ id: cmd.id, ok: true }); }
   if (cmd.op === "unstick") return out({ id: cmd.id, ok: true, ...heldInfo() });
   if (cmd.op === "screens") return out({ id: cmd.id, ok: true, cx: 100, cy: -500, screens: [{ x: 16, y: -1080, w: 2560, h: 1080, primary: false }, { x: 0, y: 0, w: 5120, h: 1440, primary: true }] });
   if (cmd.op === "screenshot") { writeFileSync(cmd.path, Buffer.from([0x89, 0x50, 0x4e, 0x47])); return out({ id: cmd.id, ok: true, ow: cmd.ow, oh: cmd.oh, cx: 100, cy: -500 }); }

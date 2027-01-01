@@ -87,3 +87,6 @@ export const COMPUTER_TOOL_DEFS = [
 export const TYPE_CHUNK = 1000;
 // Без действий агента дольше этого — работа считается законченной, как у плашки Windows.
 export const IDLE_RELEASE_MS = 30_000;
+// Помощник (computer-win.ps1, плашка Electron) без обращений столько — закрывается и поднимается
+// снова при следующем (computer-helper.mjs). Дольше простоя аренды (3 мин): компьютер уже ничей.
+export const HELPER_REST_MS = 5 * 60_000;

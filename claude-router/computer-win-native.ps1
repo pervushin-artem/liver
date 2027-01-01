@@ -79,6 +79,25 @@ public static class LiverOverlay {
 
   public static void RestoreCursors() { SystemParametersInfo(0x57, 0, IntPtr.Zero, 0); }
 
+  // Курсоры в сеансе Windows общие, а помощников несколько — по одному на агента, и поднимаются
+  // они, пока за компьютером работает другой. Пока курсоры подменены, помощник держит событие с
+  // этим именем: умер процесс — не стало и события, и подмену снимает следующий запуск.
+  const string CursorMark = "Local\\LiverComputerCursor";
+  static EventWaitHandle cursorMark;
+  public static void RestoreAbandonedCursors() {
+    EventWaitHandle other;
+    try { if (EventWaitHandle.TryOpenExisting(CursorMark, out other)) { other.Dispose(); return; } }
+    catch (UnauthorizedAccessException) { return; } // работает помощник с правами выше наших
+    catch (Exception) { } // события не узнать — как после аварии
+    RestoreCursors();
+  }
+  static void MarkCursors(bool on) {
+    if (!on) { if (cursorMark != null) cursorMark.Dispose(); cursorMark = null; return; }
+    if (cursorMark != null) return;
+    // Любой отказ безразличен: метка бережёт только вид курсора, а перехват ввода из-за неё не сорвать.
+    try { cursorMark = new EventWaitHandle(false, EventResetMode.ManualReset, CursorMark); } catch (Exception) { }
+  }
+
   public static void Start() {
     Thread t = new Thread(Run);
     t.IsBackground = true;
@@ -119,6 +138,7 @@ public static class LiverOverlay {
       // Сначала свечение, потом плашка: окно, показанное позже, — выше, и надпись не тонет в свечении.
       ShowGlows();
       ShowBanner(TextBanner, TextHint, Blue);
+      MarkCursors(true);
       SetBigCursor();
       IntPtr mod = GetModuleHandle(Process.GetCurrentProcess().MainModule.ModuleName);
       ctrlDown = false;
@@ -130,13 +150,21 @@ public static class LiverOverlay {
   // Агент закончил (computer_done) или процесс выходит.
   public static void Release() { Ui(delegate { Deactivate(); banner.Hide(); }); }
 
+  // Работа кончилась: ввод у человека, плашки (и «управление у вас») на экране нет. В потоке окон:
+  // Ctrl+Esc, нажатый раньше, к этому ответу уже обработан и событие STOPPED ушло.
+  public static bool AtRest() {
+    bool rest = false;
+    Ui(delegate { rest = !active && !banner.Visible; });
+    return rest;
+  }
+
   static void Deactivate() {
     // Зажатое агентом (computer_hold) — отпустить первым делом: при computer_done, через 30 с
     // без действий, когда человек забрал управление и когда процесс выходит.
     LiverDesk.ReleaseHeld();
     if (keyHook != IntPtr.Zero) { UnhookWindowsHookEx(keyHook); keyHook = IntPtr.Zero; }
     if (mouseHook != IntPtr.Zero) { UnhookWindowsHookEx(mouseHook); mouseHook = IntPtr.Zero; }
-    if (active) RestoreCursors();
+    if (active) { RestoreCursors(); MarkCursors(false); }
     active = false;
     foreach (LiverOverlayForm g in glows) g.Hide();
     banner.Hide();
@@ -601,6 +629,7 @@ public static class LiverDesk {
     for (int i = vks.Length - 1; i >= 0; i--) { try { Send(new INPUT[] { VKey(vks[i], extended[i], true) }); } catch { } }
     foreach (string b in buttons) { try { Send(new INPUT[] { Mouse(ButtonFlag(b, true), 0) }); } catch { } }
   }
+  public static bool AnyHeld() { lock (heldLock) return heldKeys.Count + heldButtons.Count > 0; }
   public static string[] HeldKeyNames() { lock (heldLock) return heldKeys.ConvertAll(h => h.Name).ToArray(); }
   public static string[] HeldButtonNames() { lock (heldLock) return heldButtons.ToArray(); }
 

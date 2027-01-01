@@ -152,6 +152,12 @@ export function ownerGuard(driver, { notify = () => {}, overlay = null, now = Da
       try { return await driver.call(op); } finally { overlay.show(); }
     }
     if (!ACTS.has(op.op)) return driver.call(op);
+    // Начало работы: плашка (закрытая от простоя или ещё не поднятая) готова и держит Ctrl+Esc до
+    // первого действия, а не после него. Пока поднималась, владелец мог забрать управление.
+    if (!active && overlay && !overlay.failed?.()) {
+      await overlay.raised?.();
+      if (stopped) throw human();
+    }
     // Плашки нет или её окно не поднялось (нет графики для Electron) — уведомление.
     if (!active && (!overlay || overlay.failed?.())) { try { await notify(); } catch { /* уведомление не обязательно */ } }
     const point = op.op === "drag" ? { x: op.toX, y: op.toY } : Number.isFinite(op.x) ? { x: op.x, y: op.y } : null;
@@ -174,6 +180,8 @@ export function ownerGuard(driver, { notify = () => {}, overlay = null, now = Da
     },
     /** События: {"event":"STOPPED"} — владелец забрал управление (мышь, Ctrl+Esc плашки). */
     onEvent(fn) { listeners.add(fn); const off = driver.onEvent?.(fn); return () => { listeners.delete(fn); off?.(); }; },
+    /** Не закрывать плашку и драйвер от простоя, пока fn() — true. */
+    keepWhile(fn) { overlay?.keepWhile?.(fn); driver.keepWhile?.(fn); },
     close() { holding = false; reserveInput = null; schedule(); overlayOff(); overlay?.close(); driver.close(); },
   };
 }

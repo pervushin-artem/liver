@@ -9,8 +9,8 @@
 // пикселях; модуль переводит их в настоящие (физические пиксели общего рабочего стола).
 // Поэтому любое действие с координатами — после снимка: без него не с чем сверять.
 //
-// Драйверы: Windows — computer-win.ps1 (один процесс PowerShell на сессию, ничего ставить
-// не нужно); Linux — xdotool и ImageMagick (только X11); macOS — screencapture, sips и
+// Драйверы: Windows — computer-win.ps1 (процесс PowerShell, пока он нужен, — computer-helper.mjs;
+// ничего ставить не нужно); Linux — xdotool и ImageMagick (только X11); macOS — screencapture, sips и
 // cliclick (brew install cliclick).
 //
 // Как владелец забирает управление. Windows: ввод человека перехвачен, на экране плашка,
@@ -532,6 +532,8 @@ export function createComputer({ driver = platformDriver(), lease = null, env = 
     giveToOwner();
     if (first) { try { await onStopped(); } catch (error) { warn(`остановка не сохранена обёрткой: ${error?.message ?? error}`); } }
   };
+  // Пока аренда моя (и весь резерв) — помощника от простоя не закрывать.
+  driver.keepWhile?.(() => lease?.mine?.() === true);
   driver.onEvent?.((event) => { if (event?.event === "STOPPED") ownerTookOver().catch(() => {}); });
   async function keepAlive() {
     if (now() >= reservedUntil) { stopKeep(); return; }

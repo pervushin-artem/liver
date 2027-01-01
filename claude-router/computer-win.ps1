@@ -1,7 +1,8 @@
 ﻿# Управление компьютером на Windows для claude-router/computer.mjs: снимок экрана, мышь,
-# клавиатура. Один процесс на сессию: команды — строками JSON на stdin, ответы — строками
-# JSON на stdout. Сам ничего не решает: что и когда делать, решает computer.mjs, а
-# разрешено ли вообще — роутер (только личка владельца).
+# клавиатура. Один процесс на сессию, пока он нужен: после простоя его закрывает
+# computer-helper.mjs (конец stdin), при следующей команде поднимает новый. Команды — строками
+# JSON на stdin, ответы — строками JSON на stdout. Сам ничего не решает: что и когда делать,
+# решает computer.mjs, а разрешено ли вообще — роутер (только личка владельца).
 #
 # Пока агент работает (с первого действия до computer_done или 30 секунд без действий):
 # - вверху основного экрана плашка «Компьютером управляет агент · Ctrl+Esc — забрать
@@ -44,8 +45,8 @@ if ($env:LIVER_COMPUTER_UI) {
     if ($ui.taken) { [LiverOverlay]::TextTaken = [string]$ui.taken }
   } catch { }
 }
-# Курсор после прошлой аварии — обратно к обычному.
-[LiverOverlay]::RestoreCursors()
+# Курсор после прошлой аварии — обратно к обычному; курсор работающего агента не трогать.
+[LiverOverlay]::RestoreAbandonedCursors()
 [LiverOverlay]::Start()
 
 $named = @{
@@ -96,7 +97,7 @@ function Invoke-Op($cmd) {
   # Допуск сверки курсора до нажатия (LiverDesk.Place) — из команды; нет его — не сверять.
   [LiverDesk]::Tolerance = $(if ($null -ne $cmd.tolerance) { [int]$cmd.tolerance } else { -1 })
   # Отпустить можно всегда, даже на заблокированном экране и после Ctrl+Esc.
-  if (@('release', 'up', 'unstick', 'idle') -notcontains $cmd.op -and -not [LiverDesk]::DesktopAvailable()) { throw 'экран заблокирован: разблокируйте компьютер' }
+  if (@('release', 'up', 'unstick', 'idle', 'stop', 'rest') -notcontains $cmd.op -and -not [LiverDesk]::DesktopAvailable()) { throw 'экран заблокирован: разблокируйте компьютер' }
   if (@('screenshot', 'windows', 'move', 'click', 'drag', 'scroll', 'type', 'keys', 'down', 'moveBy', 'keep', 'raise') -contains $cmd.op) { Assert-Free }
   switch ($cmd.op) {
     'screens' {
@@ -116,6 +117,10 @@ function Invoke-Op($cmd) {
     # Окно в фокусе, окно под точкой или по номеру, вывод вперёд (UIPI, computer-win-focus.ps1).
     { @('foreground', 'target', 'raise') -contains $_ } { return Invoke-FocusOp $cmd }
     'resume' { [LiverOverlay]::StopRequested = $false; return @{} }
+    # Остановка, случившаяся при прежнем процессе: новый начинает с неё (computer-process.mjs).
+    'stop' { [LiverOverlay]::StopRequested = $true; return @{} }
+    # Можно ли закрыть помощника: ввод у человека, плашки нет, ничего не зажато.
+    'rest' { return @{ rest = ([LiverOverlay]::AtRest() -and -not [LiverDesk]::AnyHeld()) } }
     # Резерв (computer_reserve): плашка и перехват держатся без действий; после Ctrl+Esc — STOPPED (Assert-Free).
     'keep' { return @{} }
     # Простой ввода человека — и на заблокированном экране: ничего не нажимает и не перехватывает.
@@ -194,7 +199,7 @@ try {
   }
 } finally {
   # Сессия закончилась: зажатое отпустить, ввод человеку, обычный курсор, плашку убрать.
+  # Курсор возвращает Release, и только свой: подменить его мог уже другой агент.
   try { [LiverDesk]::ReleaseHeld() } catch { }
-  try { [LiverOverlay]::Release() } catch { }
-  [LiverOverlay]::RestoreCursors()
+  try { [LiverOverlay]::Release() } catch { [LiverOverlay]::RestoreCursors() }
 }

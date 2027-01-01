@@ -351,7 +351,7 @@ test("Windows: GetLastInputInfo в помощнике компилируется
   assert.ok(Number(r.stdout.trim()) >= 0, r.stdout);
   // Команда idle не требует свободного рабочего стола и не включает перехват (разбор команд — computer-win.ps1).
   const ps = readFileSync(fileURLToPath(new URL("../claude-router/computer-win.ps1", import.meta.url)), "utf8");
-  assert.match(ps, /@\('release', 'up', 'unstick', 'idle'\) -notcontains/);
+  assert.match(ps, /@\('release', 'up', 'unstick', 'idle', 'stop', 'rest'\) -notcontains/);
   assert.doesNotMatch(ps.match(/@\('screenshot'[^)]*\)/)[0], /idle/);
 });
 

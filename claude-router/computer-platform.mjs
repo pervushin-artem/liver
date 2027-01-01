@@ -16,20 +16,20 @@ const here = dirname(fileURLToPath(import.meta.url));
 
 const NOTICE_TITLE = "Liver";
 
-export function platformDriver({ platform = process.platform, env = process.env, command, exec = run, overlay } = {}) {
-  if (command) return processDriver(command, { env });
+export function platformDriver({ platform = process.platform, env = process.env, command, exec = run, overlay, restMs } = {}) {
+  if (command) return processDriver(command, { env, restMs });
   const kind = computerDriverKind(platform);
   if (kind === "computer-win") {
     const ps = windowsProgram("powershell.exe", { platform, env });
-    return processDriver([ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(here, "computer-win.ps1")], { env: windowsPowerShellEnv({ ...env, LIVER_COMPUTER_UI: JSON.stringify(uiTexts(env)) }), foreground: true });
+    return processDriver([ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(here, "computer-win.ps1")], { env: windowsPowerShellEnv({ ...env, LIVER_COMPUTER_UI: JSON.stringify(uiTexts(env)) }), foreground: true, restMs });
   }
   const notice = uiTexts(env).notice;
   if (kind === "cliclick") {
-    return ownerGuard(macDriver({ exec }), { overlay: overlay === undefined ? overlayProcess({ env }) : overlay, notify: () => exec("osascript", ["-e", `display notification ${JSON.stringify(notice)} with title ${JSON.stringify(NOTICE_TITLE)}`]) });
+    return ownerGuard(macDriver({ exec }), { overlay: overlay === undefined ? overlayProcess({ env, restMs }) : overlay, notify: () => exec("osascript", ["-e", `display notification ${JSON.stringify(notice)} with title ${JSON.stringify(NOTICE_TITLE)}`]) });
   }
   const session = graphicalEnv(env);
   const inSession = session === env ? exec : (bin, args, opts = {}) => exec(bin, args, { ...opts, env: session });
-  return ownerGuard(linuxDriver({ env: session, exec: inSession }), { overlay: overlay === undefined ? overlayProcess({ env: session }) : overlay, notify: () => inSession("notify-send", ["-u", "critical", "-t", "8000", NOTICE_TITLE, notice]) });
+  return ownerGuard(linuxDriver({ env: session, exec: inSession }), { overlay: overlay === undefined ? overlayProcess({ env: session, restMs }) : overlay, notify: () => inSession("notify-send", ["-u", "critical", "-t", "8000", NOTICE_TITLE, notice]) });
 }
 
 /**

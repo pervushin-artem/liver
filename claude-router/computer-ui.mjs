@@ -10,17 +10,22 @@ import { FALLBACK, readLanguage, translator } from "../console-core/i18n.mjs";
 import { loadConfig } from "../console-core/config.mjs";
 import { configPath } from "../console-core/paths.mjs";
 import { electronBinary } from "../console-core/platform/desktop.mjs";
+import { helperProcess } from "./computer-helper.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
+
+/** Сколько ждать готовности плашки: окна построены, Ctrl+Esc занят (или нет). */
+const OVERLAY_READY_MS = 5000;
 
 /**
  * Плашка, свечение и курсор агента на macOS и Linux: процесс Electron программы Liver
  * (computer-overlay.mjs). Нет Electron (копия из git без desktop/node_modules) — null, и
- * остаётся уведомление. Процесс поднимается при первом show и живёт до close.
+ * остаётся уведомление. Процесс поднимается при первом обращении, погашенный закрывается после
+ * простоя (computer-helper.mjs) — вместе с ним уходит и глобальное сочетание Ctrl+Esc — и
+ * поднимается снова при следующем.
  */
-export function overlayProcess({ env = process.env, electron = electronBinary(join(here, "..", "desktop")), exists = existsSync, spawnImpl = spawn, texts = uiTexts(env, undefined, { moveHint: true }) } = {}) {
+export function overlayProcess({ env = process.env, electron = electronBinary(join(here, "..", "desktop")), exists = existsSync, spawnImpl = spawn, texts = uiTexts(env, undefined, { moveHint: true }), restMs, timers } = {}) {
   if (!electron || !exists(electron)) return null;
-  let child = null;
   let shown = false;
   let stopHandler = () => {};
   let goneHandler = () => {};
@@ -30,65 +35,83 @@ export function overlayProcess({ env = process.env, electron = electronBinary(jo
   // Удалось ли плашке занять Ctrl+Esc (ответ ready); null — ещё не знаем.
   let shortcut = null;
   const readyWaiters = new Set();
-  const settleReady = () => { for (const done of readyWaiters) done(); readyWaiters.clear(); };
   const waiting = new Map();
-  const start = () => {
-    if (child) return child;
-    const { ELECTRON_RUN_AS_NODE: _drop, ...clean } = env;
-    // Канал Node, а не stdin: у Electron на Windows stdin закрыт с самого начала.
-    child = spawnImpl(electron, [join(here, "computer-overlay.mjs")], { stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true, env: { ...clean, LIVER_COMPUTER_UI: JSON.stringify(texts) } });
-    const mine = child;
-    const gone = () => {
+  const settle = () => { for (const done of [...waiting.values(), ...readyWaiters]) done(); };
+  const helper = helperProcess({
+    restMs, timers,
+    start() {
+      const { ELECTRON_RUN_AS_NODE: _drop, ...clean } = env;
+      // Канал Node, а не stdin: у Electron на Windows stdin закрыт с самого начала.
+      const me = spawnImpl(electron, [join(here, "computer-overlay.mjs")], { stdio: ["ignore", "ignore", "ignore", "ipc"], windowsHide: true, env: { ...clean, LIVER_COMPUTER_UI: JSON.stringify(texts) } });
+      me.on("message", (m) => {
+        // Сообщение уходящего процесса к новому не относится.
+        if (!m || typeof m !== "object" || me !== helper.current()) return;
+        if (m.ready) { ready = true; shortcut = m.shortcut === true; for (const done of [...readyWaiters]) done(); }
+        if (m.event === "stop") { shown = false; stopHandler(); }
+        if (m.ack !== undefined) waiting.get(m.ack)?.();
+      });
+      return me;
+    },
+    leave(me) {
+      ready = false; shortcut = null;
+      try { me.disconnect(); } catch { /* канал уже закрыт */ }
+      me.kill();
+    },
+    lost(_me, { planned }) {
+      if (planned) return; // ждущие и shown — уже о новом процессе
       if (!ready) failed = true;
-      const was = child === mine;
-      if (was) { child = null; shown = false; ready = false; shortcut = null; }
-      for (const done of waiting.values()) done(); waiting.clear();
-      settleReady();
-      if (was) { try { goneHandler(); } catch { /* слушатель сам разберётся */ } }
-    };
-    child.on?.("error", gone);
-    child.on?.("exit", gone);
-    child.on?.("message", (m) => {
-      if (!m || typeof m !== "object") return;
-      if (m.ready) { ready = true; shortcut = m.shortcut === true; settleReady(); }
-      if (m.event === "stop") { shown = false; stopHandler(); }
-      if (m.ack !== undefined) { waiting.get(m.ack)?.(); waiting.delete(m.ack); }
-    });
-    return child;
-  };
-  const send = (message) => { try { if (child?.connected !== false) child?.send?.(message, () => {}); } catch { /* процесс ушёл */ } };
+      shown = false; ready = false; shortcut = null;
+      settle();
+      try { goneHandler(); } catch { /* слушатель сам разберётся */ }
+    },
+    mayRest: () => !shown && !waiting.size && !readyWaiters.size,
+  });
+  const send = (message) => { helper.use((me) => { try { if (me.connected !== false) me.send(message, () => {}); } catch { /* процесс ушёл */ } }); };
+  /** Ждать, пока done не позовут (из waiters) или не выйдет срок. */
+  const wait = (add, remove, ms) => new Promise((resolve) => {
+    const done = () => { clearTimeout(timer); remove(done); resolve(); };
+    const timer = setTimeout(done, ms);
+    add(done);
+  });
+  /** Поднять и дождаться готовности. → готова ли. */
+  async function raised(timeoutMs = OVERLAY_READY_MS) {
+    helper.raise();
+    if (!ready && helper.up()) await wait((done) => readyWaiters.add(done), (done) => readyWaiters.delete(done), timeoutMs);
+    return ready;
+  }
   return {
-    show() { start(); shown = true; send({ cmd: "show" }); },
-    hide() { if (!child || !shown) return; shown = false; send({ cmd: "hide" }); },
-    point(x, y) { if (child) send({ cmd: "point", x, y }); },
-    visible: () => shown && Boolean(child),
+    show() { shown = true; send({ cmd: "show" }); },
+    hide() { if (!helper.up() || !shown) return; shown = false; send({ cmd: "hide" }); },
+    point(x, y) { if (helper.up()) send({ cmd: "point", x, y }); },
+    visible: () => shown && helper.up(),
     failed: () => failed,
     hideForCapture() {
-      if (!child) return Promise.resolve();
+      if (!helper.up()) return Promise.resolve();
       const id = nextId++;
-      return new Promise((done) => {
-        const timer = setTimeout(() => { waiting.delete(id); done(); }, 1500);
-        waiting.set(id, () => { clearTimeout(timer); done(); });
-        send({ cmd: "hide", id });
-      });
+      const acked = wait((done) => waiting.set(id, done), () => waiting.delete(id), 1500);
+      send({ cmd: "hide", id });
+      return acked;
     },
     onStop(handler) { stopHandler = handler; },
-    /** Процесс плашки ушёл (упал, закрыт системой). */
+    /** Процесс плашки ушёл сам (упал, закрыт системой); закрытие от простоя — не в счёт. */
     onGone(handler) { goneHandler = handler; },
     /** Подсказка плашки под режим резерва: mouse — только Ctrl+Esc. */
-    mode(mouse) { if (child) send({ cmd: "mode", mouse: Boolean(mouse) }); },
+    mode(mouse) { if (helper.up()) send({ cmd: "mode", mouse: Boolean(mouse) }); },
+    raised,
     /**
      * Есть ли у владельца Ctrl+Esc: плашка поднята, готова и заняла сочетание. Ждёт ready до
      * timeoutMs. → null — да; иначе причина: "start" (плашка не поднялась), "shortcut" (Ctrl+Esc
      * занят системой или недоступен).
      */
-    async stopKey(timeoutMs = 5000) {
-      start();
-      if (!ready && child) await new Promise((done) => { const timer = setTimeout(done, timeoutMs); readyWaiters.add(() => { clearTimeout(timer); done(); }); });
-      if (!ready || !child) return "start";
+    async stopKey(timeoutMs = OVERLAY_READY_MS) {
+      if (!(await raised(timeoutMs))) return "start";
       return shortcut ? null : "shortcut";
     },
-    close() { const c = child; child = null; shown = false; ready = false; shortcut = null; try { c?.disconnect?.(); } catch { /* нет */ } try { c?.kill(); } catch { /* вышел */ } },
+    /** Не закрывать плашку от простоя, пока fn() — true. */
+    keepWhile: helper.keepWhile,
+    /** Номер процесса плашки или null — сейчас не поднята. */
+    pid: () => helper.current()?.pid ?? null,
+    close() { shown = false; helper.close(); settle(); },
   };
 }
 

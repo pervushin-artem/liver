@@ -240,6 +240,13 @@ jobs:
       # (tools/measure-tree.mjs): память обёртки, время запуска и остановки. Только отчёт.
       - name: Measure process tree
         run: node tools/measure-tree.mjs
+      # Настоящий помощник управления компьютером (tests/test-computer-helper.mjs) и его замер — строки
+      # «замер» в журнале. Отдельно от остальных тестов: плашка поверх экрана, перехват ввода и
+      # общий курсор мешали бы тем, что в это время открывают окна.
+      - name: Computer helper (real)
+        env:
+          LIVER_REAL_COMPUTER_TESTS: "1"
+        run: node --import ./tests/helpers/sandbox.mjs --test --test-timeout=600000 tests/test-computer-helper.mjs
       # Предел на тест (10 мин): зависший не съедает всё задание. Песочница
       # (tests/helpers/sandbox.mjs) — до загрузки каждого теста: каталоги панели — временные,
       # созданный тестом настоящий каталог данных — красный тест. LIVER_REAL_ELEVATION_TESTS —
