@@ -355,6 +355,16 @@ test("транскрипт общей сессии: по session.id; нет се
   assert.equal(sharedTranscriptPath(state, projects), null);
   writeFileSync(join(projects, "-work", `${id}.jsonl`), "");
   assert.equal(sharedTranscriptPath(state, projects), join(projects, "-work", `${id}.jsonl`));
+  // Папку перенесли: копия разговора — в новом месте, пишут в неё. Место чтения прежнего файла годится и ей.
+  const lines = `${useHourly}\n${resHourly}\n`;
+  const [before, after] = ["-work", "-zone"].map((name) => join(projects, name, `${id}.jsonl`));
+  writeFileSync(before, lines);
+  refreshAgentSchedule(state, sharedTranscriptPath(state, projects), NOW);
+  mkdirSync(join(projects, "-zone"));
+  writeFileSync(after, `${lines}${useCreate}\n${resCreate}\n`);
+  utimesSync(before, 1_700_000_000, 1_700_000_000);
+  assert.equal(sharedTranscriptPath(state, projects), after);
+  assert.deepEqual(refreshAgentSchedule(state, after, NOW).map((j) => j.Prompt).sort(), ["Пробник", "Часовая проверка"]);
   writeFileSync(join(state, "session.id"), "../чужое");
   assert.equal(sharedTranscriptPath(state, projects), null);
 }));

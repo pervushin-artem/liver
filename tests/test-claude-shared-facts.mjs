@@ -11,10 +11,10 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { CHANNEL_LOSS_MS, botPidStamp, createClaudeFacts, pluginAlive } from "../console-core/claude-shared-facts.mjs";
-import { findSessionTranscript } from "../console-core/chat-transcript.mjs";
+
 import { sharedStatus } from "../console-core/launch-claude-shared.mjs";
 import { resolveClaudeSession } from "../console-core/session-state.mjs";
-import { PRINT_BYTES, SEARCH_WINDOWS, createTranscriptFinder, findTranscript, openTranscript, readTranscript, tailLines } from "../console-core/transcript-activity.mjs";
+import { PRINT_BYTES, SEARCH_WINDOWS, createTranscriptFinder, findSessionTranscript, findTranscript, newestTranscript, openTranscript, readTranscript, tailLines, transcriptCopies } from "../console-core/transcript-activity.mjs";
 import { parseArgs } from "../tools/measure-transcripts.mjs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 
@@ -57,7 +57,7 @@ test("золотой набор: файл целиком и по шагам — 
 function world(dir, options = {}) {
   const w = { reads: [], now: 1_000_000, logins: 0, trusts: 0, file: join(dir, "projects", "p", `${SESSION}.jsonl`) };
   mkdirSync(dirname(w.file), { recursive: true });
-  const facts = createClaudeFacts({
+  const create = () => createClaudeFacts({
     env: {}, projectsRoot: join(dir, "projects"), now: () => w.now,
     trusted: () => { w.trusts++; return null; }, loginAt: () => { w.logins++; return null; }, ...options,
     open: (path) => {
@@ -66,6 +66,9 @@ function world(dir, options = {}) {
       return { ...file, read: (from, to) => { w.reads.push(to - from); return file.read(from, to); } };
     },
   });
+  let facts = create();
+  /** Новый процесс службы: о найденном он не помнит. */
+  w.restart = () => { facts = create(); };
   w.taken = () => w.reads.splice(0).reduce((sum, bytes) => sum + bytes, 0);
   w.look = (extra = {}) => facts.look({ agentId: "a", sessionId: SESSION, channel: true, ...extra });
   w.forget = () => facts.forget("a");
@@ -103,7 +106,7 @@ test("поиск транскрипта помнит и найденное, и �
   mkdirSync(folder, { recursive: true });
   let clock = Date.now(), searches = 0;
   const stampFolder = (minutesAgo) => { const at = (clock - minutesAgo * 60_000) / 1000; utimesSync(folder, at, at); };
-  const find = createTranscriptFinder({ projectsRoot, clock: () => clock, search: (...args) => { searches++; return findTranscript(...args); } });
+  const find = createTranscriptFinder({ projectsRoot, clock: () => clock, search: (...args) => { searches++; return transcriptCopies(...args); } });
   const tick = (id = SESSION) => { clock += 4000; return find(id); };
   stampFolder(60);
   assert.deepEqual([tick(), tick(), tick(), searches], [null, null, null, 1], "нет — и обходить незачем");
@@ -117,13 +120,103 @@ test("поиск транскрипта помнит и найденное, и �
   stampFolder(0);
   assert.equal(tick(), null, "и забывается, когда файла нет");
   // Папка записана только что: второй файл мог лечь в тот же отсчёт времени — «нет» не запоминается.
-  const fresh = createTranscriptFinder({ projectsRoot, clock: () => clock, search: (...args) => { searches++; return findTranscript(...args); } });
+  const fresh = createTranscriptFinder({ projectsRoot, clock: () => clock, search: (...args) => { searches++; return transcriptCopies(...args); } });
   stampFolder(0);
   searches = 0;
   fresh(SESSION); fresh(SESSION);
   assert.equal(searches, 2);
   assert.equal(fresh(null), null);
   assert.equal(createTranscriptFinder({ projectsRoot: join(dir, "нет") })(SESSION), null, "папки проектов ещё нет");
+}));
+
+/** Две папки проектов: «a-old» раньше по алфавиту; файл сессии пишет put(папка, текст, сколько минут назад). */
+function twoFolders(dir, now) {
+  const projectsRoot = join(dir, "projects");
+  const fileIn = (name) => join(projectsRoot, name, `${SESSION}.jsonl`);
+  const age = (path, minutes) => utimesSync(path, (now() - minutes * 60_000) / 1000, (now() - minutes * 60_000) / 1000);
+  return {
+    projectsRoot, fileIn, age,
+    put(name, text, minutes) {
+      mkdirSync(join(projectsRoot, name), { recursive: true });
+      writeFileSync(fileIn(name), text);
+      age(fileIn(name), minutes);
+      age(join(projectsRoot, name), 60);
+      return fileIn(name);
+    },
+  };
+}
+
+test("у сессии два файла: разговор — записанный последним, где бы он ни стоял по алфавиту; записаны в один миг — больший", () => withDir((dir) => {
+  const { projectsRoot, put } = twoFolders(dir, Date.now);
+  const old = put("a-old", DONE, 30 * 24 * 60);
+  const current = put("b-new", DONE + TOOL, 1);
+  const both = (expected, why) => assert.deepEqual([findTranscript(projectsRoot, SESSION), createTranscriptFinder({ projectsRoot })(SESSION)], [expected, expected], why);
+  both(current, "старая копия раньше по алфавиту");
+  put("b-new", DONE, 30 * 24 * 60);
+  put("a-old", DONE + TOOL, 1);
+  both(old, "и наоборот");
+  const at = new Date("2026-12-01T10:00:00.000Z");
+  put("b-new", DONE + TOOL + DONE, 5);
+  for (const path of [old, current]) utimesSync(path, at, at);
+  both(current, "копия с тем же временем");
+}));
+
+test("файл сессии недоступен — выбор из остальных; другой сбой не проглатывается", () => {
+  const stat = (code) => (path) => { if (path === "closed") throw Object.assign(new Error(code), { code }); return { mtimeMs: 1, size: 1 }; };
+  for (const code of ["EPERM", "EBUSY"]) {
+    assert.equal(newestTranscript(["closed", "open"], { stat: stat(code) }), "open", code);
+    assert.equal(newestTranscript(["closed"], { stat: stat(code) }), null, code);
+  }
+  assert.throws(() => newestTranscript(["closed", "open"], { stat: stat("EIO") }), { code: "EIO" });
+});
+
+test("папки разговоров не прочесть — сессия чата занята, а не свободна; прежний ответ остаётся", () => withDir((dir) => {
+  mkdirSync(join(dir, ".claude"));
+  const projects = join(dir, ".claude", "projects");
+  writeFileSync(projects, ""); // файл на месте папки: чтение её списка — ошибка на любой системе
+  const { sessionBusy } = createRouterStatus({ store: { routerDir: dir }, env: { USERPROFILE: dir, HOME: dir } });
+  const chat = { proc: {}, inTurn: false, sessionId: SESSION, startedAt: null, transcript: null };
+  assert.equal(sessionBusy(chat), true, "«свободна» было бы догадкой");
+  const file = join(dir, "t.jsonl");
+  writeFileSync(file, DONE);
+  chat.transcript = readTranscript(file);
+  assert.equal(sessionBusy(chat), false, "что знали");
+}));
+
+test("копия появилась при живом старом файле: её видно по времени папок, не чаще раза в десять секунд; между ними папки не трогают", () => withDir((dir) => {
+  let clock = Date.now(), searches = 0;
+  const { projectsRoot, put, age } = twoFolders(dir, () => clock);
+  const old = put("a-old", DONE, 10);
+  const find = createTranscriptFinder({ projectsRoot, clock: () => clock, search: (...args) => { searches++; return transcriptCopies(...args); } });
+  assert.deepEqual([find(SESSION), searches], [old, 1]);
+  const current = put("b-new", DONE + TOOL, 1);
+  age(join(projectsRoot, "b-new"), 0);
+  clock += 9_000;
+  assert.deepEqual([find(SESSION), searches], [old, 1], "помнится");
+  clock += 3_000;
+  assert.deepEqual([find(SESSION), searches], [current, 2], "папка нового места записана — обход");
+  // Оба файла известны: который пишут, видно сразу, без обхода.
+  age(old, -1);
+  assert.deepEqual([find(SESSION), searches], [old, 2]);
+  age(old, 10);
+  assert.deepEqual([find(SESSION), searches], [current, 2]);
+}));
+
+test("агент пишет в новую копию — он работает, а не «простаивает месяц»; новая занята — «работает», а не ответ старой", () => withDir((dir) => {
+  const w = world(dir);
+  writeFileSync(w.file, DONE);
+  utimesSync(w.file, 1_700_000_000, 1_700_000_000);
+  assert.equal(w.look().state, "idle");
+  const copy = join(dir, "projects", "z", `${SESSION}.jsonl`);
+  mkdirSync(dirname(copy));
+  writeFileSync(copy, DONE + record("assistant", [{ type: "tool_use" }], { timestamp: "2026-12-31T10:00:00.000Z" }));
+  w.restart();
+  assert.deepEqual([w.look().state, w.look().lastMessageAt], ["working", Date.parse("2026-12-31T10:00:00.000Z")]);
+  utimesSync(w.file, Date.now() / 1000 + 60, Date.now() / 1000 + 60);
+  assert.equal(w.look().state, "idle", "пишут снова в прежний");
+  utimesSync(w.file, 1_700_000_000, 1_700_000_000);
+  w.busy = true;
+  assert.equal(w.look().state, "working");
 }));
 
 test("файл, который время папки не сдвинул, находится не позже чем через минуту", () => withDir((dir) => {

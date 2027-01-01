@@ -300,7 +300,7 @@ try {
     # Папка записана давно: отметке верят. projectsStamp живёт секунду — каждая проверка начинает новый проход.
     $newPass = { param($FolderTime) if ($FolderTime) { [IO.Directory]::SetLastWriteTime($folder, $FolderTime) }; $script:projectsStamp = $null; [bool](Get-ClaudeLastActivity $agentDir $projects) }
     $old = (Get-Date).AddHours(-1)
-    $missAgo = { param($Seconds) $script:transcriptCache[$agentDir].MissAt = [DateTime]::UtcNow.AddSeconds(-$Seconds) }
+    $missAgo = { param($Seconds) $script:transcriptCache[$agentDir].At = [DateTime]::UtcNow.AddSeconds(-$Seconds) }
     $script:transcriptCache = @{}
     [IO.File]::WriteAllText($sessionFile, '00000000-0000-4000-8000-000000000001', $utf8)
     [IO.File]::WriteAllText((Join-Path $folder '00000000-0000-4000-8000-000000000001.jsonl'), $record, $utf8)
@@ -335,6 +335,36 @@ try {
     $null = & $newPass $old
     [IO.File]::WriteAllText((Join-Path $folder '00000000-0000-4000-8000-000000000005.jsonl'), $record, $utf8)
     Assert-Equal 'в папке появился файл — разговор виден на ближайшем проходе' (& $newPass (Get-Date)) $true
+
+    Write-Host 'Два файла у одной сессии (перенос папки оставляет старую копию):' -ForegroundColor Cyan
+    $twin = '00000000-0000-4000-8000-000000000006'
+    $newFolder = Join-Path $projects 'z'
+    New-Item -ItemType Directory -Force -Path $newFolder | Out-Null
+    $oldFile = Join-Path $folder "$twin.jsonl"
+    $newFile = Join-Path $newFolder "$twin.jsonl"
+    $put = { param($Path, $Text, $MinutesAgo) [IO.File]::WriteAllText($Path, $Text, $utf8); [IO.File]::SetLastWriteTimeUtc($Path, [DateTime]::UtcNow.AddMinutes(-$MinutesAgo)) }
+    $settle = { foreach ($path in @($folder, $newFolder)) { [IO.Directory]::SetLastWriteTime($path, $old) }; $script:projectsStamp = $null }
+    $seen = { $script:projectsStamp = $null; $path = Find-AgentTranscript $agentDir $projects; $(if ($path -eq $newFile) { 'новый' } elseif ($path -eq $oldFile) { 'старый' } else { "$path" }) }
+    [IO.File]::WriteAllText($sessionFile, $twin, $utf8)
+    & $put $oldFile $record 600
+    & $settle
+    Assert-Equal 'копии ещё нет' (& $seen) 'старый'
+    & $put $newFile ($record + $record) 1
+    [IO.Directory]::SetLastWriteTime($newFolder, (Get-Date).AddMinutes(-1))
+    Assert-Equal 'найденное помнится десять секунд' (& $seen) 'старый'
+    $script:transcriptCache[$agentDir].CheckedAt = [DateTime]::UtcNow.AddSeconds(-11)
+    Assert-Equal 'копия появилась при живом старом файле — взят записанный последним' (& $seen) 'новый'
+    [IO.File]::SetLastWriteTimeUtc($oldFile, [DateTime]::UtcNow)
+    Assert-Equal 'пишут снова в прежний — видно сразу' (& $seen) 'старый'
+    & $put $oldFile $record 600
+    & $settle
+    $script:transcriptCache = @{}
+    Assert-Equal 'старая копия раньше по алфавиту — не разговор' (& $seen) 'новый'
+    $same = [DateTime]::UtcNow.AddMinutes(-5)
+    foreach ($path in @($oldFile, $newFile)) { [IO.File]::SetLastWriteTimeUtc($path, $same) }
+    Assert-Equal 'записаны в один миг — больший' (& $seen) 'новый'
+    Remove-Item -LiteralPath $newFile
+    Assert-Equal 'файл пропал — найден оставшийся' (& $seen) 'старый'
 }
 finally { if (-not (Remove-TestTempDir $root)) { $script:failed++ } }
 

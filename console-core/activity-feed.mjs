@@ -21,11 +21,12 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 
 import { codexSessionRoots, findCodexRolloutFile, findCodexThreadRollout } from "./agent-status.mjs";
-import { chatSessionId, findSessionTranscript, routerChats } from "./chat-transcript.mjs";
+import { chatSessionId, routerChats } from "./chat-transcript.mjs";
 import { chatLogRoot, CHAT_LOG_DIR } from "./chat-log.mjs";
 import { engineOf } from "./engines.mjs";
 import { stripBom } from "./fsutil.mjs";
 import { isServiceText } from "./service-text.mjs";
+import { findSessionTranscript } from "./transcript-activity.mjs";
 import { limitText, parseUsageLimit } from "./usage-limit.mjs";
 
 export const ACTIVITY_TAIL = 100;          // записей в первом ответе
@@ -468,10 +469,9 @@ export function sharedSessionId(stateDir) {
 
 /**
  * Источники ленты агента реестра. engine — claude или codex; perChat — режим «сессия на чат»;
- * stateDir — каталог агента (paths.mjs, stateDirOf); projectsRoot — projects Claude Code;
- * workDirs — рабочая папка проекта (по ней Claude Code называет папку транскриптов).
+ * stateDir — каталог агента (paths.mjs, stateDirOf); projectsRoot — projects Claude Code.
  */
-export function agentActivitySources({ engine, stateDir, perChat = false, chat = null, projectsRoot, workDirs = [], env = process.env }) {
+export function agentActivitySources({ engine, stateDir, perChat = false, chat = null, projectsRoot, env = process.env }) {
   const sources = [];
   // Где лента: у агентов под мостом Codex — его rollout и launch.log, у Claude — транскрипты.
   if (engineOf(engine).harness === "codex") {
@@ -491,12 +491,11 @@ export function agentActivitySources({ engine, stateDir, perChat = false, chat =
     const keys = chat ? [chat] : routerChats(stateDir, { engine }).slice(0, MAX_CHAT_SESSIONS).map((c) => c.key);
     for (const key of keys) {
       const session = chatSessionId(stateDir, key, { engine });
-      const file = session ? findSessionTranscript(projectsRoot, session, { workDirs }) : null;
+      const file = findSessionTranscript(projectsRoot, session);
       if (file) sources.push(transcriptSource(file, { fixedChat: key }));
     }
   } else {
-    const session = sharedSessionId(stateDir);
-    const file = session ? findSessionTranscript(projectsRoot, session, { workDirs }) : null;
+    const file = findSessionTranscript(projectsRoot, sharedSessionId(stateDir));
     if (file) sources.push(transcriptSource(file));
   }
   sources.push(...chatLogSources(join(chatLogRoot(engine, stateDir), CHAT_LOG_DIR), { chat }));

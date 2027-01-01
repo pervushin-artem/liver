@@ -227,9 +227,9 @@ test("«сессия на чат»: сессии чатов агента, зап
     mkdirSync(join(stateDir, "chat-log"));
     writeFileSync(join(stateDir, "chat-log", "-7.jsonl"), line({ id: 9, at: "2026-12-27T09:29:59.000Z", from: "petya", text: "Йо" }));
 
-    const all = buildActivity({ sources: agentActivitySources({ engine: "claude", stateDir, perChat: true, projectsRoot: projects, workDirs: [workDir] }), t: ru });
+    const all = buildActivity({ sources: agentActivitySources({ engine: "claude", stateDir, perChat: true, projectsRoot: projects }), t: ru });
     assert.deepEqual(all.entries.map((e) => [e.kind, e.chat]), [["turn", "dm-42"], ["step", "dm-42"], ["in", "grp-7"], ["turn", "grp-7"]]);
-    const one = buildActivity({ sources: agentActivitySources({ engine: "claude", stateDir, perChat: true, chat: "grp-7", projectsRoot: projects, workDirs: [workDir] }), chat: "grp-7", t: ru });
+    const one = buildActivity({ sources: agentActivitySources({ engine: "claude", stateDir, perChat: true, chat: "grp-7", projectsRoot: projects }), chat: "grp-7", t: ru });
     assert.deepEqual(one.entries.map((e) => e.kind), ["in", "turn"]);
   } finally { removeTestDir(dir); }
 });

@@ -16,9 +16,8 @@ import { join } from "node:path";
 import { isChatKey } from "./telegram-gate.mjs";
 import { chatsDirOf, knownEngine, routerStatusPath } from "./engines.mjs";
 import { codexSessionRoots, findCodexThreadRollout } from "./agent-status.mjs";
-import { claudeProjectKey } from "./isolation.mjs";
 import { readJsonOrDefault } from "./fsutil.mjs";
-import { findTranscript } from "./transcript-activity.mjs";
+import { findSessionTranscript } from "./transcript-activity.mjs";
 
 export const MAX_ENTRIES = 300;            // записей в одном ответе
 export const TAIL_BYTES = 1024 * 1024;     // первый показ — конец разговора
@@ -79,21 +78,6 @@ export function chatSessionId(stateDir, key, { engine } = {}) {
   const status = readJsonOrDefault(routerStatusPath(stateDir, engine));
   const id = (Array.isArray(status?.chats) ? status.chats : []).find((c) => c?.key === key)?.sessionId;
   return SESSION_ID.test(String(id ?? "")) ? String(id).toLowerCase() : null;
-}
-
-/**
- * Файл разговора сессии. Сначала — папка проекта агента (ключ Claude Code по пути
- * cwd сессии), потом — любая папка projects: путь мог быть записан в другом виде
- * (регистр, ссылка), а Claude Code держит папки по-своему на каждой системе.
- */
-export function findSessionTranscript(projectsRoot, sessionId, { workDirs = [] } = {}) {
-  if (!SESSION_ID.test(String(sessionId ?? "")) || !existsSync(projectsRoot)) return null;
-  const name = `${sessionId}.jsonl`;
-  for (const dir of workDirs.filter(Boolean)) {
-    const file = join(projectsRoot, claudeProjectKey(dir), name);
-    if (existsSync(file)) return file;
-  }
-  return findTranscript(projectsRoot, sessionId);
 }
 
 /**
@@ -198,11 +182,11 @@ export function transcriptEntries(lines) {
  * available: false — у чата ещё нет сессии или её файла на этом компьютере. session — id
  * сессии, к которой относится after: чат начали заново — after чужого файла не действует.
  */
-export function chatTranscript({ stateDir, engine, key, projectsRoot, workDirs = [], after = null, session = null, find = findSessionTranscript, env = process.env }) {
+export function chatTranscript({ stateDir, engine, key, projectsRoot, after = null, session = null, find = findSessionTranscript, env = process.env }) {
   const sessionId = chatSessionId(stateDir, key, { engine });
   if (!sessionId) return { available: false, sessionId: null, cursor: 0, reset: true, entries: [] };
   const codex = isCodex(engine);
-  const file = codex ? findCodexThreadRollout(sessionId, codexSessionRoots(stateDir, env)) : find(projectsRoot, sessionId, { workDirs });
+  const file = codex ? findCodexThreadRollout(sessionId, codexSessionRoots(stateDir, env)) : find(projectsRoot, sessionId);
   if (!file) return { available: false, sessionId, cursor: 0, reset: true, entries: [] };
   const chunk = readTranscriptChunk(file, session && session !== sessionId ? null : after);
   return { available: true, sessionId, cursor: chunk.cursor, reset: chunk.reset, entries: (codex ? codexTranscriptEntries : transcriptEntries)(chunk.lines).slice(-MAX_ENTRIES) };

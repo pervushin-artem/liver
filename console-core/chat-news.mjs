@@ -21,7 +21,7 @@ import { LEASE_IDLE_MS } from "./computer-lease.mjs";
 import { writeFileAtomic } from "./fsutil.mjs";
 import { followLog, linesFromEnd } from "./log-file.mjs";
 import { claudeProjectsRoot } from "./session-state.mjs";
-import { findTranscript } from "./transcript-activity.mjs";
+import { createTranscriptFinder } from "./transcript-activity.mjs";
 
 /** Сообщений в одной вставке и знаков одного сообщения: остальное агент откроет chat_history. */
 export const NEWS_MAX = 5;
@@ -152,11 +152,12 @@ export function createChatLogNews({ file, delivered = null, gapMs = NEWS_RUN_GAP
  * ходов: сообщение, начавшее ход, уже прочитано, а пришедшее посреди хода — ещё нет.
  * Транскрипт читается по мере дописывания (первый раз — последние SESSION_FIRST_BYTES), отданные
  * номера помнятся: снимки экрана в нём большие, читать хвост каждый раз заново — дорого и
- * мимо. Транскрипт не найти — «отдано»: лучше не показать и промолчать, чем повторить или
+ * мимо. Разговор переехал в другой файл — он читается заново, отданное помнится. Транскрипт не найти — «отдано»: лучше не показать и промолчать, чем повторить или
  * сказать «не видит» о том, что агент видит.
  * @returns {(chatId: string|number, messageId: number) => boolean}
  */
 export function sessionDelivery(stateDir, { env = process.env, projectsRoot = claudeProjectsRoot(env) } = {}) {
+  const find = createTranscriptFinder({ projectsRoot });
   let sessionId = null;
   let path = null;
   let offset = 0;
@@ -166,11 +167,11 @@ export function sessionDelivery(stateDir, { env = process.env, projectsRoot = cl
     let id = "";
     try { id = readFileSync(join(stateDir, "session.id"), "utf8").trim(); } catch { return false; }
     if (!SESSION_ID.test(id)) return false;
-    if (id !== sessionId || !path) {
-      sessionId = id; path = findTranscript(projectsRoot, id); offset = 0; rest = ""; seen.clear();
-      if (!path) return false;
-      offset = Math.max(0, sizeOfFile(path) - SESSION_FIRST_BYTES);
-    }
+    if (id !== sessionId) { sessionId = id; path = null; seen.clear(); }
+    let current = path; // папки проектов не прочесть — разговор, который читали до этого
+    try { current = find(id); } catch (error) { if (!error.code) throw error; }
+    if (!current) return false;
+    if (current !== path) { path = current; rest = ""; offset = Math.max(0, sizeOfFile(path) - SESSION_FIRST_BYTES); }
     const size = sizeOfFile(path);
     if (size < offset) { offset = 0; rest = ""; }
     if (size > offset) {

@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { request } from "node:http";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -15,12 +15,13 @@ import { runInNewContext } from "node:vm";
 import test from "node:test";
 
 import {
-  STEP_BYTES, chatSessionId, chatTranscript, findSessionTranscript, readTranscriptChunk, routerChats, transcriptEntries,
+  STEP_BYTES, chatSessionId, chatTranscript, readTranscriptChunk, routerChats, transcriptEntries,
 } from "../console-core/chat-transcript.mjs";
 import { claudeProjectKey } from "../console-core/isolation.mjs";
 import { configPath, loadConfig, stateDirOf } from "../console-core/index.mjs";
 import { panelTranslator } from "../console-core/i18n.mjs";
 import { statusPath } from "../console-core/agent-status.mjs";
+import { findSessionTranscript } from "../console-core/transcript-activity.mjs";
 import { createLevelLog } from "../codex-bridge/bridge-log.mjs";
 import { startServer } from "../web-panel/server.mjs";
 import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
@@ -141,17 +142,21 @@ test("список чатов: из status.json и каталога chats, ли�
   } finally { removeTestDir(dir); }
 });
 
-test("файл разговора: папка проекта агента, иначе любая папка projects; id не UUID — ничего", () => {
+test("файл разговора: в любой папке projects, из двух — записанный последним, а не папка проекта агента; id не UUID — ничего", () => {
   const dir = mkdtempSync(join(tmpdir(), "ac-cv-"));
   try {
     const projects = join(dir, "projects");
     const workDir = join(dir, "work dir");
     mkdirSync(join(projects, claudeProjectKey(workDir)), { recursive: true });
     mkdirSync(join(projects, "other"), { recursive: true });
-    writeFileSync(join(projects, claudeProjectKey(workDir), `${SID}.jsonl`), "");
+    const own = join(projects, claudeProjectKey(workDir), `${SID}.jsonl`);
+    writeFileSync(own, "");
     writeFileSync(join(projects, "other", `${SID2}.jsonl`), "");
-    assert.equal(findSessionTranscript(projects, SID, { workDirs: [workDir] }), join(projects, claudeProjectKey(workDir), `${SID}.jsonl`));
-    assert.equal(findSessionTranscript(projects, SID2, { workDirs: [workDir] }), join(projects, "other", `${SID2}.jsonl`));
+    assert.equal(findSessionTranscript(projects, SID2), join(projects, "other", `${SID2}.jsonl`));
+    const live = join(projects, "other", `${SID}.jsonl`);
+    writeFileSync(live, "");
+    utimesSync(own, 1_700_000_000, 1_700_000_000);
+    assert.equal(findSessionTranscript(projects, SID), live);
     assert.equal(findSessionTranscript(projects, "../other/x"), null);
     assert.equal(findSessionTranscript(join(dir, "none"), SID), null);
     const state = join(dir, "state");

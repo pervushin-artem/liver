@@ -20,6 +20,7 @@ import { readJsonRequired, writeFileAtomic } from "./fsutil.mjs";
 import { linesFromEnd } from "./log-file.mjs";
 import { pidAlive } from "./platform/processes.mjs";
 import { TextError, translator } from "./i18n.mjs";
+import { findSessionTranscript } from "./transcript-activity.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -279,16 +280,7 @@ function userProfile(env) { return env.USERPROFILE || homedir(); }
 function findClaudeTranscript(env, agentId) {
   const sessionFile = join(agentStateDir(agentId, env), "session.id");
   if (!existsSync(sessionFile)) return null;
-  const sessionId = readFileSync(sessionFile, "utf8").trim().toLowerCase();
-  if (!/^[0-9a-f-]{36}$/.test(sessionId)) return null;
-  const projects = join(userProfile(env), ".claude", "projects");
-  if (!existsSync(projects)) return null;
-  for (const dir of readdirSync(projects, { withFileTypes: true })) {
-    if (!dir.isDirectory()) continue;
-    const candidate = join(projects, dir.name, `${sessionId}.jsonl`);
-    if (existsSync(candidate)) return candidate;
-  }
-  return null;
+  return findSessionTranscript(join(userProfile(env), ".claude", "projects"), readFileSync(sessionFile, "utf8").trim().toLowerCase());
 }
 
 // Каталог агентов Codex — общий с paths.mjs (папка Liver после переезда).

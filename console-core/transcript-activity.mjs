@@ -16,6 +16,7 @@ import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, stat
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { isTransientFsError } from "./fsutil.mjs";
 import { isMain } from "./platform/is-main.mjs";
 import { limitActive, parseUsageLimit } from "./usage-limit.mjs";
 
@@ -192,32 +193,53 @@ export function tailLines(path, { maxBytes, maxLines }) {
 const projectFolders = (projectsRoot) => (existsSync(projectsRoot) ? readdirSync(projectsRoot, { withFileTypes: true }) : [])
   .filter((entry) => entry.isDirectory() || entry.isSymbolicLink()).map((entry) => join(projectsRoot, entry.name));
 
-/** Транскрипт сессии: projects/<папка проекта>/<id>.jsonl; имя папки не вычисляем — ищем. */
-export function findTranscript(projectsRoot, sessionId) {
-  if (!sessionId) return null;
-  for (const folder of projectFolders(projectsRoot)) {
-    const file = join(folder, `${sessionId}.jsonl`);
-    if (existsSync(file)) return file;
-  }
-  return null;
+const SESSION_ID = /^[0-9a-f-]{36}$/i;
+
+/** Все файлы сессии: projects/<папка проекта>/<id>.jsonl; имя папки не вычисляем — ищем. */
+export function transcriptCopies(projectsRoot, sessionId) {
+  if (!SESSION_ID.test(String(sessionId ?? ""))) return [];
+  return projectFolders(projectsRoot).map((folder) => join(folder, `${sessionId}.jsonl`)).filter((file) => existsSync(file));
 }
+
+/**
+ * Какой из файлов сессии — её разговор: записанный последним. Их бывает два: перенос папки панели копирует
+ * разговоры в папку нового места и оставляет прежние (install/move-app-to-liver.mjs), а пишет Claude Code
+ * в один. Записаны в один миг (копия ещё не тронута) — больший. Ни одного нет — null. Недоступный сейчас
+ * (его удаляют или держат закрытым) — как пропавший: выбор идёт из остальных.
+ */
+export function newestTranscript(paths, { stat = statSync } = {}) {
+  let newest = null;
+  for (const path of paths) {
+    let info;
+    try { info = stat(path, { throwIfNoEntry: false }); } catch (error) { if (!isTransientFsError(error)) throw error; }
+    if (!info) continue;
+    if (!newest || info.mtimeMs > newest.mtimeMs || (info.mtimeMs === newest.mtimeMs && info.size > newest.size)) newest = { path, mtimeMs: info.mtimeMs, size: info.size };
+  }
+  return newest?.path ?? null;
+}
+
+/** Транскрипт сессии или null. Один поиск на всю панель; на каждом проходе — createTranscriptFinder. */
+export const findTranscript = (projectsRoot, sessionId) => newestTranscript(transcriptCopies(projectsRoot, sessionId));
 
 /** Отметку папок проектов снимают не чаще: один проход спрашивает о многих сессиях. */
 const STAMP_MS = 1000;
 /** Папка записана только что — второй файл мог лечь в тот же отсчёт времени файловой системы: отметке не верят. */
 const FRESH_MS = 2000;
-/** Сколько живёт «нет»: новый файл отметку не сдвинет, если часы перевели назад или папку вернули со старым временем. */
-const MISS_MS = 60_000;
+/** Сколько живёт ответ: новый файл отметку не сдвинет, если часы перевели назад или папку вернули со старым временем. */
+const KEEP_MS = 60_000;
+/** У найденного разговора новую копию высматривают не чаще: спешить некуда, а отметка стоит stat каждой папки. */
+const COPY_MS = 10_000;
 
 /**
- * findTranscript с памятью — для того, кто спрашивает о тех же сессиях на каждом проходе. Транскрипта нет
- * (в новой сессии ещё не писали) — папки обходят снова, когда в них появился файл (он меняет время
- * записи своей папки), и не реже раза в минуту. Поэтому о новой сессии узнают на ближайшем проходе, в худшем
- * случае — через минуту, а сколько агентов ждёт своей, неважно: отметка на всех одна. clock — настоящее время: с ним сравнивают время записи папок.
+ * findTranscript с памятью — для того, кто спрашивает о тех же сессиях на каждом проходе. Помнятся все
+ * файлы сессии, и на каждый вопрос из них берётся записанный последним: два stat, а не обход папок. Папки
+ * обходят снова, когда в них появился файл (он меняет время записи своей папки), и не реже раза в минуту.
+ * Поэтому о новой сессии узнают на ближайшем проходе, о новой копии найденного разговора — за COPY_MS, в худшем
+ * случае — через минуту, а сколько агентов ждёт своей сессии, неважно: отметка на всех одна. clock — настоящее
+ * время: с ним сравнивают время записи папок.
  */
-export function createTranscriptFinder({ projectsRoot, clock = Date.now, search = findTranscript }) {
-  const found = new Map(); // номер сессии → путь
-  const missed = new Map(); // номер сессии → { value, at }: отметка, при которой файла не было, и когда искали
+export function createTranscriptFinder({ projectsRoot, clock = Date.now, search = transcriptCopies }) {
+  const sessions = new Map(); // номер сессии → { paths, value, at, checkedAt }: файлы, отметка папок и когда искали, когда сверяли отметку
   let stamp = { at: -Infinity, value: 0 };
 
   /** Позднейшее время записи папок проектов. */
@@ -234,21 +256,29 @@ export function createTranscriptFinder({ projectsRoot, clock = Date.now, search 
 
   return (sessionId) => {
     if (!sessionId) return null;
-    const known = found.get(sessionId);
-    if (known && existsSync(known)) return known;
+    const known = sessions.get(sessionId);
+    const age = known ? clock() - known.at : -1;
+    const path = known ? newestTranscript(known.paths) : null;
+    // Был и пропал — искать сразу: разговор переехал в другую папку.
+    if (age >= 0 && age < KEEP_MS && (path || !known.paths.length)) {
+      if (path && clock() - known.checkedAt < COPY_MS) return path;
+      if (stampNow() === known.value) { known.checkedAt = clock(); return path; }
+    }
     // Отметка — до поиска: файл, появившийся между ними, найдёт сам поиск.
     const value = stampNow();
-    const miss = missed.get(sessionId);
-    const age = clock() - miss?.at;
-    if (miss?.value === value && age >= 0 && age < MISS_MS) return null;
-    const path = search(projectsRoot, sessionId);
-    if (found.size + missed.size >= 1000) { found.clear(); missed.clear(); } // сессии сменяются, память не растёт
-    found.delete(sessionId);
-    missed.delete(sessionId);
-    if (path) found.set(sessionId, path);
-    else if (clock() - value > FRESH_MS) missed.set(sessionId, { value, at: clock() });
-    return path;
+    const paths = search(projectsRoot, sessionId);
+    if (sessions.size >= 1000) sessions.clear(); // сессии сменяются, память не растёт
+    const at = clock();
+    sessions.set(sessionId, { paths, value: at - value > FRESH_MS ? value : null, at, checkedAt: at });
+    return newestTranscript(paths);
   };
+}
+
+let viewed = null;
+/** Транскрипт сессии для того, кто спрашивает часто, но своей памяти не держит (страницы панели): поиск с памятью, один на процесс. */
+export function findSessionTranscript(projectsRoot, sessionId) {
+  if (viewed?.projectsRoot !== projectsRoot) viewed = { projectsRoot, find: createTranscriptFinder({ projectsRoot }) };
+  return viewed.find(sessionId);
 }
 
 /**

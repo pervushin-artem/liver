@@ -459,7 +459,8 @@ export function sharedSessionId(stateDir) {
 
 /**
  * Транскрипт общей сессии агента: <stateDir>/session.id -> projects/<папка>/<id>.jsonl, как
- * Get-AgentTranscriptPath панели Windows. Нет сессии или файла — null.
+ * Get-AgentTranscriptPath панели Windows. Нет сессии или файла — null. Файл сменился на копию в папке нового
+ * места — копия начинается с тех же байтов, и место чтения (scanOffset) остаётся верным.
  */
 export function sharedTranscriptPath(stateDir, projectsRoot) {
   const sessionId = sharedSessionId(stateDir);

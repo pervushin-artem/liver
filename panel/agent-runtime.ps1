@@ -65,8 +65,8 @@ if (Test-Path -LiteralPath $sessionFile) {
 
 $canResume = $false
 if ($sessionId) {
-    $transcript = Get-ChildItem -LiteralPath (Join-Path $env:USERPROFILE '.claude\projects') -Recurse -File -Filter "$sessionId.jsonl" -ErrorAction SilentlyContinue | Select-Object -First 1
-    $canResume = $null -ne $transcript
+    . (Join-Path $PSScriptRoot 'claude-transcript.ps1')
+    $canResume = @(Get-TranscriptCopies (Join-Path $env:USERPROFILE '.claude\projects') $sessionId).Count -gt 0
 }
 
 if (-not $canResume) {

@@ -10,7 +10,7 @@
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -273,10 +273,17 @@ test("журнал: коротко, без токенов, по виду аге�
   try {
     const sid = "11111111-2222-4333-8444-555555555555";
     mkdirSync(join(env.AGENT_CONSOLE_CLAUDE_CHANNELS, "a"), { recursive: true });
-    writeFileSync(join(env.AGENT_CONSOLE_CLAUDE_CHANNELS, "a", "session.id"), sid);
+    const session = join(env.AGENT_CONSOLE_CLAUDE_CHANNELS, "a", "session.id");
+    writeFileSync(session, sid.replace(/5$/, "6"));
     assert.equal(agentLogTail(env, "claude:a").available, false);
+    writeFileSync(session, sid);
     mkdirSync(join(dir, ".claude", "projects", "C--work"), { recursive: true });
     writeFileSync(join(dir, ".claude", "projects", "C--work", `${sid}.jsonl`), `${JSON.stringify({ type: "user", message: { content: "привет" } })}\n`);
+    assert.deepEqual(agentLogTail(env, "claude:a").entries.map((e) => e.text), ["привет"]);
+    const left = join(dir, ".claude", "projects", "A--old", `${sid}.jsonl`);
+    mkdirSync(dirname(left));
+    writeFileSync(left, `${JSON.stringify({ type: "user", message: { content: "старая копия" } })}\n`);
+    utimesSync(left, 1_700_000_000, 1_700_000_000);
     assert.deepEqual(agentLogTail(env, "claude:a").entries.map((e) => e.text), ["привет"]);
     assert.equal(agentLogTail(env, "secretary:x").available, false);
     // Журнал запусков секретаря (launch.log): события лаунчера со временем, stderr моста — «сбой».

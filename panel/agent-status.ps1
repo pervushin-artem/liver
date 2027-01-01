@@ -16,6 +16,7 @@
 
 . (Join-Path $PSScriptRoot 'i18n.ps1')
 . (Join-Path $PSScriptRoot 'state-since.ps1')
+. (Join-Path $PSScriptRoot 'claude-transcript.ps1')
 . (Join-Path $PSScriptRoot 'log-file.ps1')
 
 $script:consoleCoreDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'console-core'
@@ -335,54 +336,6 @@ function Remove-StalePanelResults([string]$Dir, [datetime]$Now, [int]$MaxAgeMinu
 }
 
 # --- Последняя активность ----------------------------------------------------
-#
-# Транскрипт сессии агента: ~/.claude/projects/<папка>/<id>.jsonl; имя папки не вычисляем — ищем. Найденный
-# помнится, пока он на месте и сессия та же. Нет его (в новой сессии ещё не писали) — папки обходят снова,
-# когда в них появился файл (он меняет время записи своей папки), и не реже раза в минуту: отметку не сдвинет
-# файл в папке по ссылке, после перевода часов назад, в папке, возвращённой со старым временем. О новой сессии
-# поэтому узнают на ближайшем проходе, в худшем случае — через минуту, а агент, чьего транскрипта нет вовсе,
-# обхода на каждом проходе не стоит: отметка на всех одна. Время — UTC: местное дважды в год прыгает на час.
-# То же в ядре — createTranscriptFinder (console-core\transcript-activity.mjs).
-$script:transcriptCache = @{}   # каталог агента -> { Root, SessionId, Path | MissStamp, MissAt }
-$script:projectsStamp = $null
-
-# Позднейшее время записи папок проектов; не чаще раза в секунду.
-function Get-ProjectsStamp([string]$ProjectsRoot) {
-    $now = [DateTime]::UtcNow
-    $known = $script:projectsStamp
-    if ($known -and $known.Root -eq $ProjectsRoot -and [Math]::Abs(($now - $known.At).TotalSeconds) -lt 1) { return $known.Value }
-    $value = [DateTime]::MinValue
-    if ([IO.Directory]::Exists($ProjectsRoot)) {
-        foreach ($folder in [IO.Directory]::GetDirectories($ProjectsRoot)) { $at = [IO.Directory]::GetLastWriteTimeUtc($folder); if ($at -gt $value) { $value = $at } }
-    }
-    $script:projectsStamp = @{ Root = $ProjectsRoot; At = $now; Value = $value }
-    return $value
-}
-
-function Find-AgentTranscript([string]$Dir, [string]$ProjectsRoot) {
-    $sessionFile = Join-Path $Dir 'session.id'
-    if (-not [IO.File]::Exists($sessionFile)) { return $null }
-    $sessionId = ([IO.File]::ReadAllText($sessionFile)).Trim()
-    if ($sessionId -notmatch '^[0-9a-fA-F-]{36}$') { return $null }
-    $known = $script:transcriptCache[$Dir]
-    if ($known -and ($known.SessionId -ne $sessionId -or $known.Root -ne $ProjectsRoot)) { $known = $null }
-    if ($known -and $known.Path -and [IO.File]::Exists($known.Path)) { return $known.Path }
-    # Отметка — до поиска: файл, появившийся между ними, найдёт сам поиск.
-    $stamp = Get-ProjectsStamp $ProjectsRoot
-    $now = [DateTime]::UtcNow
-    if ($known -and -not $known.Path -and $known.MissStamp -eq $stamp -and $now -ge $known.MissAt -and ($now - $known.MissAt).TotalSeconds -lt 60) { return $null }
-    $script:transcriptCache.Remove($Dir)
-    if (-not [IO.Directory]::Exists($ProjectsRoot)) { return $null }
-    foreach ($folder in [IO.Directory]::GetDirectories($ProjectsRoot)) {
-        $path = [IO.Path]::Combine($folder, "$sessionId.jsonl")
-        if (-not [IO.File]::Exists($path)) { continue }
-        $script:transcriptCache[$Dir] = @{ Root = $ProjectsRoot; SessionId = $sessionId; Path = $path }
-        return $path
-    }
-    # Папка записана только что — второй файл мог лечь в тот же отсчёт времени: такой отметке не верят.
-    if (($now - $stamp).TotalSeconds -gt 2) { $script:transcriptCache[$Dir] = @{ Root = $ProjectsRoot; SessionId = $sessionId; Path = $null; MissStamp = $stamp; MissAt = $now } }
-    return $null
-}
 
 function Get-ClaudeLastActivity([string]$Dir, [string]$ProjectsRoot) {
     $path = Find-AgentTranscript $Dir $ProjectsRoot

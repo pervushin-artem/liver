@@ -5,8 +5,8 @@
 // panel/agent-activity.ps1, agent-status.ps1 и лестница supervisor-rows.ps1; одни ответы на один
 // вход держат tests/fixtures/supervisor-parity (transcript-activity.json, claude-shared*).
 //
-// Проход дешёвый: у неизменившегося транскрипта — один stat, у выросшего — чтение дописанного
-// (readTranscript, transcript-activity.mjs). Папка транскрипта, доверие и вход спрашиваются только когда нужны.
+// Проход дешёвый: у неизменившегося транскрипта — два stat, у выросшего — чтение дописанного
+// (createTranscriptFinder и readTranscript, transcript-activity.mjs). Папка транскрипта, доверие и вход спрашиваются только когда нужны.
 
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -65,13 +65,11 @@ export function createClaudeFacts({
   /** Занятость и время последнего сообщения (мс или null — разговора ещё нет). */
   function transcriptOf(entry, sessionId, startedAt) {
     if (entry.sessionId !== sessionId) Object.assign(entry, { sessionId, transcript: null });
+    // Который из файлов сессии — её разговор, спрашивается каждый раз: пишут бывает уже в другой.
     try {
-      let next = entry.transcript && readTranscript(entry.transcript.path, entry.transcript, { open });
-      if (!next) {
-        const path = find(sessionId);
-        next = path && readTranscript(path, null, { open });
-      }
-      entry.transcript = next || null;
+      const path = find(sessionId);
+      if (entry.transcript?.path !== path) entry.transcript = null;
+      entry.transcript = path && readTranscript(path, entry.transcript, { open });
     } catch (error) {
       if (!error.code) throw error;
       // Файл занят: ответ — прежний, а без него «простаивает» было бы догадкой, по ней агента усыпили бы.

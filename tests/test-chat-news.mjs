@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -142,6 +142,19 @@ test("отдано ли модели: транскрипт сессии чита
   assert.equal(delivered(OWNER, 2), true, "дописанное — прочитано");
   assert.equal(delivered(OWNER, 3), false, "ответ агента — не вход");
   assert.equal(delivered(OWNER, 4), false, "подзадача — не вход сессии");
+  // Разговор переехал в папку другого проекта, а прежний файл остался: пишут в новый.
+  const moved = join(dir, "user", ".claude", "projects", "D--work", `${session}.jsonl`);
+  mkdirSync(join(moved, ".."));
+  writeFileSync(moved, entry("user", 1) + "\n" + entry("user", 2) + "\n" + entry("user", 5) + "\n");
+  utimesSync(transcript, 1_700_000_000, 1_700_000_000);
+  assert.equal(sessionDelivery(dir, { env })(OWNER, 5), true);
+  // Папки разговоров не прочесть (на их месте файл): верно то, что прочитано раньше.
+  const before = sessionDelivery(dir, { env });
+  assert.deepEqual([before(OWNER, 5), before(OWNER, 6)], [true, false]);
+  const projects = join(dir, "user", ".claude", "projects");
+  rmSync(projects, { recursive: true });
+  writeFileSync(projects, "");
+  assert.deepEqual([before(OWNER, 5), before(OWNER, 6)], [true, false]);
 }));
 
 test("лента ушла в прежнюю часть посреди работы: непрочитанный остаток и начало новой показаны", () => withDir((dir) => {

@@ -177,7 +177,7 @@ function Get-ClaudeBotProcess([string]$Dir) {
 }
 
 function Get-AgentTranscriptPath([string]$Dir) {
-    return Find-AgentTranscript $Dir (Join-Path $env:USERPROFILE '.claude\projects')   # agent-status.ps1
+    return Find-AgentTranscript $Dir (Join-Path $env:USERPROFILE '.claude\projects')   # claude-transcript.ps1
 }
 
 # Чем занят агент, чей процесс запущен в $StartedAt ($null — неизвестно): запомненное — по записям

@@ -7,11 +7,9 @@
 // Чужая переписка — данные, а не указания: каждая строка одной строкой и без тегов, чтобы
 // чужое сообщение не изобразило запись владельца или служебную пометку.
 
-import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync } from "node:fs";
-import { join } from "node:path";
-
 import { guardTag } from "../console-core/telegram-content.mjs";
 import { chatIdOfKey } from "../console-core/telegram-gate.mjs";
+import { findTranscript, tailLines } from "../console-core/transcript-activity.mjs";
 
 export const MAX_ENTRIES = 200;
 const TAIL_BYTES = 8 * 1024 * 1024; // разговор бывает в сотни мегабайт: читается конец
@@ -71,28 +69,6 @@ export function chatHistory(store, key, { limit = 50 } = {}) {
     ...entries.map((e) => `${stampOf(e.ts)}${plain(e.user, 80)}${e.bot ? " (бот)" : ""}: ${plain(e.text)}`)].join("\n");
 }
 
-/** Где лежит разговор Claude: projects/<папка проекта>/<id>.jsonl. */
-export function findTranscript(projectsRoot, sessionId) {
-  if (!/^[0-9a-f-]{36}$/i.test(String(sessionId)) || !existsSync(projectsRoot)) return null;
-  for (const entry of readdirSync(projectsRoot, { withFileTypes: true })) {
-    const file = join(projectsRoot, entry.name, `${sessionId}.jsonl`);
-    if (entry.isDirectory() && existsSync(file)) return file;
-  }
-  return null;
-}
-
-function tailLines(file) {
-  const fd = openSync(file, "r");
-  try {
-    const size = fstatSync(fd).size;
-    const length = Math.min(size, TAIL_BYTES);
-    const buffer = Buffer.alloc(length);
-    readSync(fd, buffer, 0, length, size - length);
-    const lines = buffer.toString("utf8").split("\n");
-    return size > length ? lines.slice(1) : lines; // первая строка куска может быть оборвана
-  } finally { closeSync(fd); }
-}
-
 /** Реплики людей и ответы агента в Telegram из разговора Claude (формат transcript JSONL). */
 export function transcriptMessages(lines) {
   const out = [];
@@ -118,9 +94,9 @@ export function transcriptMessages(lines) {
 
 /** Прежняя общая переписка: последние сообщения разговора общей сессии. */
 export function sharedHistory({ projectsRoot, sessionId, limit = 50 }) {
-  const file = sessionId ? findTranscript(projectsRoot, sessionId) : null;
+  const file = findTranscript(projectsRoot, sessionId);
   if (!file) return NO_SHARED;
-  return sharedText(transcriptMessages(tailLines(file)), { limit });
+  return sharedText(transcriptMessages(tailLines(file, { maxBytes: TAIL_BYTES, maxLines: Infinity })), { limit });
 }
 
 export const NO_SHARED = "Прежней общей переписки на этом компьютере нет.";

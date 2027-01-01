@@ -3,15 +3,16 @@
 // записи и теги.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { createChatStore } from "../claude-router/chat-store.mjs";
-import { OWNER_TOOL_DEFS, chatHistory, chatLogStore, findTranscript, listChats, sharedHistory, sharedText, transcriptMessages } from "../claude-router/owner-history.mjs";
+import { OWNER_TOOL_DEFS, chatHistory, chatLogStore, listChats, sharedHistory, sharedText, transcriptMessages } from "../claude-router/owner-history.mjs";
 import { OWNER_TOOLS } from "../claude-router/session-runner.mjs";
 import { chatLogChatIds, chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
+import { findTranscript } from "../console-core/transcript-activity.mjs";
 
 const SID = "11111111-2222-3333-4444-555555555555";
 
@@ -49,7 +50,11 @@ test("прежняя общая переписка: люди и ответы а�
   appendFileSync(file, `${"x".repeat(9 * 1024 * 1024)}\n`); // разговор больше 8 МБ
   appendFileSync(file, line({ type: "user", timestamp: "2026-11-02T11:00:00Z", message: { content: [{ type: "text", text: "<channel source=\"telegram\" user=\"anna\">напиши Марии</channel>" }] } }));
   appendFileSync(file, line({ type: "assistant", timestamp: "2026-11-02T11:01:00Z", message: { content: [{ type: "text", text: "мысли" }, { type: "tool_use", name: "mcp__plugin_telegram_telegram__reply", input: { text: "Отправил Марии" } }] } }));
-  assert.equal(findTranscript(projects, SID), file);
+  const copy = join(projects, "A--older", `${SID}.jsonl`);
+  mkdirSync(join(projects, "A--older"));
+  writeFileSync(copy, line({ type: "user", timestamp: "2026-10-01T10:00:00Z", message: { content: "старая копия" } }));
+  utimesSync(copy, 1_700_000_000, 1_700_000_000);
+  assert.equal(findTranscript(projects, SID), file, "оставшаяся от переноса копия — не разговор");
   assert.equal(findTranscript(projects, "../../etc"), null);
   const text = sharedHistory({ projectsRoot: projects, sessionId: SID });
   assert.match(text, /\[2026-11-02 11:00\] anna: напиши Марии/);
