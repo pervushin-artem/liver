@@ -90,6 +90,10 @@ jobs:
       # Проход службы по 20 агентам с транскриптами по 300 МБ (tools/measure-transcripts.mjs). Только отчёт.
       - name: Measure transcripts
         run: node tools/measure-transcripts.mjs --label "Linux"
+      # Снимок панели при 20 и 60 агентах и сверка кода на диске (tools/measure-state.mjs): время
+      # ответа, чтения файлов, остановка потока сервера. Только отчёт.
+      - name: Measure panel state
+        run: node tools/measure-state.mjs --label "Linux"
       # Настоящий Claude Code — отдельно, вне PATH и домашней папки: по его `claude --help`
       # тест сверяет шкалу --effort с console-core/engines.json (tests/test-claude-cli-effort.mjs).
       # Свежая версия — намеренно: проверка ловит смену шкалы в новом CLI. Не поставился (сбой
@@ -139,6 +143,10 @@ jobs:
       # Проход службы по 20 агентам с транскриптами по 300 МБ (tools/measure-transcripts.mjs). Только отчёт.
       - name: Measure transcripts
         run: node tools/measure-transcripts.mjs --label "macOS"
+      # Снимок панели при 20 и 60 агентах и сверка кода на диске (tools/measure-state.mjs): время
+      # ответа, чтения файлов, остановка потока сервера. Только отчёт.
+      - name: Measure panel state
+        run: node tools/measure-state.mjs --label "macOS"
       - name: Node tests (macOS)
         run: node tools/portable-tests.mjs
 
@@ -240,6 +248,10 @@ jobs:
       # Проход службы по 20 агентам с транскриптами по 300 МБ (tools/measure-transcripts.mjs). Только отчёт.
       - name: Measure transcripts
         run: node tools/measure-transcripts.mjs --label "Windows"
+      # Снимок панели при 20 и 60 агентах и сверка кода на диске (tools/measure-state.mjs): время
+      # ответа, чтения файлов, остановка потока сервера. Только отчёт.
+      - name: Measure panel state
+        run: node tools/measure-state.mjs --label "Windows"
       # То же у супервизора PowerShell. Только отчёт.
       - name: Measure transcripts (PowerShell)
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/measure-transcripts.ps1
