@@ -111,7 +111,8 @@ async function measureAgents(from, count) {
     const { startServer } = await from("web-panel/server.mjs");
     const { launchAuthorization } = await from("web-panel/auth.mjs");
     const secret = "measure-secret";
-    const started = await startServer({ env, port: 0, secret, samePeer: async () => true, startSupervisor: async () => {} });
+    // Сверка кода меряется отдельно (measureCode): её чтения — не в счёт снимка.
+    const started = await startServer({ env, port: 0, secret, samePeer: async () => true, startSupervisor: async () => {}, codeChanged: () => false });
     server = started.server;
     const base = `http://127.0.0.1:${started.port}`;
     const { url } = await (await fetch(`${base}/api/launch-code`, { method: "POST", headers: { Authorization: launchAuthorization(secret).header } })).json();

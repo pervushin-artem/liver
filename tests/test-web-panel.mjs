@@ -5,17 +5,18 @@
 
 import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import { MAX_LOGIN_CODES, handlerFailure, startServer, timerGivesWork, widensAgent, widensProject } from "../web-panel/server.mjs";
 import { cleanPanelOptions, profileEnv } from "./helpers/clean-machine.mjs";
 import { launchAuthorization, sign } from "../web-panel/auth.mjs";
-import { codeStamp, watchCode } from "../web-panel/build-stamp.mjs";
+import { watchCode } from "../web-panel/build-stamp.mjs";
 import { openPanel } from "../web-panel/open.mjs";
 import { accessStatus, beginEnrollment, changeAccessApproved, confirmEnrollment, readReach, setReach, writeApproval } from "../console-core/guard.mjs";
 import { createAgent } from "../console-core/provision.mjs";
@@ -165,39 +166,59 @@ test("файлы обновились без перезапуска: серве�
   } finally { removeTestDir(dir); }
 });
 
-test("другая версия на диске: по содержимому, не чаще раза в минуту; сбой чтения ответа не меняет", () => {
+test("другая версия на диске: по содержимому, не чаще раза в минуту и в фоне; без правок файлы не перечитываются; сбой чтения ответа не меняет", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ac-stamp-"));
+  // Только своя папка: серверы прежних тестов ещё могут сверять в фоне настоящий код.
+  const reads = [];
+  const real = fs.promises.readFile;
+  fs.promises.readFile = function counting(path, ...rest) { if (String(path).startsWith(dir)) reads.push(basename(String(path))); return real.call(this, path, ...rest); };
+  syncBuiltinESMExports();
+  // Каждая запись — со своим временем: часы файловой системы могут не сдвинуться между двумя подряд.
+  let written = Date.now() - 1_000_000;
+  const write = (path, text) => { written += 1000; writeFileSync(path, text); utimesSync(path, new Date(written), new Date(written)); };
   try {
+    const x = join(dir, "a", "x.mjs");
     mkdirSync(join(dir, "a"));
-    writeFileSync(join(dir, "a", "x.mjs"), "1");
-    const before = codeStamp([dir]);
-    writeFileSync(join(dir, "a", "x.mjs"), "1");
-    writeFileSync(join(dir, "readme.txt"), "не код");
-    assert.equal(codeStamp([dir]), before, "то же содержимое — та же версия");
-    writeFileSync(join(dir, "a", "x.mjs"), "2");
-    assert.notEqual(codeStamp([dir]), before);
-  } finally { removeTestDir(dir); }
+    write(x, "1");
+    writeFileSync(join(dir, "b.json"), "{}");
+    let time = 0;
+    const outdated = watchCode({ dirs: [dir], now: () => time });
+    /** Следующая минута: вопрос начинает сверку и отвечает прежним, ответ — после её конца. */
+    const nextMinute = async () => { time += 60_000; const before = outdated(); await outdated.settled(); reads.sort(); return [before, outdated(), reads.splice(0)]; };
+    await outdated.settled();
+    assert.deepEqual([outdated(), reads.sort().splice(0)], [false, ["b.json", "x.mjs"]], "при запуске код прочитан один раз");
 
-  let time = 0;
-  let disk = "v1";
-  let reads = 0;
-  const stamp = () => { reads++; if (disk === null) throw new Error("обновляется"); return disk; };
-  const outdated = watchCode({ stamp, now: () => time });
-  disk = "v2";
-  assert.deepEqual([outdated(), reads], [false, 1], "минута не прошла");
-  time += 60_000;
-  assert.deepEqual([outdated(), outdated(), reads], [true, true, 2]);
-  disk = null;
-  time += 60_000;
-  assert.equal(outdated(), true, "не прочиталось — прежний ответ");
-  disk = "v1";
-  time += 60_000;
-  assert.equal(outdated(), false, "вернули прежнюю версию");
-  disk = null;
-  const blind = watchCode({ stamp, now: () => time });
-  time += 60_000;
-  assert.equal(blind(), false);
-  assert.match(codeStamp(), /^[0-9a-f]{64}$/, "настоящие папки читаются");
+    write(x, "2");
+    time += 59_999;
+    outdated();
+    await outdated.settled();
+    assert.deepEqual([outdated(), reads], [false, []], "минута не прошла — диск не трогаем");
+    time -= 59_999;
+    assert.deepEqual(await nextMinute(), [false, true, ["x.mjs"]], "читается только изменившийся файл; вопрос сверки не ждёт");
+    assert.deepEqual(await nextMinute(), [true, true, []], "правок нет — ни одного чтения");
+    write(x, "1");
+    assert.deepEqual(await nextMinute(), [true, false, ["x.mjs"]], "другое время, то же содержимое — та же версия");
+    writeFileSync(join(dir, "readme.txt"), "не код");
+    assert.deepEqual(await nextMinute(), [false, false, []]);
+    writeFileSync(join(dir, "new.mjs"), "новый файл");
+    assert.equal((await nextMinute())[1], true);
+    rmSync(join(dir, "new.mjs"));
+    assert.equal((await nextMinute())[1], false);
+
+    renameSync(x, join(dir, "x.tmp"));
+    assert.equal((await nextMinute())[1], true, "файла нет — другая версия");
+    fs.promises.readFile = async () => { throw new Error("обновляется"); };
+    syncBuiltinESMExports();
+    write(x, "1");
+    assert.equal((await nextMinute())[1], true, "не прочиталось — прежний ответ");
+  } finally {
+    fs.promises.readFile = real;
+    syncBuiltinESMExports();
+    removeTestDir(dir);
+  }
+  const live = watchCode();
+  await live.settled();
+  assert.equal(live(), false, "настоящие папки читаются");
 });
 
 test("чужой Host отвергается (DNS rebinding)", async () => {

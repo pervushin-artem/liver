@@ -8,6 +8,7 @@
 
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
+import { readFile, readdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -31,36 +32,65 @@ export function readAssets(dir) {
   return new Map(readdirSync(dir).filter((name) => ASSET_RE.test(name)).map((name) => [name, readFileSync(join(dir, name))]));
 }
 
-function filesIn(dir) {
-  return readdirSync(dir, { withFileTypes: true })
-    .sort((a, b) => (a.name < b.name ? -1 : 1))
-    .flatMap((entry) => {
-      const path = join(dir, entry.name);
-      return entry.isDirectory() ? filesIn(path) : /\.(mjs|js|json|html|css)$/.test(entry.name) ? [path] : [];
-    });
+// --- «на диске уже другая версия?» ------------------------------------------------
+//
+// Сверяется содержимое, а не время файла: оно меняется и без правки (например, от git). Но читается
+// содержимое, только когда у файла сменились время или размер, — в покое сверка стоит одного stat на
+// файл. Вся она идёт в фоне, по файлу за раз: поток сервера она не держит.
+
+async function filesIn(dir) {
+  const files = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) files.push(...await filesIn(path));
+    else if (/\.(mjs|js|json|html|css)$/.test(entry.name)) files.push(path);
+  }
+  return files;
 }
 
-/** Отпечаток по содержимому: время файла меняется и без правки (например, от git). */
-export function codeStamp(dirs = CODE_DIRS) {
-  const hash = createHash("sha256");
-  for (const path of dirs.flatMap(filesIn)) hash.update(`${path}\n`).update(readFileSync(path)).update("\n");
-  return hash.digest("hex");
+/** Файлы кода: Map(путь → { mark, digest }); digest файла с прежней отметкой mark берётся из known. */
+async function readCode(dirs, known) {
+  const code = new Map();
+  for (const dir of dirs) {
+    for (const path of await filesIn(dir)) {
+      // Отметка — до чтения: правка, попавшая между ними, сменит её, и файл прочтётся снова.
+      const { size, mtimeMs, ctimeMs } = await stat(path);
+      const mark = `${size} ${mtimeMs} ${ctimeMs}`;
+      const before = known.get(path);
+      code.set(path, before?.mark === mark ? before : { mark, digest: createHash("sha256").update(await readFile(path)).digest("hex") });
+    }
+  }
+  return code;
 }
+
+const sameCode = (a, b) => a.size === b.size && [...a].every(([path, { digest }]) => b.get(path)?.digest === digest);
 
 /**
- * Возвращает функцию «на диске уже другая версия?». Диск читается не чаще раза в минуту.
- * Не прочитался (файлы как раз обновляются) — прежний ответ: панель работает и без него.
+ * Возвращает функцию «на диске уже другая версия?». Отвечает сразу — итогом последней сверки; новую
+ * начинает не чаще раза в минуту, её итог увидит следующий вопрос. Не прочиталось (файлы как раз
+ * обновляются) — прежний ответ: панель работает и без него. settled() — конец идущей сверки.
  */
-export function watchCode({ stamp = codeStamp, now = Date.now } = {}) {
-  let started = null;
-  try { started = stamp(); } catch { /* сравнивать не с чем */ }
-  let checkedAt = now();
+export function watchCode({ dirs = CODE_DIRS, now = Date.now } = {}) {
+  let started = null;      // код, с которым запущен сервер
+  let seen = new Map();    // код на диске по последней сверке
   let outdated = false;
-  return () => {
-    if (started !== null && now() - checkedAt >= CHECK_MS) {
+  let checkedAt = now();
+  let checking = null;
+  const check = async () => {
+    try {
+      seen = await readCode(dirs, seen);
+      started ??= seen;
+      outdated = !sameCode(started, seen);
+    } catch { /* файлы меняются прямо сейчас — в следующий раз */ }
+    checking = null;
+  };
+  checking = check();
+  const ask = () => {
+    if (!checking && now() - checkedAt >= CHECK_MS) {
       checkedAt = now();
-      try { outdated = stamp() !== started; } catch { /* в следующий раз */ }
+      checking = check();
     }
     return outdated;
   };
+  return Object.assign(ask, { settled: async () => { await checking; } });
 }
