@@ -17,12 +17,13 @@
 // последней строкой stderr и в failed.txt; запись остаётся, и следующий запуск начинает заново.
 
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { gitReason, gitRunner } from "./git-exec.mjs";
+import { appendLog } from "./log-file.mjs";
 import { electronBinary } from "./platform/desktop.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 import { noticeAfter } from "./platform/notice.mjs";
@@ -36,7 +37,6 @@ const BUSY = 4;
 /** Обновление скачивает библиотеки до записи; под ней — минуты. */
 const UPDATE_WAIT_MS = 20 * 60_000;
 const PROGRAM_EXIT_MS = 30_000;
-const LOG_LIMIT = 256 * 1024;
 
 const here = dirname(fileURLToPath(import.meta.url));
 /** Папка программы: этот файл — в .liver-update/code/console-core. */
@@ -57,16 +57,9 @@ export async function recoverUpdate(root, { git = gitRunner(root) } = {}) {
   return { from: record.from, to: record.to, keepDir, ...result };
 }
 
-function recoveryLog(record) {
-  const file = join(record.home, "update-recovery.log");
-  return (line) => {
-    try {
-      mkdirSync(record.home, { recursive: true });
-      if (statSync(file, { throwIfNoEntry: false })?.size > LOG_LIMIT) rmSync(file);
-      appendFileSync(file, `${new Date().toISOString()} [${process.pid}] ${line}\n`, { mode: 0o600 });
-    } catch { /* без журнала, но программа возвращается */ }
-  };
-}
+const recoveryLog = (record) => (line) => {
+  try { appendLog(join(record.home, "update-recovery.log"), `${new Date().toISOString()} [${process.pid}] ${line}\n`); } catch { /* без журнала, но программа возвращается */ }
+};
 
 async function waitFor(ready, timeoutMs, stepMs = 500) {
   for (const deadline = Date.now() + timeoutMs; ;) {
