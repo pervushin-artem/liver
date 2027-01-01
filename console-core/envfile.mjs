@@ -27,7 +27,7 @@ export function isPlausibleBotToken(token) {
 
 /**
  * Токен бота в тексте .env или пустая строка — одно правило на всех, кто его читает (панель Windows —
- * Read-AgentBotToken, panel/agent-sleep.ps1): имя с начала строки и «=» без пробелов, как у плагина.
+ * Get-ClaudeStateDirToken, panel/agent-token.ps1): имя с начала строки и «=» без пробелов, как у плагина.
  * «TELEGRAM_BOT_TOKEN = x» плагин не видит — и мы не видим. BOM и \r прощаем: роутеру они не мешают.
  */
 export function botTokenIn(text) {

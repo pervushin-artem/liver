@@ -116,6 +116,24 @@ try {
     Assert-Equal 'без bot.pid — по окну лаунчера' "$($byWindow.Reason)|$($byWindow.Process.ProcessId)" 'launcher|901'
     Assert-True 'чужое окно не подходит' (-not (Find-ClaudeAgentProcess $tree $stateDir { param($line) $line -like '*other-bot*' }))
 
+    Write-Host 'Имя замка бота — по .env, как его пишет панель:' -ForegroundColor Cyan
+    # Имя закреплено числом: рядом живут агенты, поднятые прежним лаунчером, и другое имя пустило бы вторую копию.
+    $botLock = 'Local\AgentConsole-Agent-Bot-a75d33b563b35c44d6be6a3e00921233'
+    $envDir = Join-Path $root 'envdir'
+    New-Item -ItemType Directory -Force -Path $envDir | Out-Null
+    $ordinary = [ordered]@{
+        'одна строка' = "TELEGRAM_BOT_TOKEN=123456:LOCK-name_1`n"; 'CRLF' = "TELEGRAM_BOT_TOKEN=123456:LOCK-name_1`r`n"; 'без конца строки' = 'TELEGRAM_BOT_TOKEN=123456:LOCK-name_1'
+        'среди других' = "# бот`nOTHER=1`nTELEGRAM_BOT_TOKEN=123456:LOCK-name_1`nTELEGRAM_BOT_TOKEN=second`n"; 'пробел в конце' = "TELEGRAM_BOT_TOKEN=123456:LOCK-name_1 `n"; 'BOM' = ([string][char]0xFEFF + "TELEGRAM_BOT_TOKEN=123456:LOCK-name_1`n")
+    }
+    foreach ($kind in $ordinary.Keys) {
+        [IO.File]::WriteAllText((Join-Path $envDir '.env'), $ordinary[$kind], (New-Object Text.UTF8Encoding $false))
+        Assert-Equal "${kind}: имя прежнее" (@(Get-AgentInstanceMutexNames $envDir (Get-ClaudeStateDirToken $envDir))[1]) $botLock
+    }
+    foreach ($line in @('TELEGRAM_BOT_TOKEN = 1:a', 'TELEGRAM_BOT_TOKEN= 1:a', 'telegram_bot_token=1:a', 'TELEGRAM_BOT_TOKEN=')) {
+        [IO.File]::WriteAllText((Join-Path $envDir '.env'), $line, (New-Object Text.UTF8Encoding $false))
+        Assert-Equal "«$line» плагин не видит — токена нет ни у лаунчера, ни у супервизора" ('{0}|{1}' -f (Get-ClaudeStateDirToken $envDir), (Read-AgentBotToken $envDir)) '|'
+    }
+
     Write-Host 'Замок между процессами:' -ForegroundColor Cyan
     $lockDir = Join-Path $root 'lockdir'
     New-Item -ItemType Directory -Force -Path $lockDir | Out-Null

@@ -25,6 +25,7 @@
 #   создан позже.
 
 . (Join-Path $PSScriptRoot 'agent-job.ps1')
+. (Join-Path $PSScriptRoot 'agent-token.ps1')   # Get-ClaudeStateDirToken — для имени замка бота
 
 function Get-AgentInstanceHash([string]$Text) {
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -61,15 +62,6 @@ function Enter-NamedMutex([string]$Name, [int]$TimeoutMilliseconds) {
     catch { if (Test-AbandonedMutexError $_) { $owned = $true } else { $mutex.Dispose(); throw } }
     if (-not $owned) { $mutex.Dispose(); return $null }
     return $mutex
-}
-
-# Токен бота Claude-агента — только для имени замка (в имени — хэш, не токен).
-function Get-ClaudeStateDirToken([string]$StateDir) {
-    $file = Join-Path $StateDir '.env'
-    if (-not (Test-Path -LiteralPath $file)) { return '' }
-    $line = @([IO.File]::ReadAllLines($file) | Where-Object { $_ -like 'TELEGRAM_BOT_TOKEN=*' })[0]
-    if (-not $line) { return '' }
-    return $line.Substring('TELEGRAM_BOT_TOKEN='.Length).Trim()
 }
 
 function Get-AgentInstanceHolderFile([string]$StateDir) { return (Join-Path $StateDir 'instance.json') }

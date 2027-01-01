@@ -112,7 +112,7 @@ test(".env: без BOM, без CR, прочие строки сохраняют�
       .map((l) => l.match(/^(\w+)=(.*)$/)).filter(Boolean).map((m) => [m[1], m[2]]));
     assert.equal(parsed.TELEGRAM_BOT_TOKEN, TOKEN);
     assert.equal(hasBotToken(dir), true);
-    // То же правило у супервизора Windows — Read-AgentBotToken (tests/Test-AgentSleep.ps1).
+    // То же правило у супервизора и лаунчера Windows — panel/agent-token.ps1 (tests/Test-AgentSleep.ps1, Test-AgentInstance.ps1).
     writeFileSync(join(dir, ".env"), " TELEGRAM_BOT_TOKEN=1:a\nTELEGRAM_BOT_TOKEN = 1:a\nTELEGRAM_BOT_TOKEN= 1:a\nTELEGRAM_BOT_TOKEN=\n");
     assert.deepEqual([hasBotToken(dir), readBotToken(dir)], [false, ""], "пробелы вокруг «=» плагин не понимает — токена нет");
     let message = "";

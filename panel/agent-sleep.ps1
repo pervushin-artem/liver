@@ -23,6 +23,7 @@
 
 . (Join-Path $PSScriptRoot 'i18n.ps1')
 . (Join-Path $PSScriptRoot 'state-since.ps1')
+. (Join-Path $PSScriptRoot 'agent-token.ps1')
 # Каталоги модулей PowerShell 7 из PSModulePath — прочь до первого ConvertTo-SecureString (panel\desktop-modules.ps1).
 . (Join-Path $PSScriptRoot 'desktop-modules.ps1')
 #
@@ -34,21 +35,15 @@
 Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-# Токен бота. Строка .env — по правилу плагина Telegram (server.ts, /^(\w+)=(.*)$/): имя с начала строки и
-# «=» без пробелов; «TELEGRAM_BOT_TOKEN = x» плагин не видит, и панель тоже (так же hasBotToken в
-# console-core\envfile.mjs). У агентов Claude он лежит открытым в .env каталога состояния, у
+# Токен бота. У агентов Claude он лежит открытым в .env каталога состояния (agent-token.ps1), у
 # Codex — зашифрованным DPAPI на пользователя (обычный SecureString). Пустая
 # строка означает «токена нет», и это не ошибка: такой агент просто не умеет
 # спать (см. Test-CanSleep).
 function Read-AgentBotToken([string]$AgentDir) {
     if (-not $AgentDir) { return '' }
 
-    $envFile = Join-Path $AgentDir '.env'
-    if (Test-Path -LiteralPath $envFile) {
-        foreach ($line in @((Get-Content -LiteralPath $envFile -Raw -ErrorAction SilentlyContinue) -split "`r?`n")) {
-            if ($line -cmatch '^TELEGRAM_BOT_TOKEN=(\S+)') { return $matches[1] }
-        }
-    }
+    try { $token = Get-ClaudeStateDirToken $AgentDir } catch { $token = '' }   # .env занят — спросим на следующем проходе
+    if ($token) { return $token }
 
     $dpapiFile = Join-Path $AgentDir 'token.dpapi'
     if (Test-Path -LiteralPath $dpapiFile) {
