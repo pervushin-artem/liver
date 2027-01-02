@@ -61,7 +61,7 @@ export function createUpdate({ env, clock, tr }, { updater, restartAfterUpdate, 
     const offline = value.failed === true && value.offline === true;
     updateCache = { at: clock(), ttl: offline ? OFFLINE_TTL_MS : UPDATE_TTL_MS, value };
     if (offline) retryWhenOnline();
-    if (value.failed || !value.supported) return;
+    if (value.failed || value.supported === false) return;
     // Не записалось (нет места) — проверка всё равно удалась, не узнаем только её время.
     try { autoUpdater.markChecked(); } catch (error) { console.error(`update-check: ${error?.message ?? error}`); }
   }

@@ -453,5 +453,5 @@ for (const [lang, width] of [["ru", 1440], ["en", 700]]) test(`${lang}, ${width}
       ${SHOTS ? `console.log("__e2e_shot:update-card-${lang}-${width}-" + name); await new Promise((r) => setTimeout(r, 1500));` : ""}
     }
   })()`;
-  assert.deepEqual(problems(await inApp(["/settings"], { lang, width, height: width > 720 ? 900 : 844, afterRoute })), []);
+  assert.deepEqual(problems(await inApp(["/settings"], { lang, width, height: width > 720 ? 900 : 844, afterRoute, shot: `update-card-${lang}-${width}` })), []);
 });
