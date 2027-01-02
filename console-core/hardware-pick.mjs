@@ -56,7 +56,7 @@ export const CUDA_RUNTIMES = [
 ];
 /** Ключ сборки CUDA в каталоге: cuda-13, cuda-12. */
 export const cudaVariant = (cuda) => `cuda-${cuda}`;
-export const MIN_GLIBC = { base: "2.35", cuda: "2.39" };
+const MIN_GLIBC = { base: "2.35", cuda: "2.39" };
 
 function versionAtLeast(have, need) {
   const a = String(have ?? "").split(".").map(Number);
@@ -170,4 +170,3 @@ export function sameGpuName(a, b) {
   const y = norm(b).replace(/^(nvidia|amd|intel) /, "");
   return Boolean(x && y) && (x.includes(y) || y.includes(x));
 }
-

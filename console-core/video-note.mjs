@@ -16,15 +16,14 @@ import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import { SAFE_INPUT_ARGS } from "./media-input.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 import { isMain } from "./platform/is-main.mjs";
 
 export const NOTE_EXTS = [".mp4", ".m4v", ".mov", ".webm", ".mkv", ".gif"];
-export const NOTE_MAX_SECONDS = 60;
-export const NOTE_SIDE = 640;
+const NOTE_MAX_SECONDS = 60;
+const NOTE_SIDE = 640;
 // Запас на округление: «ровно минута» из телефона бывает 60,3 с — хвост отрезает -t.
 const TOLERANCE_SECONDS = 1;
 // libx264 есть не в каждой сборке (Fedora): дальше — кодировщики систем.
@@ -67,7 +66,7 @@ export function isReadyHdr(stream) {
 }
 
 /** Видео байт в байт; hvc1 — метка, без которой HEVC в MP4 не играет Apple. Звук AAC — тоже как есть. */
-export function hdrNoteArgs(input, output, { audio = "" } = {}) {
+function hdrNoteArgs(input, output, { audio = "" } = {}) {
   return ["-v", "error", "-y", ...SAFE_INPUT_ARGS, "-i", input,
     "-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1", "-t", String(NOTE_MAX_SECONDS),
     "-c:v", "copy", "-tag:v", "hvc1", ...(audio === "aac" ? ["-c:a", "copy"] : ["-c:a", "aac", "-b:a", "96k", "-ac", "2"]),
@@ -75,7 +74,7 @@ export function hdrNoteArgs(input, output, { audio = "" } = {}) {
 }
 
 /** Ролик input → кружок output. Не вышло — исключение с понятной агенту причиной. */
-export async function makeVideoNote(input, output, { ffmpeg = "ffmpeg", ffprobe = "ffprobe" } = {}) {
+async function makeVideoNote(input, output, { ffmpeg = "ffmpeg", ffprobe = "ffprobe" } = {}) {
   const measure = async (file) => {
     const out = await run(ffprobe, ["-v", "error", ...SAFE_INPUT_ARGS, "-show_entries", "stream=codec_type,codec_name,pix_fmt,color_transfer,width,height,sample_aspect_ratio:format=duration", "-of", "json", file], 30_000);
     const data = JSON.parse(out);

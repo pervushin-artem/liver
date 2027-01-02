@@ -17,9 +17,9 @@ import { readFileSync } from "node:fs";
 import { leaseFile, leaseStale, readLeaseFile, stopMarked } from "./computer-lease-file.mjs";
 import { isMain } from "./platform/is-main.mjs";
 
-export const HELD = 0;
-export const NOT_HELD = 3;
-export const UNREADABLE = 4;
+const HELD = 0;
+const NOT_HELD = 3;
+const UNREADABLE = 4;
 
 /** Что сказать скрипту: { code, state, holder?, reservedUntil? } — без чтения чужих данных сверх нужного. */
 export function computerStatus(agentId, { env = process.env, now = Date.now(), alive } = {}) {
@@ -35,7 +35,7 @@ export function computerStatus(agentId, { env = process.env, now = Date.now(), a
   return { code: HELD, state: "mine", since: holder.since, ...(holder.reservedUntil ? { reservedUntil: holder.reservedUntil } : {}) };
 }
 
-export function parseArgs(argv) {
+function parseArgs(argv) {
   const out = { json: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];

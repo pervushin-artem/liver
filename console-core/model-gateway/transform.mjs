@@ -16,7 +16,7 @@
 // - Вывод одного запроса ограничен (max_output_tokens), путь к файлу модели в поле model
 //   ответа заменяется на id модели.
 
-export const NAMESPACE_SEPARATOR = "__";
+const NAMESPACE_SEPARATOR = "__";
 
 /** Заметка модели в конце запроса, у которого снята схема: ответ — обычным текстом. */
 export const PLAIN_FINAL_NOTE = "Final answer (when you do not call a tool): plain text for the user. Do not wrap it in JSON or code fences; the panel delivers it as is.";

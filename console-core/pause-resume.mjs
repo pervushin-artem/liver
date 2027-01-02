@@ -74,7 +74,7 @@ export function deliverResumeMessage(entry, state, { env = process.env, now = ne
 }
 
 /** Забрать ещё не прочитанное агентом сообщение: ждущее письмо разбудило бы остановленного. */
-export function withdrawResumeMessage(entry, state, { env = process.env, adapterSet = adapters } = {}) {
+function withdrawResumeMessage(entry, state, { env = process.env, adapterSet = adapters } = {}) {
   const box = mailbox(entry, env, adapterSet);
   box?.adapter.withdraw(box.to, messageId(state), env);
 }
@@ -116,4 +116,3 @@ export function pauseStartFailed(env, key, { now = new Date(), onCorrupt } = {})
   if (state.state !== "resuming") return;
   writePause(markFailed(state, key, now), env);
 }
-

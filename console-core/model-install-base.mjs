@@ -21,8 +21,8 @@ import { diskKey } from "./platform/paths.mjs";
 import { systemKind } from "./platform/system.mjs";
 import { windowsPowerShellEnv } from "./winps.mjs";
 
-export const CATALOG_FILE = join(dirname(fileURLToPath(import.meta.url)), "local-models.json");
-export const DISK_RESERVE_BYTES = 10 * GiB; // место = файл + 10 % + 10 ГБ (PLAN 1.4)
+const CATALOG_FILE = join(dirname(fileURLToPath(import.meta.url)), "local-models.json");
+const DISK_RESERVE_BYTES = 10 * GiB; // место = файл + 10 % + 10 ГБ (PLAN 1.4)
 export const OVERHEAD_BYTES = 1 * GiB;      // память = файл + KV + 1 ГБ (разведка 01)
 export const DOWNLOAD_RETRIES = 8;
 
@@ -32,7 +32,7 @@ export class InstallError extends TextError {
 }
 
 /** Почему CUDA не подходит этой машине — причина от hardware.mjs (accelerationReason) словами. */
-export const ACCELERATION_REASONS = Object.freeze(["driver_unknown", "driver_too_old", "gpu_too_old", "glibc_too_old"]);
+const ACCELERATION_REASONS = Object.freeze(["driver_unknown", "driver_too_old", "gpu_too_old", "glibc_too_old"]);
 export const noAccelerationError = (reason) => new InstallError("no_acceleration", {},
   ACCELERATION_REASONS.includes(reason) ? `models.install.error.no_acceleration_${reason}` : "models.install.error.no_acceleration");
 
@@ -45,7 +45,7 @@ export const gb = (bytes) => Math.round((bytes / 1e9) * 10) / 10;
 // --- подбор по железу ---------------------------------------------------------------------
 
 /** Цель сборки по найденному железу: настоящая архитектура (Rosetta, x64-Node на ARM). */
-export const targetOf = (hw) => `${hw?.platform}-${hw?.cpu?.arch ?? hw?.cpu?.nodeArch}`;
+const targetOf = (hw) => `${hw?.platform}-${hw?.cpu?.arch ?? hw?.cpu?.nodeArch}`;
 
 /** Сколько памяти нужно модели: файл + KV на всё окно + 1 ГБ на прочее. */
 export function memoryNeed(model) {
@@ -305,4 +305,3 @@ export const defaultServer = {
   ensure: (env) => ensureModelServer(env),
   stop: (env) => stopModelServer(env),
 };
-

@@ -14,8 +14,8 @@ import { pidAlive } from "./platform/processes.mjs";
 import { configPath, consoleHome } from "./paths.mjs";
 
 /** Все шаги: страница показывает их подписями disk.layout.step.<шаг>. */
-export const MOVE_STEPS = Object.freeze(["waiting", "stopping", "moving", "starting", "restoring", "done", "failed"]);
-export const FINAL_STEPS = Object.freeze(["done", "failed"]);
+const MOVE_STEPS = Object.freeze(["waiting", "stopping", "moving", "starting", "restoring", "done", "failed"]);
+const FINAL_STEPS = Object.freeze(["done", "failed"]);
 
 export const moveProgressPath = (env = process.env) => join(consoleHome(env), "projects-move.progress.json");
 

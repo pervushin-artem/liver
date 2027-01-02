@@ -25,10 +25,7 @@ import { MIN_KEY_LENGTH } from "./model-gateway/index.mjs";
 import { CONSENT_VERSION, configFile, deepseekConfig, readConfig, readConfigForWrite } from "./model-server/index.mjs";
 import { secretsViaDpapi } from "./platform/files.mjs";
 
-export const CATALOG_FILE = join(dirname(fileURLToPath(import.meta.url)), "deepseek.json");
-/** Версия текста согласия (живёт в model-server/index.mjs: по ней разбирается настройка). */
-export { CONSENT_VERSION };
-
+const CATALOG_FILE = join(dirname(fileURLToPath(import.meta.url)), "deepseek.json");
 let cached = null;
 /** Каталог моделей и цен DeepSeek (выходит с панелью; дата и ссылки — в самом файле). */
 export function readDeepseekCatalog() {
@@ -36,7 +33,7 @@ export function readDeepseekCatalog() {
   return cached;
 }
 
-export const deepseekModel = (id, catalog = readDeepseekCatalog()) => catalog.models.find((m) => m.id === id) ?? null;
+const deepseekModel = (id, catalog = readDeepseekCatalog()) => catalog.models.find((m) => m.id === id) ?? null;
 
 /** Час пик DeepSeek (цены вдвое выше): будни, часы по UTC из каталога. Праздники КНР не учтены. */
 export function isPeak(date = new Date(), catalog = readDeepseekCatalog()) {

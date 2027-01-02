@@ -14,9 +14,8 @@ import { join } from "node:path";
 import {
   TELEGRAM_CAPTION_LIMIT, TELEGRAM_TEXT_LIMIT, chunkText, clipText,
 } from "../console-core/telegram-text.mjs";
-import {
-  TEXT_SPLIT_MARK, applyPermissionPatch, applyTextSplitPatch, textModuleIife,
-} from "../console-core/plugin-reply-patch.mjs";
+import { TEXT_SPLIT_MARK, applyTextSplitPatch, textModuleIife } from "../console-core/plugin-patch-embed.mjs";
+import { applyPermissionPatch } from "../console-core/plugin-patch-permission.mjs";
 import { Secretary } from "../secretary-bridge/bridge.mjs";
 import { DEFAULT_CONFIG } from "../secretary-bridge/schedule.mjs";
 import { BUN, bunSkip } from "./helpers/plugin.mjs";

@@ -23,8 +23,8 @@
 // Все изменения timers.json идут под одним замком (withStoreLock): пишут его демон,
 // хук в сессии, консольная и веб-панель, и без замка они затирали бы друг друга.
 //
-// Этот файл — корень: команда (CLI ниже) и все имена таймеров, которые зовут другие модули,
-// тесты и PowerShell через timers-cli.mjs. Дела — модулями:
+// Этот файл — корень: команда (CLI ниже) и имена таймеров, которые зовут другие модули
+// программы. Дела — модулями:
 //   timers-text.mjs     — тексты итогов: detail по-русски и ключ для перевода;
 //   timers-base.mjs     — лёгкая основа: пути, замок хранилища, пульс, место слушателя (её одну
 //                         держит слушатель в сессии, пока ждёт);
@@ -42,32 +42,28 @@
 
 import { isMain } from "./platform/is-main.mjs";
 
-export { resultText, localizeResult } from "./timers-text.mjs";
+export { localizeResult } from "./timers-text.mjs";
 export {
-  TIMERS_VERSION, timersFile, timersDir, inboxDir, keyFile, listenerFile, startRequestFile, historyFile,
-  panelStateFile, daemonFile, withStoreLock, emptyTimers, loadTimers, saveTimers, resolveAgent,
+  timersFile, timersDir, inboxDir, listenerFile, historyFile, withStoreLock, emptyTimers, loadTimers, saveTimers, resolveAgent,
 } from "./timers-store.mjs";
 export {
-  DAEMON_TICK_MS, LISTENER_BEAT_MS, beatFresh, touchBeat, readListener, writePanelState,
-  readDaemon, claimDaemon, retireDaemon, stopDaemon, heartbeat,
+  LISTENER_BEAT_MS, beatFresh, touchBeat, readListener, writePanelState, readDaemon, claimDaemon, retireDaemon, stopDaemon,
+  heartbeat,
 } from "./timers-presence.mjs";
 export {
-  AGENT_LIMITS, OPERATOR_LIMITS, parseEvery, parseMoment, scheduleFromInput, validateSchedule,
-  timerEnded, computeNext, describeSchedule,
+  parseEvery, parseMoment, scheduleFromInput, validateSchedule, timerEnded, computeNext, describeSchedule,
 } from "./timers-schedule.mjs";
-export { MAIL_TIMER_ID, isMailEvent, agentKey, signEvent, verifyEvent, readInbox, readHistory } from "./timers-events.mjs";
+export { MAIL_TIMER_ID, agentKey, verifyEvent, readInbox, readHistory } from "./timers-events.mjs";
 export {
-  OFFLINE_POLICIES, callerFromEnv, OPERATOR_CHAT, UNKNOWN_CHAT, chatsOfEvents, listTimers, addTimer,
-  updateTimer, deleteTimer,
+  callerFromEnv, OPERATOR_CHAT, chatsOfEvents, listTimers, addTimer, updateTimer, deleteTimer,
 } from "./timers-ops.mjs";
-export { DAY_RUNS_PER_TIMER, DAY_RUNS_MORE_CAP, localDay, dayRuns, readDayRuns } from "./timers-day.mjs";
+export { readDayRuns } from "./timers-day.mjs";
 export {
-  markDelivered, CONSOLE_CLAIM_MS, consoleState, claimConsole, markConsoleTyped, markConsoleUnclear, releaseConsole,
-  takeEvents, rejectEvents, failPending, staleEvents,
+  markDelivered, consoleState, claimConsole, markConsoleTyped, releaseConsole, takeEvents, rejectEvents, failPending, staleEvents,
 } from "./timers-console.mjs";
-export { withProvenance, formatPrompt } from "./timers-prompt.mjs";
+export { formatPrompt } from "./timers-prompt.mjs";
 export {
-  DELIVERY_GIVE_UP_MS, adapters, agentWhere, tick, fireNow, requestStart, listStartRequests, clearStartRequest,
+  adapters, agentWhere, tick, fireNow, requestStart, listStartRequests, clearStartRequest,
 } from "./timers-fire.mjs";
 
 // Запуск как команды: node console-core/timers.mjs <команда>. Импорт — без await:

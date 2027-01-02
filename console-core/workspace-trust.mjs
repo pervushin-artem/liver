@@ -34,7 +34,6 @@
 import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, parse, posix, resolve, win32 } from "node:path";
-import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 
 import { loadConfig } from "./config.mjs";
@@ -81,7 +80,7 @@ export function trustRefusal(dir, env = process.env) {
 }
 
 /** Рабочая папка проекта агента (или самого проекта) — только из реестра. */
-export function registryWorkDir(config, { agentId = "", projectId = "" } = {}) {
+function registryWorkDir(config, { agentId = "", projectId = "" } = {}) {
   if (!config) return { problem: "нет реестра агентов" };
   let pid = projectId;
   if (agentId) {
@@ -157,7 +156,7 @@ const KEY_FORMS = (key) => {
  * если разобранный он равен разобранному исходнику с одним этим ключом: иначе null.
  * Отступ — 2, как пишет Claude Code; другого вида файл просто не правится.
  */
-export function trustedText(text, data, key) {
+function trustedText(text, data, key) {
   const expected = structuredClone(data);
   if (!expected.projects || typeof expected.projects !== "object" || Array.isArray(expected.projects)) return null;
   const entry = expected.projects[key];
@@ -191,7 +190,7 @@ export function trustedText(text, data, key) {
   try { return JSON.stringify(JSON.parse(stripBom(next))) === JSON.stringify(expected) ? next : null; } catch { return null; }
 }
 
-export function isKeyTrusted(data, key) {
+function isKeyTrusted(data, key) {
   const projects = data?.projects;
   return Boolean(projects && typeof projects === "object" && projects[key]?.hasTrustDialogAccepted === true);
 }

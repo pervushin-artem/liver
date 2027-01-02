@@ -60,12 +60,12 @@ import { projectClosed } from "./isolation.mjs";
 import { configPath, consoleHome } from "./paths.mjs";
 import { MAIL_TIMER_ID, adapters, requestStart, resolveAgent } from "./timers.mjs";
 import { pidAlive } from "./platform/processes.mjs";
-import { BEAT_MS, LEASE_IDLE_MS, beatFile, leaseDir, leaseFile, leaseStale, readLeaseFile, staleReason, stopMarkFile } from "./computer-lease-file.mjs";
+import { BEAT_MS, LEASE_IDLE_MS, beatFile, leaseDir, leaseFile, leaseStale, readLeaseFile, stopMarkFile } from "./computer-lease-file.mjs";
 
-export { LEASE_IDLE_MS, leaseDir, leaseFile, leaseStale, readLeaseFile, staleReason, stopMarked } from "./computer-lease-file.mjs";
+export { LEASE_IDLE_MS, leaseStale, readLeaseFile } from "./computer-lease-file.mjs";
 /** Как часто ждущий проверяет, не умер ли держатель. */
-export const LEASE_POLL_MS = 15_000;
-export const TASK_MAX = 120;
+const LEASE_POLL_MS = 15_000;
+const TASK_MAX = 120;
 /** Аренда «владелец» снимается, когда он столько не трогал мышь и клавиатуру. */
 export const OWNER_IDLE_MS = 5 * 60_000;
 /** Простой ввода не узнать — аренда «владелец» держится столько от начала. */
@@ -106,7 +106,7 @@ function closedBetween(env, a, b) {
 }
 
 /** Письмо панели агенту: в его очередь, как письма коллег; спящего будит. */
-export function deliverPanelNotice(agentId, text, { env = process.env, now = new Date() } = {}) {
+function deliverPanelNotice(agentId, text, { env = process.env, now = new Date() } = {}) {
   const to = resolveAgent(agentId, env);
   if (!to || !to.enabled || !to.stateDir) return false;
   const adapter = adapters[knownEngine(to.engine)?.harness ?? to.engine];
@@ -122,7 +122,7 @@ export function deliverPanelNotice(agentId, text, { env = process.env, now = new
 }
 
 /** Кто я: агент панели по окружению. Без id агента аренды нет (запуск не панелью). */
-export function leaseSelf(env = process.env, pid = process.pid) {
+function leaseSelf(env = process.env, pid = process.pid) {
   const agentId = String(env.AGENT_CONSOLE_AGENT_ID ?? "").trim();
   if (!agentId) return null;
   const known = (() => { try { return resolveAgent(agentId, env); } catch { return null; } })();

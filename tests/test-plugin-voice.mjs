@@ -8,7 +8,12 @@ import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { VOICE_MARK, applyAccessPatch, applyPermissionPatch, applyAlbumPatch, applyCaptionPatch, applyFloodPatch, applyInboundPatch, applyReplyPatch, applyVideoPatch, applyVoicePatch } from "../console-core/plugin-reply-patch.mjs";
+import { VOICE_MARK, applyVoicePatch } from "../console-core/plugin-patch-voice.mjs";
+import { applyAlbumPatch, applyCaptionPatch, applyVideoPatch } from "../console-core/plugin-patch-media.mjs";
+import { applyAccessPatch, applyFloodPatch } from "../console-core/plugin-patch-bot.mjs";
+import { applyPermissionPatch } from "../console-core/plugin-patch-permission.mjs";
+import { applyInboundPatch } from "../console-core/plugin-patch-embed.mjs";
+import { applyReplyPatch } from "../console-core/plugin-patch-reply.mjs";
 import { PLUGIN_SERVER, BUN, pluginSkip } from "./helpers/plugin.mjs";
 import { bridgeSource } from "./helpers/bridge-source.mjs";
 

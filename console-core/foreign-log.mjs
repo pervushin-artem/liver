@@ -39,13 +39,13 @@ export const FOREIGN_LOG_FILE = "foreign-log.json";
 /** Окно «рядом были не владельцы»: сообщения за столько до вызова. */
 export const FOREIGN_WINDOW_MS = 30 * 60_000;
 export const KEEP_ENTRIES = 50;
-export const KEEP_MS = 24 * 60 * 60_000;
+const KEEP_MS = 24 * 60 * 60_000;
 /** Сколько разных отправителей держит одна пометка. */
-export const ORIGIN_MAX = 5;
+const ORIGIN_MAX = 5;
 const DOMAIN = "liver foreign-log v1";
 const NAME_MAX = 40;
 
-export const foreignLogFile = (stateDir) => join(stateDir, FOREIGN_LOG_FILE);
+const foreignLogFile = (stateDir) => join(stateDir, FOREIGN_LOG_FILE);
 
 function sign(body, key) {
   return createHmac("sha256", Buffer.from(key, "hex")).update(`${DOMAIN}\n${JSON.stringify(body)}`).digest("hex");
@@ -85,7 +85,7 @@ export function isOwnerMessage({ ownerId = "", chatType = "", senderId = "" }) {
 }
 
 /** Id владельца из 2FA; без 2FA — пусто. */
-export function ownerIdOf(env = process.env) {
+function ownerIdOf(env = process.env) {
   try { return isEnrolled(env) ? String(readTotpConfig(env)?.ownerUserId ?? "") : ""; } catch { return ""; }
 }
 
@@ -193,7 +193,7 @@ export function mergeOrigin(before, after) {
 }
 
 /** Местное время «2026-12-27 17:05»: задание агенту читает человек и модель, не программа. */
-export function localStamp(iso) {
+function localStamp(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "?";
   const p = (n) => String(n).padStart(2, "0");

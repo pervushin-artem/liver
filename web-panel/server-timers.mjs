@@ -65,7 +65,7 @@ export function timerViews(timers, { env = process.env, t, config, now = new Dat
  * Живой пример окна таймера (POST /api/timers/preview): расписание словами и три ближайших
  * запуска — тем же разбором и расчётом, что заведёт таймер (addTimer). Ошибку — словами в error.
  */
-export function timerPreview(body, t, now = new Date()) {
+function timerPreview(body, t, now = new Date()) {
   try {
     const input = scheduleFromInput(body ?? {}, now);
     const anchored = input.kind === "interval" && Boolean(input.anchor);

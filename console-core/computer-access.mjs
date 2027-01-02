@@ -10,9 +10,6 @@
 // Одобренный список — из TELEGRAM_APPROVED_ACCESS (его ставит лаунчер после сверки),
 // владелец — из 2FA. Нет 2FA или сверки — нет и управления.
 
-import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-
 import { readTotpConfig } from "./guard.mjs";
 
 import { isMain } from "./platform/is-main.mjs";

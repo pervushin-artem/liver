@@ -20,7 +20,7 @@ import { join } from "node:path";
 /** Метка выпуска панели: vX.Y.Z (служебные runtime-* — не выпуски). */
 export const SEMVER_TAG = /^v(\d+)\.(\d+)\.(\d+)$/;
 /** С этого Y метка — нового вида (x.yyyy). */
-export const NEW_STYLE_MINOR = 1000;
+const NEW_STYLE_MINOR = 1000;
 
 /** {major, minor, patch, value, newStyle}; недостающие части — 0. */
 export function parseVersion(version) {

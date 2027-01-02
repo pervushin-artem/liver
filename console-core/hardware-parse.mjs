@@ -15,7 +15,7 @@ export const num = (v) => {
 };
 export const VENDOR_IDS = { "10de": "nvidia", "1002": "amd", "1022": "amd", "8086": "intel", "106b": "apple", "5143": "qualcomm", "qcom": "qualcomm", "1414": "microsoft" };
 
-export function vendorOf(text) {
+function vendorOf(text) {
   const s = String(text ?? "").toLowerCase();
   const id = /(?:ven_|0x)([0-9a-z]{4})/.exec(s)?.[1];
   if (id && VENDOR_IDS[id]) return VENDOR_IDS[id];
@@ -32,7 +32,7 @@ export function vendorOf(text) {
  * Встроенная ли видеокарта. Встроенная делит обычную память: для подбора она = процессор
  * (её «видеопамять» в Vulkan — это доля общей памяти, на машине спайка 16 ГБ у Intel UHD 770).
  */
-export function isIntegrated({ vendor, name = "", vramBytes = null }) {
+function isIntegrated({ vendor, name = "", vramBytes = null }) {
   if (vendor === "nvidia") return false;
   if (vendor === "apple" || vendor === "qualcomm" || vendor === "microsoft") return true;
   if (vendor === "intel") return !/\bArc\b.*\b[AB]\d{3}\b/i.test(name); // Arc A770, B580 — отдельные; Arc 140V — встроенная
@@ -221,4 +221,3 @@ export function parseRocmSmi(text) {
     return { card: card.toLowerCase(), name, vramBytes: vram };
   });
 }
-

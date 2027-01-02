@@ -49,9 +49,9 @@ export function hashWithProgress(path, { signal = null, onProgress = () => {} } 
 
 /** Окно меньше этого агенту не годится: памятка, роль и инструменты Codex — около 10 тысяч токенов. */
 export const MIN_AGENT_CONTEXT = 16_384;
-export const MAX_OWN_CONTEXT = 32_768;
+const MAX_OWN_CONTEXT = 32_768;
 /** Байт кэша на токен, когда заголовок их не называет: как у обычной 8B (32 слоя × 8 голов × 128 × 2 × f16). */
-export const UNKNOWN_KV_BYTES = 131_072;
+const UNKNOWN_KV_BYTES = 131_072;
 
 /**
  * Своя модель: на чём пойдёт и какое окно. Окно — из заголовка (не больше 32 768), уменьшается
@@ -203,4 +203,3 @@ export async function forgetExternalModel({ env, catalog, server }) {
   const engine = typeof next.fallbackEngine === "string" && next.fallbackEngine ? next.fallbackEngine : next.engine;
   if (model && typeof engine === "string" && engine) writeServerConfig(env, { engine, model, enable: false, acceleration: next.fallbackEngine ? next.engine : null });
 }
-

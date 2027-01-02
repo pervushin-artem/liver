@@ -13,7 +13,7 @@ import { isValidId } from "./ids.mjs";
 import { codexChannelsRoot, configPath, stateDirOf } from "./paths.mjs";
 import { timersFile, withStoreLock as withBaseLock } from "./timers-base.mjs";
 
-export const TIMERS_VERSION = 1;
+const TIMERS_VERSION = 1;
 
 // Пути и замок — в лёгкой основе (timers-base.mjs): их держит и слушатель в сессии.
 export {

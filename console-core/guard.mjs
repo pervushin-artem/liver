@@ -45,13 +45,13 @@ import { FILES, canonical, file, logEvent, readKey, renderAll, ru, signature, si
 import { codeError, guardRemnants, isEnrolled, readTotpConfig, verifyCode } from "./guard-totp.mjs";
 import { checkPathId, grantsSomeone, kindOf, readProjection, sourcePath } from "./guard-kinds.mjs";
 
-// Части сторожа — по темам; снаружи по-прежнему зовут guard.mjs.
-export { canonical, ensureSecurityDir, logEvent, renderText, restrictToCurrentUser } from "./guard-store.mjs";
+// Части сторожа — по темам; программа зовёт их через guard.mjs.
+export { canonical, logEvent } from "./guard-store.mjs";
 export {
-  ENROLL_TTL_MS, LOCKOUT_MS, MAX_FAILURES,
-  beginEnrollment, codeProblem, confirmEnrollment, guardRemnants, isEnrolled, readTotpConfig, requireOwnerCode, verifyCode,
+  ENROLL_TTL_MS, beginEnrollment, codeProblem, confirmEnrollment, guardRemnants, isEnrolled, readTotpConfig, requireOwnerCode,
+  verifyCode,
 } from "./guard-totp.mjs";
-export { KINDS, readProjection } from "./guard-kinds.mjs";
+export { readProjection } from "./guard-kinds.mjs";
 
 export const ELEVATION_MS = 5 * 60_000;
 
@@ -132,7 +132,7 @@ export function writeApproval(env, kind, id, projection, how, now = Date.now()) 
 //
 // Хранится одобрением с подписью, как списки доступа: «computer» в файле без подписи — это
 // «project». Расширить — только кодом владельца; сузить можно без кода.
-export const REACH_LEVELS = ["project", "computer"];
+const REACH_LEVELS = ["project", "computer"];
 
 export function readReach(id, env = process.env) {
   const entry = getApproval(env, "reach", id);
@@ -272,7 +272,7 @@ export function accessStatus(kind, id, { env = process.env, dir = "", t = ru(), 
 // предупреждение получил бы как раз тот, кого вписали. Пишет панель, а не агент, — текст
 // с пометкой «⚙️ Панель:» на языке панели (console-core/service-text.mjs).
 
-export async function alertOwner(env, kind, id, message, { token = "", dir = "", fetchImpl = globalThis.fetch, t = ru() } = {}) {
+async function alertOwner(env, kind, id, message, { token = "", dir = "", fetchImpl = globalThis.fetch, t = ru() } = {}) {
   const owner = String(readTotpConfig(env)?.ownerUserId ?? "");
   if (!owner) return { sent: false, reason: t("guard.alert.no_owner") };
   const approval = getApproval(env, kind, id);
@@ -441,7 +441,7 @@ export function approvalTarget(kind, id, { env = process.env, dir = "", t = ru()
   return status.current ? target("current", status.current, status.changes) : null;
 }
 
-export function projectionHash(projection) {
+function projectionHash(projection) {
   return createHmac("sha256", "agent-console-projection").update(canonical(projection)).digest("hex").slice(0, 24);
 }
 

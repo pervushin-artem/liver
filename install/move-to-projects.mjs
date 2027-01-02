@@ -29,7 +29,7 @@
 //   node install/move-to-projects.mjs rollback       — вернуть, с нынешними данными
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, rmdirSync } from "node:fs";
+import { existsSync, openSync, readdirSync, readFileSync, renameSync, rmSync, rmdirSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -90,7 +90,7 @@ function renameAll(pairs, journal, log) {
 const removeEmpty = (...dirs) => { for (const dir of dirs) { try { rmdirSync(dir); } catch { /* нет или не пуста */ } } };
 
 /** Работающие агенты этих каталогов: переехать под живым нельзя, он писал бы на старое место. */
-export function liveAgentDirs(dirs) {
+function liveAgentDirs(dirs) {
   return dirs.filter((dir) => [[dir, "bot.pid"], [dir, "state", "bridge.pid"], [dir, "router", "status.json"]].some((parts) => {
     try {
       const text = readFileSync(join(...parts), "utf8").trim();
@@ -289,7 +289,7 @@ export async function waitForIdle(env, { minutes, progress = () => {}, log = () 
  * нет ничего, что тронуло бы панель машины, — проверка, забывшая подмену, получит отказ,
  * а не остановленную настоящую панель.
  */
-export const LIVE_STEPS = Object.freeze({ stop: stopEverything, stopPanel: stopWebPanel, start: startEverything, raise: restoreRunning, hold: holdPanelStopped });
+const LIVE_STEPS = Object.freeze({ stop: stopEverything, stopPanel: stopWebPanel, start: startEverything, raise: restoreRunning, hold: holdPanelStopped });
 export async function withStopped(action, { env = process.env, log, progress = () => {}, stop, stopPanel, start, raise, hold } = {}) {
   const missing = Object.entries({ stop, stopPanel, start, raise, hold }).filter(([, step]) => typeof step !== "function").map(([name]) => name);
   if (missing.length) throw new Error(`withStopped: не переданы ${missing.join(", ")} (настоящие — LIVE_STEPS)`);

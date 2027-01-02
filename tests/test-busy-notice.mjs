@@ -15,7 +15,7 @@ import { BUSY_TEXT_KEY, BUSY_WAIT_MS, agentWorking, busyText, createBusyNotice, 
 import { writeNewsShown } from "../console-core/chat-news.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { isServiceText } from "../console-core/service-text.mjs";
-import { BUSY_MARK, applyBusyPatch } from "../console-core/plugin-reply-patch.mjs";
+import { BUSY_MARK, applyBusyPatch } from "../console-core/plugin-patch-panel-modules.mjs";
 import { agentGuide } from "../console-core/agent-session.mjs";
 import { ENGINES, engineOf } from "../console-core/engines.mjs";
 import { localMemo } from "../codex-bridge/local-model.mjs";

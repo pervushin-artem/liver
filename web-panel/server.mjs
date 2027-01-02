@@ -72,17 +72,9 @@ import { createMemory } from "./server-memory.mjs";
 import { createElevation } from "./server-elevation.mjs";
 import { createWindowShell } from "./server-window.mjs";
 
-// Тестам и другим модулям — прежние имена отсюда.
-export { handlerFailure } from "./server-errors.mjs";
-export { MAX_LOGIN_CODES } from "./server-sessions.mjs";
-export { qrSvg } from "./server-guard.mjs";
-export { computerForPage } from "./server-state.mjs";
-export { timerGivesWork, timerPreview, timerViews } from "./server-timers.mjs";
-export { widensAgent, widensProject } from "./server-agents.mjs";
-
 const PUBLIC_DIR = join(dirname(fileURLToPath(import.meta.url)), "public");
 
-export function createPanel({ env = process.env, secret, port: expectedPort = null, stopMarkDir = undefined, startSupervisor = ensureSupervisor, resultWaitMs = 2500, clock = () => Date.now(),
+function createPanel({ env = process.env, secret, port: expectedPort = null, stopMarkDir = undefined, startSupervisor = ensureSupervisor, resultWaitMs = 2500, clock = () => Date.now(),
   accounts = createAccounts({ env }), fetchImpl = globalThis.fetch,
   updater = { check: checkForUpdate, apply: applyUpdate }, restartAfterUpdate = restartPanelProcess,
   voice = {

@@ -47,8 +47,8 @@ import { readConfigForWrite } from "./model-server/index.mjs";
 
 import { isMain } from "./platform/is-main.mjs";
 import { codexUsesWindowsSandbox } from "./platform/codex-binary.mjs";
-/** Вид агента в 2FA и в командах панели (таблица движков, engines.mjs). */
-export { guardKindOf };
+
+/** Ключ агента в командах панели: «движок:id». */
 export const panelKeyOf = (agent) => `${engineOfAgent(agent).id}:${agent.id}`;
 const labelOf = (engine) => engineOf(engine).label;
 
@@ -57,7 +57,7 @@ const labelOf = (engine) => engineOf(engine).label;
 // токеном открытым текстом в папке, которую читает песочница Codex, недопустим).
 // Последних сообщений в письме новому движку — не больше; остальное он откроет историей чата.
 export const HANDOVER_MESSAGES = 30;
-export const HANDOVER_CHARS = 6000;
+const HANDOVER_CHARS = 6000;
 
 /** Жив ли агент: держит ли кто-то его бота (окно Claude, роутер чатов или мост Codex). */
 export function agentAlive(stateDir, engine = "claude") {
@@ -153,7 +153,7 @@ function ownSchedules(engine, dir, now) {
 const clip = (text, max) => (text.length > max ? `${text.slice(0, max)}…` : text);
 
 /** Письмо новому движку: всегда по-русски, как задания таймеров. */
-export function handoverText({ from, to, recent, schedules, owner = "" }) {
+function handoverText({ from, to, recent, schedules, owner = "" }) {
   const t = translator("ru");
   const tail = recent.length > HANDOVER_CHARS ? `…\n${recent.slice(-HANDOVER_CHARS)}` : recent;
   return [
@@ -291,7 +291,7 @@ function reopenToCodexSandboxes(dir, { platform, run }) {
 }
 
 /** Письмо новому движку и подъём: проснётся, прочитает и напишет владельцу. */
-export function deliverHandover(agent, text, { env = process.env, now = new Date(), wake = true } = {}) {
+function deliverHandover(agent, text, { env = process.env, now = new Date(), wake = true } = {}) {
   const event = {
     id: `engine-${now.getTime()}`, agent: agent.id, timerId: MAIL_TIMER_ID, title: "Панель агентов",
     prompt: text, scheduledFor: now.toISOString(), createdAt: now.toISOString(),

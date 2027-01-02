@@ -3,7 +3,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { indexSnapshot, memoryReport, ownerTrees, redactCommand } from "../console-core/agent-memory.mjs";
+import { indexSnapshot } from "../console-core/platform/processes.mjs";
+import { memoryReport, ownerTrees, redactCommand } from "../console-core/agent-memory.mjs";
 
 const MB = 1024 * 1024;
 const T0 = Date.UTC(2026, 11, 29, 10, 0, 0);

@@ -13,7 +13,8 @@ import { beginEnrollment, confirmEnrollment, getApproval, readProjection, writeA
 import { base32Decode, totp } from "../console-core/totp.mjs";
 import { codexTokenPath } from "../console-core/codex-token.mjs";
 import { DEFAULT_CLAUDE_MODEL, loadConfig, saveConfig } from "../console-core/config.mjs";
-import { readInbox, startRequestFile } from "../console-core/timers.mjs";
+import { readInbox } from "../console-core/timers.mjs";
+import { startRequestFile } from "../console-core/timers-store.mjs";
 
 const TOKEN = "123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const OWNER = "42";

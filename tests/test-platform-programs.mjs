@@ -12,14 +12,13 @@ import { fileURLToPath } from "node:url";
 
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import {
-  browserCandidates, claudeInstaller, claudeProgram, cudaNeedsLibraryPath, detachTool, executableName, libraryPathEnv, needsShellForCmd, npmCommand,
-  ollamaServiceRoots, powershellScripts, systemTar, tarReadsZip,
+  browserCandidates, claudeInstaller, claudeProgram, cudaNeedsLibraryPath, detachTool, executableName, libraryPathEnv,
+  needsShellForCmd, npmCommand, ollamaServiceRoots, powershellScripts, systemTar, tarReadsZip,
 } from "../console-core/platform/programs.mjs";
 import { openUrlCommand } from "../console-core/platform/open-url.mjs";
 import {
   ffmpegGplBuild, ffmpegShipsDlls, ffmpegSubdir, oneInstallerForAllArches, portableGitNeedsPrefix, runtimeInBin,
 } from "../console-core/platform/bundled.mjs";
-import { claudeInstaller as setupInstaller } from "../console-core/claude-setup.mjs";
 import { ensureSupervisor } from "../console-core/supervisor.mjs";
 import { openInBrowser } from "../web-panel/open-panel.mjs";
 import { routerSource } from "./helpers/router-source.mjs";
@@ -142,7 +141,6 @@ test("установка Claude Code, папки Ollama и пути к библ�
   assert.equal(ps, windowsProgram("powershell.exe", { platform: "win32" }));
   assert.match(psArgs.at(-1), /install\.ps1/);
   for (const platform of ["darwin", "linux"]) assert.deepEqual(claudeInstaller(platform)[0], "/bin/bash");
-  assert.equal(setupInstaller, claudeInstaller, "claude-setup.mjs отдаёт ту же функцию");
   assert.deepEqual(ollamaServiceRoots("linux"), ["/usr/share/ollama/.ollama/models"]);
   for (const platform of ["win32", "darwin"]) assert.deepEqual(ollamaServiceRoots(platform), []);
   assert.deepEqual(libraryPathEnv("/e", { LD_LIBRARY_PATH: "/old" }, "linux"), { LD_LIBRARY_PATH: "/e:/old" });

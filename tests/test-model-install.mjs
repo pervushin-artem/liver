@@ -19,10 +19,13 @@ import { join, relative, resolve, sep } from "node:path";
 import test from "node:test";
 
 import { download } from "../console-core/download.mjs";
-import { CUDA_RUNTIMES, cudaVariant, TARGET_BACKENDS } from "../console-core/hardware.mjs";
+import { CUDA_RUNTIMES, TARGET_BACKENDS } from "../console-core/hardware-pick.mjs";
+import { cudaVariant } from "../console-core/hardware.mjs";
 import {
-  accelerationView, diskNeed, disableModelServer, installAcceleration, installLocalModel, installNeeds, keepAwakeCommand, localModelsStatus, memoryNeed, readCatalog, recommend, removeLocalModel, writeServerConfig,
+  accelerationView, disableModelServer, installAcceleration, installLocalModel, installNeeds, localModelsStatus, readCatalog,
+  recommend, removeLocalModel,
 } from "../console-core/model-install.mjs";
+import { diskNeed, keepAwakeCommand, memoryNeed, writeServerConfig } from "../console-core/model-install-base.mjs";
 import { checkModel, configFile, engineLibraryEnv, enginesRoot, modelsRoot, readConfig, readEngineMarker, TEMPLATES_DIR, verifyEngine } from "../console-core/model-server/index.mjs";
 import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 

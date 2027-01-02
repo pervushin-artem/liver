@@ -37,9 +37,9 @@ export const SHELL_TARGETS = Object.freeze({
   "linux-arm64": "aarch64-unknown-linux-gnu",
 });
 /** Старше этой glibc у поддерживаемых систем нет: Ubuntu 22.04 (у Debian 12 — 2.36). */
-export const GLIBC_MAX = "2.35";
+const GLIBC_MAX = "2.35";
 /** Ниже этой macOS не работает и нынешнее окно на Electron. */
-export const MACOS_MIN = "12.0";
+const MACOS_MIN = "12.0";
 
 export const shellVersion = (manifest = readFileSync(join(SHELL, "Cargo.toml"), "utf8")) => /^version = "(\d+\.\d+\.\d+)"$/m.exec(manifest)[1];
 /** Номер протокола самой программы; что у host.mjs тот же — tests/test-shell.mjs. */

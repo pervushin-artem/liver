@@ -25,14 +25,14 @@ import { describeMessage, messageKind, messageText, originName } from "./telegra
 // Хранится вся переписка: предел — только защита диска. Лента больше предела уходит в прежнюю
 // часть (<чат>.jsonl.1, log-file.mjs), и чтение идёт через обе: на диске всегда есть хотя бы
 // последние 20 МБ — около ста тысяч событий, годы общения.
-export const CHAT_LOG_PART_BYTES = 20 * 1024 * 1024;
+const CHAT_LOG_PART_BYTES = 20 * 1024 * 1024;
 // Лента пишется почти по порядку номеров (несколько процессов одного бота): последние n сообщений
 // ищутся с таким запасом.
 const ORDER_SLACK = 100;
 // Потолок одной выдачи в знаках (около 4 тысяч токенов), сколько бы сообщений ни просили.
 export const PAGE_CHARS = 12_000;
-export const PAGE_DEFAULT = 20;
-export const PAGE_MAX = 100;
+const PAGE_DEFAULT = 20;
+const PAGE_MAX = 100;
 const LIST_TEXT = 600;
 
 const KIND_NAMES = {
@@ -46,7 +46,7 @@ function sizeText(bytes) {
 }
 
 /** Файл сообщения с тем, что о нём сказал Telegram; null — сообщение без файла. */
-export function mediaOf(message) {
+function mediaOf(message) {
   const kind = messageKind(message);
   if (!KIND_NAMES[kind]) return null;
   const file = kind === "photo" ? message.photo.at(-1) : message[kind];

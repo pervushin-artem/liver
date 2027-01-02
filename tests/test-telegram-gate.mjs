@@ -19,7 +19,7 @@ import {
   forwardSummary, replySummary, staticSnapshot,
 } from "../console-core/telegram-gate.mjs";
 import { chunkText } from "../console-core/telegram-text.mjs";
-import { TEXT_SPLIT_MARK } from "../console-core/plugin-reply-patch.mjs";
+import { TEXT_SPLIT_MARK } from "../console-core/plugin-patch-embed.mjs";
 import { describeMessage } from "../console-core/telegram-content.mjs";
 
 function pluginServerPath() {

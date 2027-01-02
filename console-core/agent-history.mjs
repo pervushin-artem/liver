@@ -27,10 +27,10 @@ import { appendLog } from "./log-file.mjs";
 import { consoleHome } from "./paths.mjs";
 import { limitClock } from "./usage-limit.mjs";
 
-export const HISTORY_DIR = "agent-history";
-export const HISTORY_MAX_BYTES = 256 * 1024;
-export const HISTORY_PAGE = 50;
-export const HISTORY_PAGE_MAX = 200;
+const HISTORY_DIR = "agent-history";
+const HISTORY_MAX_BYTES = 256 * 1024;
+const HISTORY_PAGE = 50;
+const HISTORY_PAGE_MAX = 200;
 /** Виды событий. Неизвестный вид не пишется: опечатка не должна молча копить мусор. */
 export const HISTORY_KINDS = Object.freeze(["state", "action", "created", "settings", "model", "engine", "access", "prompt", "token", "timer", "permission"]);
 
@@ -50,7 +50,7 @@ export const STATE_CLASSES = Object.freeze(Object.fromEntries(
 export const HISTORY_CLASSES = Object.freeze([...new Set(Object.values(STATE_CLASSES).filter(Boolean))]);
 export const stateClass = (code) => STATE_CLASSES[code] ?? null;
 
-export function historyDir(env = process.env) { return join(consoleHome(env), HISTORY_DIR); }
+function historyDir(env = process.env) { return join(consoleHome(env), HISTORY_DIR); }
 export function historyFile(agentId, env = process.env) { return join(historyDir(env), `${agentId}.jsonl`); }
 
 const short = (value, max = 80) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
@@ -287,5 +287,3 @@ export function historyKeys() {
   for (const k of [...Object.values(ACTION_KEYS), ...Object.values(FIELD_KEYS), ...Object.values(ACCESS_KEYS), ...Object.values(TIMER_KEYS)]) keys.add(k);
   return [...keys].sort();
 }
-
-export { ACCESS_CHANGES, TIMER_CHANGES };

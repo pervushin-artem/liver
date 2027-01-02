@@ -75,7 +75,7 @@ const OPERATOR_ONLY = new Set(["tick", "daemon", "ensure-daemon", "panel-sync", 
  * вечно и владельцу приходится просить их убрать. Таймеры владельца — без напоминания.
  */
 /** Агенту: таймер помечен — заведён, когда рядом писали не владельцы (foreign-log.mjs). */
-export function originNote(timer, t = translator("ru")) {
+function originNote(timer, t = translator("ru")) {
   if (!hasForeign(timer?.origin)) return "";
   return t("timer.origin.cli_note", { who: whoText(timer.origin, t) || t("timer.origin.who_unknown") });
 }
@@ -173,7 +173,7 @@ const RESULT_LABELS = {
   delivered: "доставлено", queued: "в очереди", skipped: "пропущено", failed: "сбой", finished: "закончился",
 };
 
-export function describeResult(result) {
+function describeResult(result) {
   if (!result) return "ещё не срабатывал";
   return `${RESULT_LABELS[result.status] ?? result.status} ${fmtTime(result.at)}${result.detail ? ` — ${result.detail}` : ""}`;
 }

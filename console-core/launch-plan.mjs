@@ -8,7 +8,6 @@
 // поднимает, иначе он работал бы без запретов.
 
 import { realpathSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 
 import { loadConfig } from "./config.mjs";
 import { knownEngine } from "./engines.mjs";

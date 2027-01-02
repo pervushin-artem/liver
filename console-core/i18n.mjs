@@ -19,7 +19,7 @@ import { readJsonRequired, writeFileAtomic } from "./fsutil.mjs";
 import { consoleHome } from "./paths.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-export const LOCALES_DIR = join(here, "..", "locales");
+const LOCALES_DIR = join(here, "..", "locales");
 const I18N_SOURCE = join(here, "..", "web-panel", "public", "i18n.js");
 
 const sandbox = {};
@@ -81,7 +81,7 @@ export function translator(lang) {
   return createTranslator(loadMessages(id), id, id === FALLBACK ? {} : loadMessages(FALLBACK));
 }
 
-export function settingsPath(env = process.env) {
+function settingsPath(env = process.env) {
   return join(consoleHome(env), "settings.json");
 }
 
@@ -107,7 +107,7 @@ export function writeLanguage(env, lang) {
 // Режим консолей агентов (тот же settings.json): 'liver' — консоли внутри окна Liver
 // (Windows: держатель console-host), 'terminal' — прежние вкладки Windows Terminal.
 // Читает и супервизор (Get-ConsolesMode в panel/supervisor-launch.ps1).
-export const CONSOLE_MODES = ["liver", "terminal"];
+const CONSOLE_MODES = ["liver", "terminal"];
 
 export function readConsolesMode(env = process.env) {
   return readSettings(env).consoles === "liver" ? "liver" : "terminal";

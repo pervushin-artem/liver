@@ -12,7 +12,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { AGENT_MARKER, LOCK_WAIT_MS, agentMarker, displayCommand, isPanelProcess, readReaped, reapJob, reapMarked, selectReapTargets, stopGroups, stopProcesses, validMarker } from "../console-core/agent-reap.mjs";
+import {
+  AGENT_MARKER, LOCK_WAIT_MS, agentMarker, displayCommand, readReaped, reapJob, reapMarked, stopGroups, stopProcesses,
+  validMarker,
+} from "../console-core/agent-reap.mjs";
+import { isPanelProcess, selectReapTargets } from "../console-core/reap-targets.mjs";
 import { listMarkedProcesses, markerIn, parsePsTable } from "../console-core/platform/agent-processes.mjs";
 import { pidAlive } from "../console-core/platform/processes.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";

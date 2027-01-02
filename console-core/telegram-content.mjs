@@ -42,7 +42,7 @@ const META_KEYS = new Set([
 
 // Порядок важен: у анимации Telegram присылает ещё и document, у места (venue) — location,
 // у живого фото — photo.
-export const DELIVERED_KINDS = ["text", "rich_message", "animation", "photo", "sticker", "document", "voice", "audio", "video", "video_note", "poll", "checklist", "contact", "venue", "location", "dice"];
+const DELIVERED_KINDS = ["text", "rich_message", "animation", "photo", "sticker", "document", "voice", "audio", "video", "video_note", "poll", "checklist", "contact", "venue", "location", "dice"];
 
 export function messageKind(message) {
   if (!message) return null;

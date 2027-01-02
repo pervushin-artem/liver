@@ -30,7 +30,7 @@ export function isPlausibleBotToken(token) {
  * Get-ClaudeStateDirToken, panel/agent-token.ps1): имя с начала строки и «=» без пробелов, как у плагина.
  * «TELEGRAM_BOT_TOKEN = x» плагин не видит — и мы не видим. BOM и \r прощаем: роутеру они не мешают.
  */
-export function botTokenIn(text) {
+function botTokenIn(text) {
   for (const line of stripBom(text).split(/\r?\n/)) {
     const found = /^TELEGRAM_BOT_TOKEN=(\S+)/.exec(line);
     if (found) return found[1];

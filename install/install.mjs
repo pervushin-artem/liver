@@ -37,9 +37,6 @@ const isInside = (path, dir, platform) => {
 };
 const isLiver = (dir) => basename(dir).toLowerCase() === "liver";
 
-// Обычная папка программ этой системы — console-core/platform/paths.mjs; здесь — для прежних импортов.
-export { programsDir };
-
 // Системные программы Windows — полным путём из System32, а не по имени через PATH: окно
 // с правами администратора (createWithAdmin) иначе запустило бы первую найденную по PATH.
 const POWERSHELL = () => windowsProgram("powershell.exe", { platform: "win32" });

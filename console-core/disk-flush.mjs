@@ -20,7 +20,7 @@ async function flushFile(path) {
 }
 
 /** Сбросить на диск файлы; чего нет — пропускается. Сбой самого диска — исключение. */
-export async function flushFiles(paths) {
+async function flushFiles(paths) {
   const queue = [...paths];
   await Promise.all(Array.from({ length: AT_ONCE }, async () => { while (queue.length) await flushFile(queue.pop()); }));
 }

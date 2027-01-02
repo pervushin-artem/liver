@@ -17,7 +17,7 @@ const run = promisify(execFile);
  * Прокси системы Windows для адреса url ("" — без прокси). GetSystemWebProxy понимает и
  * ручной прокси, и автонастройку (PAC/WPAD) — как Invoke-WebRequest и браузер.
  */
-export async function windowsSystemProxy(url) {
+async function windowsSystemProxy(url) {
   if (!/^https?:\/\/[^\s'"`$]+$/i.test(url)) return "";
   const script = `$u=[Uri]'${url}'; $p=[Net.WebRequest]::GetSystemWebProxy().GetProxy($u); if ($p -and $p.Authority -ne $u.Authority) { $p.AbsoluteUri }`;
   const { stdout } = await run(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], {

@@ -30,11 +30,11 @@ import { isServiceText } from "./service-text.mjs";
 import { findSessionTranscript } from "./transcript-activity.mjs";
 import { limitText, parseUsageLimit } from "./usage-limit.mjs";
 
-export const ACTIVITY_TAIL = 100;          // записей в первом ответе
-export const ACTIVITY_MAX = 300;           // записей в одном ответе вообще
-export const SOURCE_TAIL_BYTES = 256 * 1024;
-export const CHATLOG_TAIL_BYTES = 64 * 1024;
-export const SOURCE_STEP_BYTES = 2 * 1024 * 1024; // дописано больше — читаем снова хвост
+const ACTIVITY_TAIL = 100;          // записей в первом ответе
+const ACTIVITY_MAX = 300;           // записей в одном ответе вообще
+const SOURCE_TAIL_BYTES = 256 * 1024;
+const CHATLOG_TAIL_BYTES = 64 * 1024;
+const SOURCE_STEP_BYTES = 2 * 1024 * 1024; // дописано больше — читаем снова хвост
 const MAX_CHATLOG_FILES = 12;
 const MAX_CHAT_SESSIONS = 8;
 const MESSAGE_CHARS = 200;
@@ -202,7 +202,7 @@ const textBlocks = (content) => (typeof content === "string" ? content
  * Транскрипт Claude Code → записи. ctx — {t: id хода, c: чат хода}; fixedChat — чат сессии
  * у агента «сессия на чат» (все его записи — этого чата).
  */
-export function claudeEntries(lines, ctx, { t, lang = "ru", id, fixedChat = null }) {
+function claudeEntries(lines, ctx, { t, lang = "ru", id, fixedChat = null }) {
   const out = [];
   for (const { text, offset } of lines) {
     let rec;
@@ -237,7 +237,7 @@ export function claudeEntries(lines, ctx, { t, lang = "ru", id, fixedChat = null
  * Rollout потока Codex → записи. ctx — {t: id хода, e: 1 — ходы по event_msg user_message};
  * fixedChat — чат потока у агента «сессия на чат» (все его записи — этого чата).
  */
-export function codexEntries(lines, ctx, { t, lang = "ru", id, fixedChat = null }) {
+function codexEntries(lines, ctx, { t, lang = "ru", id, fixedChat = null }) {
   const out = [];
   const records = [];
   for (const line of lines) {
@@ -282,7 +282,7 @@ export function codexEntries(lines, ctx, { t, lang = "ru", id, fixedChat = null 
 const launchTime = (stamp) => isoOf(/[zZ]|[+-]\d\d:\d\d$/.test(stamp) ? stamp : new Date(stamp).getTime());
 
 /** launch.log агента Codex → сбои моста и запуски. Повтор того же сбоя подряд — одной строкой. */
-export function codexLogEntries(lines, ctx, { t, lang = "ru", id }) {
+function codexLogEntries(lines, ctx, { t, lang = "ru", id }) {
   const out = [];
   for (const { text, offset } of lines) {
     const m = /^\[(\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d\d:\d\d)?)\]\s*(?:(error|warn|info):\s*)?(.*)$/.exec(text);
@@ -318,7 +318,7 @@ export function codexLogEntries(lines, ctx, { t, lang = "ru", id }) {
 const MEDIA_KINDS = new Set(["photo", "video", "video_note", "animation", "document", "voice", "audio", "sticker"]);
 
 /** Лента чата (chat-log) → входящие и ответы. Служебное панели («⚙️ Панель:») — system. */
-export function chatLogEntries(lines, ctx, { t, id, chat }) {
+function chatLogEntries(lines, ctx, { t, id, chat }) {
   const out = [];
   for (const { text, offset } of lines) {
     let rec;
@@ -351,17 +351,16 @@ export function chatLogSources(dir, { chat = null } = {}) {
 export const transcriptSource = (file, { fixedChat = null } = {}) => ({ id: sourceId("c", file), type: "claude", file, fixedChat });
 export const rolloutSource = (file, { fixedChat = null } = {}) => ({ id: sourceId("x", file), type: "codex", file, fixedChat });
 export const codexLogSource = (file) => ({ id: sourceId("l", file), type: "codexlog", file });
-export { MAX_CHAT_SESSIONS };
 
 // --- курсор и сборка --------------------------------------------------------------------
 
 /** last — последняя отданная запись {kind, text}: «сейчас» знает её и в ответе без новых записей. */
-export function encodeCursor(state, last = null) {
+function encodeCursor(state, last = null) {
   return Buffer.from(JSON.stringify({ v: 1, s: state, ...(last ? { l: [last.kind, last.text] } : {}) }), "utf8").toString("base64url");
 }
 
 /** Последняя запись из курсора: {kind, text} или null. */
-export function cursorLast(cursor) {
+function cursorLast(cursor) {
   try {
     const l = JSON.parse(Buffer.from(String(cursor ?? ""), "base64url").toString("utf8"))?.l;
     return Array.isArray(l) && typeof l[0] === "string" && typeof l[1] === "string" ? { kind: l[0], text: l[1].slice(0, 400) } : null;
@@ -463,7 +462,7 @@ export function activityNow({ entry, states, last = null, chat = null, hint = ""
 }
 
 /** Последний id сессии Claude агента общего режима (session.id каталога) или null. */
-export function sharedSessionId(stateDir) {
+function sharedSessionId(stateDir) {
   try {
     const id = readFileSync(join(stateDir, "session.id"), "utf8").trim().toLowerCase();
     return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) ? id : null;

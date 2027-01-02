@@ -11,7 +11,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { CHAT_HISTORY_DESCRIPTION, CHAT_HISTORY_PROPERTIES, PAGE_CHARS, chatLogChatIds, chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
-import { CHATLOG_MARK, applyChatLogPatch, patchPluginServer } from "../console-core/plugin-reply-patch.mjs";
+import { CHATLOG_MARK, applyChatLogPatch } from "../console-core/plugin-patch-tools.mjs";
+import { patchPluginServer } from "../console-core/plugin-reply-patch.mjs";
 import { PLUGIN_FORCED, PLUGIN_SERVER, BUN } from "./helpers/plugin.mjs";
 import { executeChatHistory } from "../codex-bridge/chat-history-tool.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";

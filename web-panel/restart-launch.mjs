@@ -33,7 +33,7 @@ import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { encodedCommand, startHidden } from "../console-core/platform/start-process.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 
-export const RESTART_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "restart.mjs");
+const RESTART_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "restart.mjs");
 
 /** Метка готовности помощника: { token, pid }. */
 export const restartReadyFile = (env = process.env) => join(consoleHome(env), "runtime", "restart-ready.json");
@@ -85,7 +85,7 @@ export function startProcessCommand(node, args) {
 }
 
 /** Командная строка sh: помощник в фоне под nohup, на выходе — его pid. */
-export const NOHUP_SCRIPT = 'nohup "$0" "$@" >/dev/null 2>&1 </dev/null & echo $!';
+const NOHUP_SCRIPT = 'nohup "$0" "$@" >/dev/null 2>&1 </dev/null & echo $!';
 
 /** Запустить вспомогательную программу и дождаться её выхода; её вывод — pid помощника. */
 function startVia({ program, args, env, spawnImpl, timeoutMs = 20_000 }) {

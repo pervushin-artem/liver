@@ -19,8 +19,8 @@ import { codexSessionRoots, findCodexThreadRollout } from "./agent-status.mjs";
 import { readJsonOrDefault } from "./fsutil.mjs";
 import { findSessionTranscript } from "./transcript-activity.mjs";
 
-export const MAX_ENTRIES = 300;            // записей в одном ответе
-export const TAIL_BYTES = 1024 * 1024;     // первый показ — конец разговора
+const MAX_ENTRIES = 300;            // записей в одном ответе
+const TAIL_BYTES = 1024 * 1024;     // первый показ — конец разговора
 export const STEP_BYTES = 2 * 1024 * 1024; // больше за один опрос не читается: дальше — снова конец
 const TEXT_CHARS = 4000;
 const SHORT_CHARS = 300;

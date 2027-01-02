@@ -11,8 +11,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  ALBUM_MARK, ANIMATION_MARK, DELIVERY_MARK, applyAlbumPatch, applyAnimationPatch, applyCaptionPatch, applyDeliveryPatch, applyNotePatch, applyPluginPatches, applyReplyPatch, applyVideoPatch, PLUGIN_PATCHES,
-} from "../console-core/plugin-reply-patch.mjs";
+  ALBUM_MARK, ANIMATION_MARK, applyAlbumPatch, applyAnimationPatch, applyCaptionPatch, applyNotePatch, applyVideoPatch,
+} from "../console-core/plugin-patch-media.mjs";
+import { applyPluginPatches, PLUGIN_PATCHES } from "../console-core/plugin-reply-patch.mjs";
+import { DELIVERY_MARK, applyDeliveryPatch } from "../console-core/plugin-patch-delivery.mjs";
+import { applyReplyPatch } from "../console-core/plugin-patch-reply.mjs";
 import { ANIMATION_EXTS, PHOTO_EXTS } from "../console-core/telegram-chat-actions.mjs";
 import { PLUGIN_SERVER, BUN, pluginSkip } from "./helpers/plugin.mjs";
 

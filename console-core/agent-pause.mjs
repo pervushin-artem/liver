@@ -27,18 +27,18 @@ export { isPaused, pauseFile, readPause };
 /** Сколько агентов поднимается одновременно при снятии паузы — тот же предел, что после запуска службы. */
 export const RESUME_LIMIT = 12;
 /** Агент, не поднявшийся за это время, больше не держит место в порции (поднимут его потом сообщение или таймер). */
-export const RESUME_START_TIMEOUT_MS = 120_000;
+const RESUME_START_TIMEOUT_MS = 120_000;
 /** Поднялся — значит, столько проработал: мост, упавший через секунду после запуска, не поднялся. */
-export const RESUME_STEADY_MS = 10_000;
+const RESUME_STEADY_MS = 10_000;
 /**
  * Сколько ждать, что агент слышит Telegram. Дольше выдержек панели (30 с на Windows, 90 с в
  * launch-claude-shared.mjs): к этому сроку канала либо нет в самом состоянии, либо он мигает.
  */
-export const RESUME_CHANNEL_MS = 120_000;
+const RESUME_CHANNEL_MS = 120_000;
 /** Состояния живого агента (agent-states.json), в которых он работать не может, пока не вмешается человек или срок. */
 export const CANNOT_WORK = Object.freeze(["starting", "no-channel", "trust-prompt", "duplicate", "need-login", "limit", "isolation-blocked"]);
 /** Сколько раз пробовать поднять агента после паузы. */
-export const RESUME_TRIES = 3;
+const RESUME_TRIES = 3;
 const MAX_SPANS = 20;
 const MAX_COMMANDS = 8;
 const MAX_CHATS = 20;

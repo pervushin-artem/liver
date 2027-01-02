@@ -7,10 +7,9 @@ import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
 
 import {
-  claudeAllowPath, claudeDenyPath, diskKey, foldDriveCase, foldPathCase, hasDriveLetters, homeFromEnv, ipcPath, localDiskRoot, pathEnvValue,
-  pathFlavor, pathListSeparator, pathsFor, pathsIgnoreCase, programsDir, usesNamedPipes, xdgUserDirs,
+  claudeAllowPath, claudeDenyPath, diskKey, foldDriveCase, foldPathCase, hasDriveLetters, homeFromEnv, ipcPath, localDiskRoot,
+  pathEnvValue, pathFlavor, pathListSeparator, pathsFor, pathsIgnoreCase, programsDir, usesNamedPipes, xdgUserDirs,
 } from "../console-core/platform/paths.mjs";
-import { programsDir as installerProgramsDir } from "../install/install.mjs";
 import { createOutboundFileSnapshotter } from "../console-core/outbound-file-snapshot.mjs";
 import { routerSource } from "./helpers/router-source.mjs";
 
@@ -107,7 +106,6 @@ test("папка программ, папки XDG и каналы между п�
   assert.equal(programsDir({ platform: "win32", env: {} }), "C:\\Program Files");
   assert.equal(programsDir({ platform: "darwin", env: {} }), "/Applications");
   assert.equal(programsDir({ platform: "linux", env: {} }), "/opt");
-  assert.equal(installerProgramsDir, programsDir, "установщик отдаёт ту же функцию");
   assert.deepEqual(["win32", "darwin", "linux"].map(xdgUserDirs), [false, false, true]);
   assert.deepEqual(["win32", "darwin", "linux"].map(usesNamedPipes), [true, false, false]);
   assert.equal(ipcPath("liver-x", "win32", {}), "\\\\.\\pipe\\liver-x");

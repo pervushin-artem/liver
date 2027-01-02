@@ -19,8 +19,10 @@ import {
 } from "../console-core/index.mjs";
 import { startServer } from "../web-panel/server.mjs";
 import { PANEL_ACTIONS, validateCommand } from "../console-core/agent-status.mjs";
+import { KINDS } from "../console-core/guard-kinds.mjs";
 import {
-  KINDS, accessStatus, beginEnrollment, carryCodexApproval, confirmEnrollment, enforceAtLaunch, listGuardedAgents, readProjection, writeApproval,
+  accessStatus, beginEnrollment, carryCodexApproval, confirmEnrollment, enforceAtLaunch, listGuardedAgents, readProjection,
+  writeApproval,
 } from "../console-core/guard.mjs";
 import { base32Decode, totp } from "../console-core/totp.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";

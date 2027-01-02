@@ -37,7 +37,7 @@ import { isPathWithin } from "./platform/paths.mjs";
 import { undoJournal } from "./undo-journal.mjs";
 
 /** Кто спрашивает: владелец в консоли или агент (AGENT_CONSOLE_AGENT_ID). */
-export function registryCaller(env = process.env) {
+function registryCaller(env = process.env) {
   const id = String(env.AGENT_CONSOLE_AGENT_ID ?? "").trim();
   return id ? { kind: "agent", id } : { kind: "operator" };
 }

@@ -5,7 +5,7 @@
 // и текст итогов; куда слать и чьё сообщение — решает отправщик.
 import { pollText } from "./telegram-content.mjs";
 
-export const POLL_LIMITS = Object.freeze({ question: 300, option: 100, minOptions: 2, maxOptions: 12, explanation: 200 });
+const POLL_LIMITS = Object.freeze({ question: 300, option: 100, minOptions: 2, maxOptions: 12, explanation: 200 });
 
 export const POLL_DESCRIPTION = "Выложить опрос в чат или канал Telegram. Варианты — от 2 до 12. quiz — номер правильного варианта (с 1): опрос станет викториной. Голоса видны людям в Telegram; итоги тебе — stop_poll: он закрывает опрос и возвращает число голосов за каждый вариант.";
 export const STOP_POLL_DESCRIPTION = "Закрыть свой опрос и получить итоги: число голосов за каждый вариант. Закрытый опрос голосов больше не принимает.";

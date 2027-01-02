@@ -21,7 +21,7 @@ import { executableName, systemTar, tarReadsZip } from "./platform/programs.mjs"
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
-export const PACKAGE_PARTS_FILE = join(REPO, "tools", "package-parts.json");
+const PACKAGE_PARTS_FILE = join(REPO, "tools", "package-parts.json");
 const GPL_FILE = join(REPO, "install", "package", "licenses", "gpl-3.0.txt");
 
 /** Таблица частей этой копии программы. */

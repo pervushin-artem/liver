@@ -11,7 +11,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { translator } from "../console-core/i18n.mjs";
 import { LIVER_MARKER, liverDataRoot, ownDataRoot } from "../console-core/paths.mjs";
-import { closeFromOthers, createWithAdmin, installSteps, knownPlace, liverBase, placeLiver, programsDir } from "../install/install.mjs";
+import { closeFromOthers, createWithAdmin, installSteps, knownPlace, liverBase, placeLiver } from "../install/install.mjs";
+import { programsDir } from "../console-core/platform/paths.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const t = translator("ru");

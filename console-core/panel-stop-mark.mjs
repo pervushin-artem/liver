@@ -189,7 +189,7 @@ export function clearStopMark(port, { dir, reason = null } = {}) {
 }
 
 /** Порт панели из её настроек (web-panel/settings.mjs, web-panel.json); настроек нет — null. */
-export function panelPort(env = process.env) {
+function panelPort(env = process.env) {
   try {
     const port = JSON.parse(readFileSync(join(consoleHome(env), "web-panel.json"), "utf8").replace(/^\uFEFF/, "")).port;
     return Number.isInteger(port) && port > 0 ? port : null;

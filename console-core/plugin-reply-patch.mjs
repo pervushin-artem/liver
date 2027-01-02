@@ -7,22 +7,21 @@
 //   «no-anchor», и агент работает как раньше, просто без неё.
 //
 // Этот файл — корень: порядок цепочки (якоря правок перекрываются — каждая ищет текст
-// предыдущей), метки с версиями, строка состояния и все имена, которые импортируют лаунчер,
-// роутер и тесты. Сами вставки — модулями plugin-patch-*.mjs; карта модулей — docs/ЧАТЫ.md,
-// «Код правки плагина».
+// предыдущей), проверка меток и строка состояния. Сами вставки — модулями plugin-patch-*.mjs;
+// карта модулей — docs/ЧАТЫ.md, «Код правки плагина».
 
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 
 import { writeFileAtomic } from "./fsutil.mjs";
 import { isMain } from "./platform/is-main.mjs";
-import { PATCH_MARK, PATCH_VERSION, applyReplyPatch } from "./plugin-patch-reply.mjs";
+import { applyReplyPatch } from "./plugin-patch-reply.mjs";
 import {
   ALBUM_MARK, ANIMATION_MARK, CAPTION_MARK, NOTE_MARK, VIDEO_MARK,
   applyAlbumPatch, applyAnimationPatch, applyCaptionPatch, applyNotePatch, applyVideoPatch,
 } from "./plugin-patch-media.mjs";
 import { MOTION_MARK, VOICE_MARK, applyMotionPatch, applyVoicePatch } from "./plugin-patch-voice.mjs";
-import { PERMISSION_MARK, PERMISSION_OLD, applyPermissionPatch, permissionDictionary } from "./plugin-patch-permission.mjs";
+import { PERMISSION_MARK, applyPermissionPatch } from "./plugin-patch-permission.mjs";
 import {
   ALWAYS_LOAD_MARK, ALWAYS_LOAD_TOOLS, CHATLOG_MARK, EDIT_MARK, POLL_MARK,
   applyAlwaysLoadPatch, applyChatLogPatch, applyEditPatch, applyPollPatch,
@@ -30,23 +29,11 @@ import {
 import {
   BUSY_MARK, FOREIGN_LOG_MARK, RESTART_MARK, SEEN_GROUPS_MARK, applyBusyPatch, applyForeignLogPatch, applyRestartPatch, applySeenGroupsPatch,
 } from "./plugin-patch-panel-modules.mjs";
-import { INBOUND_MARK, TEXT_SPLIT_MARK, applyInboundPatch, applyTextSplitPatch, inboundBlock, textModuleIife } from "./plugin-patch-embed.mjs";
+import { applyInboundPatch, applyTextSplitPatch } from "./plugin-patch-embed.mjs";
 import { DELIVERY_MARK, applyDeliveryPatch } from "./plugin-patch-delivery.mjs";
 import { ACCESS_MARK, FLOOD_MARK, applyAccessPatch, applyFloodPatch } from "./plugin-patch-bot.mjs";
 
-export {
-  PATCH_MARK, PATCH_VERSION, applyReplyPatch,
-  ALBUM_MARK, ANIMATION_MARK, CAPTION_MARK, NOTE_MARK, VIDEO_MARK,
-  applyAlbumPatch, applyAnimationPatch, applyCaptionPatch, applyNotePatch, applyVideoPatch,
-  MOTION_MARK, VOICE_MARK, applyMotionPatch, applyVoicePatch,
-  PERMISSION_MARK, PERMISSION_OLD, applyPermissionPatch, permissionDictionary,
-  ALWAYS_LOAD_MARK, ALWAYS_LOAD_TOOLS, CHATLOG_MARK, EDIT_MARK, POLL_MARK,
-  applyAlwaysLoadPatch, applyChatLogPatch, applyEditPatch, applyPollPatch,
-  BUSY_MARK, FOREIGN_LOG_MARK, RESTART_MARK, SEEN_GROUPS_MARK, applyBusyPatch, applyForeignLogPatch, applyRestartPatch, applySeenGroupsPatch,
-  INBOUND_MARK, TEXT_SPLIT_MARK, applyInboundPatch, applyTextSplitPatch, inboundBlock, textModuleIife,
-  DELIVERY_MARK, applyDeliveryPatch,
-  ACCESS_MARK, FLOOD_MARK, applyAccessPatch, applyFloodPatch,
-};
+export { ALWAYS_LOAD_TOOLS };
 
 /** Все установленные копии server.ts плагина (кеш версий и копия маркетплейса). */
 export function pluginServerFiles(home) {

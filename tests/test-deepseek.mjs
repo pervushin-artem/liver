@@ -22,12 +22,16 @@ import {
   chatToResponse, cloudError, cloudErrorKind, createChatStreamTranslator, estimateUsage, responsesToChat, usageOf,
 } from "../console-core/model-gateway/chat-completions.mjs";
 import {
-  CONSENT_VERSION, costOf, deepseekAgentModel, deepseekKeyPath, deepseekSettings, enableDeepseek, forgetDeepseekAgent, hasDeepseekKey, isPeak,
-  isPlausibleDeepseekKey, openDeepseekKeyAsync, readDeepseekCatalog, recordDeepseekConsent, removeDeepseekKey, setDeepseekCap, writeDeepseekKey,
+  CONSENT_VERSION, configFile, controlRequest, deepseekConfig, issueAgentKey, modelServerStatus, modelServerWanted, readConfig,
+  stopModelServer,
+} from "../console-core/model-server/index.mjs";
+import {
+  costOf, deepseekAgentModel, deepseekKeyPath, deepseekSettings, enableDeepseek, forgetDeepseekAgent, hasDeepseekKey, isPeak,
+  isPlausibleDeepseekKey, openDeepseekKeyAsync, readDeepseekCatalog, recordDeepseekConsent, removeDeepseekKey, setDeepseekCap,
+  writeDeepseekKey,
 } from "../console-core/deepseek.mjs";
 import { ENGINE_TABLE, engineOf } from "../console-core/engines.mjs";
 import { modelIssue } from "../console-core/config.mjs";
-import { configFile, controlRequest, deepseekConfig, issueAgentKey, modelServerStatus, modelServerWanted, readConfig, stopModelServer } from "../console-core/model-server/index.mjs";
 import { createGateways } from "../console-core/model-server/daemon-gateways.mjs";
 import { runDaemon } from "../console-core/model-server/daemon.mjs";
 import { gatewayAgentModel } from "../console-core/provision.mjs";

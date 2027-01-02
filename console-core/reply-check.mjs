@@ -9,7 +9,6 @@
 // напоминания: второй раз не напоминаем, иначе агент, которому отвечать нечего, не закончит.
 
 import { readFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
 
 import { tailLines } from "./transcript-activity.mjs";
 

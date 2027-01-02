@@ -36,12 +36,12 @@ import { oneInstallerForAllArches } from "./platform/bundled.mjs";
 import { hasPosixModes, quarantineClearCommand } from "./platform/files.mjs";
 import { libraryPathEnv, systemTar } from "./platform/programs.mjs";
 
-export const PARTS_FILE = join(dirname(fileURLToPath(import.meta.url)), "voice-parts.json");
+const PARTS_FILE = join(dirname(fileURLToPath(import.meta.url)), "voice-parts.json");
 export const MARKER = "installed.json";
 /** Владелец сам убрал распознавание (кнопка «Удалить»): само обратно не ставится. */
 export const OFF_MARKER = "removed.json";
 /** Части из установщика (tools/build-package.mjs): архив движка и модель — ставятся без сети. */
-export const SEED_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "runtime", "voice-seed");
+const SEED_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "runtime", "voice-seed");
 const SPARE_BYTES = 200 * 1024 * 1024; // запас на диске сверх скачиваемого
 
 export function readParts(file = PARTS_FILE) {
@@ -143,7 +143,7 @@ async function extract(archive, into, platform) {
 }
 
 /** Окружение запуска whisper-cli: библиотеки рядом с программой. */
-export function engineEnv(libDir, env = process.env, platform = process.platform) {
+function engineEnv(libDir, env = process.env, platform = process.platform) {
   return { ...env, ...libraryPathEnv(libDir, env, platform) };
 }
 
@@ -229,7 +229,7 @@ async function fromSeed(seed, file, sha, dest) {
 }
 
 /** Стоит ли то, что записано в voice-parts.json: та же версия, цель и модель. */
-export function voiceCurrent(status, parts = readParts(), target = voiceTarget()) {
+function voiceCurrent(status, parts = readParts(), target = voiceTarget()) {
   return status?.state === "installed" && status.version === parts.version && status.target === target && status.modelSha256 === parts.model?.sha256;
 }
 
@@ -370,7 +370,7 @@ const RECHECK_REASONS = new Set(["no_gpu", "no_device", "probe_failed"]);
 const RECHECK_MS = 7 * 24 * 3600 * 1000;
 
 /** Формат voice-parts.json, который понимает этот код. Другой — ensureVoice ничего не делает. */
-export const PARTS_FORMAT = 1;
+const PARTS_FORMAT = 1;
 
 /** Части установщика больше не нужны (стоит или убрано владельцем): 190 МБ не держим. */
 function dropSeed(seed) {
@@ -437,7 +437,7 @@ function findFile(root, name) {
   return null;
 }
 
-export function voiceError(code, params = {}) {
+function voiceError(code, params = {}) {
   const error = new Error(`voice.error.${code}`);
   error.key = `voice.error.${code}`;
   error.params = params;

@@ -11,7 +11,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { ACCESS_MARK, INBOUND_MARK, applyAccessPatch, applyInboundPatch, patchPluginServer, pluginServerFiles } from "../console-core/plugin-reply-patch.mjs";
+import { ACCESS_MARK, applyAccessPatch } from "../console-core/plugin-patch-bot.mjs";
+import { INBOUND_MARK, applyInboundPatch } from "../console-core/plugin-patch-embed.mjs";
+import { patchPluginServer, pluginServerFiles } from "../console-core/plugin-reply-patch.mjs";
 import { PLUGIN_SERVER, BUN, pluginSkip } from "./helpers/plugin.mjs";
 
 const installed = PLUGIN_SERVER;

@@ -14,7 +14,8 @@ import { sendAgentMessageShown } from "../console-core/agent-mail-copy.mjs";
 import { ownerChatOf } from "../console-core/owner-chat.mjs";
 import { openCodexToken, writeCodexToken } from "../console-core/codex-token.mjs";
 import { writeLanguage } from "../console-core/i18n.mjs";
-import { ALWAYS_LOAD_TOOLS, applyAlwaysLoadPatch } from "../console-core/plugin-reply-patch.mjs";
+import { ALWAYS_LOAD_TOOLS } from "../console-core/plugin-reply-patch.mjs";
+import { applyAlwaysLoadPatch } from "../console-core/plugin-patch-tools.mjs";
 import { readInbox } from "../console-core/timers.mjs";
 
 const TOKENS = { cook: "111111:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", artist: "222222:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB" };

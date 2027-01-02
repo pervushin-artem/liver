@@ -11,8 +11,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 
 import { panelTranslator } from "./i18n.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
@@ -38,9 +37,6 @@ export function pluginInstallPath({ env = process.env, home = homedir() } = {}) 
     return typeof path === "string" && path ? path : null;
   } catch { return null; }
 }
-
-// Официальная команда установки Claude Code — console-core/platform/programs.mjs; здесь — для прежних импортов.
-export { claudeInstaller };
 
 const defaultRun = (program, args, options = {}) => spawnSync(program, args, { windowsHide: true, stdio: "inherit", cwd: homedir(), ...options }).status ?? 1;
 

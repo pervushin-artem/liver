@@ -10,11 +10,11 @@
 // Как агенту об этом сказано — раздел «Расход подписки» памятки
 // console-core/agent-guide.md (её собирает Get-AgentGuide в panel/agent-config.ps1).
 
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { translator } from "./i18n.mjs";
-import { USAGE_STALE_MINUTES, readUsage, usagePath } from "./usage.mjs";
+import { USAGE_STALE_MINUTES, readUsage } from "./usage.mjs";
 
 import { isMain } from "./platform/is-main.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -33,7 +33,7 @@ export function localStamp(date, { withYear = false } = {}) {
   return `${day} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-export function humanDuration(minutes, t = ru()) {
+function humanDuration(minutes, t = ru()) {
   const total = Math.max(0, Math.round(minutes));
   const days = Math.floor(total / 1440);
   const hours = Math.floor((total % 1440) / 60);
@@ -69,12 +69,6 @@ export function usageReport(env = process.env, now = new Date(), t = ru()) {
     lines.push(t("cli.usage.stale", { minutes: USAGE_STALE_MINUTES }));
   }
   return lines.join("\n");
-}
-
-/** Команда для агента — с прямыми слэшами: её исполняет и bash, и PowerShell. */
-export function usageCommand(home) {
-  const script = join(HERE, "usage-report.mjs").replace(/\\/g, "/");
-  return `node "${script}" --home "${String(home).replace(/\\/g, "/")}"`;
 }
 
 if (isMain(import.meta.url)) {

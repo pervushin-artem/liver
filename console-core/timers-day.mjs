@@ -22,9 +22,9 @@ import { resultText } from "./timers-text.mjs";
 // затем «доставлено» или «сбой») — в день оно попадает одной строкой с последним итогом.
 
 /** Сколько предстоящих запусков одного таймера показывать за день: таймер «каждую минуту» не должен заслонить остальные. */
-export const DAY_RUNS_PER_TIMER = 48;
+const DAY_RUNS_PER_TIMER = 48;
 /** Сколько ещё запусков cron досчитывать за пределом DAY_RUNS_PER_TIMER; дальше — «ещё 48+». */
-export const DAY_RUNS_MORE_CAP = 48;
+const DAY_RUNS_MORE_CAP = 48;
 
 /** Начало и конец местных суток, в которые попадает `now`. */
 export function localDay(now = new Date()) {

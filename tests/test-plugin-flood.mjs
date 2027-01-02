@@ -10,9 +10,9 @@ import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import {
-  FLOOD_MARK, applyAlbumPatch, applyCaptionPatch, applyFloodPatch, applyReplyPatch, applyVideoPatch,
-} from "../console-core/plugin-reply-patch.mjs";
+import { FLOOD_MARK, applyFloodPatch } from "../console-core/plugin-patch-bot.mjs";
+import { applyAlbumPatch, applyCaptionPatch, applyVideoPatch } from "../console-core/plugin-patch-media.mjs";
+import { applyReplyPatch } from "../console-core/plugin-patch-reply.mjs";
 import { PLUGIN_SERVER, BUN, pluginSkip } from "./helpers/plugin.mjs";
 
 const installed = PLUGIN_SERVER;

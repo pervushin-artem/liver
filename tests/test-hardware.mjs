@@ -10,10 +10,10 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
+import { cudaFor, detectHardware, effectiveRam, GiB, listedDevice, memoryBudget, pickBackend, pickDevice } from "../console-core/hardware.mjs";
 import {
-  cudaFor, detectHardware, effectiveRam, GiB, gpuFromRegistry, listedDevice, memoryBudget, nvidiaDriverFromWindows,
-  parseCpuinfo, parseLibc, parseNvidiaSmi, parseRegValues, pickBackend, pickDevice,
-} from "../console-core/hardware.mjs";
+  gpuFromRegistry, nvidiaDriverFromWindows, parseCpuinfo, parseLibc, parseNvidiaSmi, parseRegValues,
+} from "../console-core/hardware-parse.mjs";
 
 const MiB = 1024 ** 2;
 const CLASS = "HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}";

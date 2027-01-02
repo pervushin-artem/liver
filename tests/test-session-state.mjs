@@ -7,7 +7,8 @@ import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { CLAUDE_LEGACY_MODELS, CLAUDE_MODELS, DEFAULT_CLAUDE_MODEL } from "../console-core/config.mjs";
+import { CLAUDE_LEGACY_MODELS } from "../console-core/claude-models.mjs";
+import { CLAUDE_MODELS, DEFAULT_CLAUDE_MODEL } from "../console-core/config.mjs";
 import { chooseClaudeModel, resolveClaudeSession, switchSessionMode } from "../console-core/session-state.mjs";
 
 const ID = "11111111-2222-3333-4444-555555555555";

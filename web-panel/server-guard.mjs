@@ -15,7 +15,7 @@ import { HttpError } from "./server-errors.mjs";
 // QR-код ссылки otpauth для приложения-аутентификатора — готовым SVG с сервера.
 // Кодировщик — web-panel/vendor (MIT); в браузер сторонний скрипт не попадает.
 const qrcode = createRequire(import.meta.url)("./vendor/qrcode-generator.cjs");
-export function qrSvg(text) {
+function qrSvg(text) {
   const qr = qrcode(0, "M");
   qr.addData(text);
   qr.make();

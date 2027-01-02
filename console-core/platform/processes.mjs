@@ -4,7 +4,7 @@
 // «это наш процесс»: сверяются командная строка и время старта. Не удалось узнать —
 // null, и вызывающий процесс НЕ трогает.
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 import { windowsPowerShellEnv } from "../winps.mjs";
@@ -267,7 +267,7 @@ export function hasWorkingDescendants(text, pid) {
 }
 
 /** Рабочие потомки процесса pid: [{pid, args}] — не больше limit (их команды называет пауза агентов). */
-export function workingDescendants(text, pid, limit = Infinity) {
+function workingDescendants(text, pid, limit = Infinity) {
   return workingDescendantsIn(indexSnapshot(psArgsRows(text)), pid, limit);
 }
 

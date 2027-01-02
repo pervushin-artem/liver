@@ -9,7 +9,6 @@
 import { spawn } from "node:child_process";
 import "./platform/exec-search.mjs";
 import { appendFileSync, closeSync, openSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 
 import { stripBom, writeFileAtomic } from "./fsutil.mjs";
 

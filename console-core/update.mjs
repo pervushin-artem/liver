@@ -57,8 +57,8 @@ import "./platform/exec-search.mjs"; // не искать программы в 
 import { consoleHostSupported } from "./platform/consoles.mjs";
 import { nodeChildEnv, npmCommand } from "./platform/programs.mjs";
 
-export const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-export { compareVersions, formatVersion, isSmallStep, SEMVER_TAG };
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+export { compareVersions, formatVersion };
 
 /** Откуда приходят обновления: ветка main на GitHub (каждая её правка — +0.0001). */
 const UPDATE_REF = "refs/remotes/origin/main";
@@ -80,7 +80,7 @@ const BACKUP_DIR_RE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-v[0-9A-Za-z.+
  * пересозданной; --prune с явной строкой меток чистит как раз v* (git 2.25+). --no-tags — не
  * подтягивать прочие метки к пришедшим правкам.
  */
-export const FETCH_ARGS = ["fetch", "--quiet", "--no-tags", "--prune", "origin", `+refs/heads/main:${UPDATE_REF}`, "+refs/tags/v*:refs/tags/v*"];
+const FETCH_ARGS = ["fetch", "--quiet", "--no-tags", "--prune", "origin", `+refs/heads/main:${UPDATE_REF}`, "+refs/tags/v*:refs/tags/v*"];
 
 /** Версия кода: метка выпуска + правки после неё (code-version.mjs), иначе VERSION. "1.3052.0". */
 export function currentVersion(root = REPO_ROOT) {
@@ -107,7 +107,7 @@ async function gitInstallState(root, git) {
 }
 
 /** Установлена ли панель клоном git (иначе обновление по кнопке недоступно). */
-export async function isGitInstall(root = REPO_ROOT, git = defaultGit(root)) {
+async function isGitInstall(root = REPO_ROOT, git = defaultGit(root)) {
   return (await gitInstallState(root, git)).ok;
 }
 
@@ -116,7 +116,7 @@ export async function isGitInstall(root = REPO_ROOT, git = defaultGit(root)) {
  * панель повторит скоро) или offline: false (иное — причина словами git; само не пройдёт,
  * повтор через сутки). LC_ALL=C — слова git по-английски, их разбирает isNetworkError.
  */
-export async function fetchUpdates(git, env = {}) {
+async function fetchUpdates(git, env = {}) {
   try { await git(FETCH_ARGS, { timeoutMs: 120_000, env: { LC_ALL: "C", ...env } }); }
   catch (error) {
     const offline = isNetworkError(error);
@@ -132,7 +132,7 @@ export async function fetchUpdates(git, env = {}) {
  * refs/remotes/origin/main, без своих отправок). Только тогда переписанный main можно взять поверх (reset): чужого
  * это не сотрёт. Журнал недоступен или правка пропала — «не доказано», то есть false.
  */
-export async function noOwnCommits(git, target) {
+async function noOwnCommits(git, target) {
   let old = [];
   // Кроме записей «update by push»: свои правки, отправленные этой копией в main, остаются своими.
   try {

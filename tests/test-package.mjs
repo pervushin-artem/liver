@@ -11,12 +11,14 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { bundledNode, bundledPath } from "../console-core/platform/bundled.mjs";
-import { claudeInstaller, pluginInstalled, prepareClaude, setupClaude } from "../console-core/claude-setup.mjs";
+import { claudeInstaller } from "../console-core/platform/programs.mjs";
+import { pluginInstalled, prepareClaude, setupClaude } from "../console-core/claude-setup.mjs";
 import { nodeCommand } from "../desktop/panel-link.mjs";
 import { electronBinary, launcherPlan } from "../install/install-desktop.mjs";
 import { createWithAdmin } from "../install/install.mjs";
 import { removeLaunchers } from "../install/uninstall.mjs";
-import { FFMPEG_FILE, ffmpegNotice, partFiles, placeFfmpeg } from "../tools/build-package.mjs";
+import { FFMPEG_FILE, ffmpegNotice } from "../console-core/runtime-parts.mjs";
+import { partFiles, placeFfmpeg } from "../tools/build-package.mjs";
 import { signedByMicrosoft } from "../console-core/platform/webview2.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));

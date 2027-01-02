@@ -29,7 +29,7 @@ export const stopMarkFile = (env, agentId) => join(leaseDir(env), `stopped-${saf
 export const stopMarked = (env, agentId) => existsSync(stopMarkFile(env, agentId));
 
 /** Сколько мс назад держатель отметился (реальное время), или null — пульса нет. */
-export function beatAge(env, holder, realNow = Date.now()) {
+function beatAge(env, holder, realNow = Date.now()) {
   try { return realNow - statSync(beatFile(env, holder.agentId, holder.pid)).mtimeMs; } catch { return null; }
 }
 

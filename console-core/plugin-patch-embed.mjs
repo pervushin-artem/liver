@@ -53,7 +53,7 @@ const INBOUND_EDITS = [
   ["{ attachment_mime: attachment.mime }", "{ attachment_mime: safeName(attachment.mime) }"],
 ];
 
-export function inboundBlock() {
+function inboundBlock() {
   return [
     `${INBOUND_BEGIN} (agent-console/console-core/plugin-reply-patch.mjs)`,
     "const agentConsoleInbound: any = (() => {",

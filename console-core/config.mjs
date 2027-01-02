@@ -17,22 +17,22 @@ import { withFileLock } from "./file-lock.mjs";
 import { writeFileAtomic, stripBom } from "./fsutil.mjs";
 import { TextError, translator } from "./i18n.mjs";
 import { checkId, idProblem } from "./ids.mjs";
-import { CLAUDE_LEGACY_MODELS, CLAUDE_MODELS, isClaudeModel } from "./claude-models.mjs";
+import { CLAUDE_MODELS, isClaudeModel } from "./claude-models.mjs";
 import { DEFAULT_ENGINE, ENGINES, ENGINE_TABLE, engineOf, isEngine } from "./engines.mjs";
 import { configPath, consoleHome, defaultPromptFile, resolveFromHome } from "./paths.mjs";
 
-export const CONFIG_VERSION = 1;
+const CONFIG_VERSION = 1;
 // Движки и их возможности — таблица console-core/engines.json (engines.mjs).
 export { ENGINES };
 // Модели Claude — таблица console-core/claude-models.json (claude-models.mjs).
-export { CLAUDE_LEGACY_MODELS, CLAUDE_MODELS };
+export { CLAUDE_MODELS };
 // Новый агент — на Opus: агенты на средней модели владелец назвал «очень глупыми» и велел
 // держать все на Opus (06.11.2026). Другая модель — осознанно, выбором в панели.
 export const DEFAULT_CLAUDE_MODEL = ENGINE_TABLE.claude.defaultModel;
 export const ISOLATION_MODES = ["shared-user", "separate-user"];
 // Не перевод, а метка в реестре: «Агенты» — заголовок по умолчанию, его узнают
 // страница (app-state.js) и консольная панель (panel/*.ps1). Поэтому кодами, а не словарём.
-export const DEFAULT_PANEL_TITLE = "\u0410\u0433\u0435\u043d\u0442\u044b";
+const DEFAULT_PANEL_TITLE = "\u0410\u0433\u0435\u043d\u0442\u044b";
 
 // --- Codex ---------------------------------------------------------------------
 // Ступени рассуждения отдаёт сам Codex (app-server `model/list`,
@@ -52,8 +52,8 @@ const LOCAL_MODEL_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const API_MODELS = JSON.parse(stripBom(readFileSync(new URL("./deepseek.json", import.meta.url), "utf8"))).models.map((m) => m.id);
 
 // --- Claude: режим «сессия на чат» (docs/ЧАТЫ.md) ------------------------------
-export const CHAT_ROUTING_MODES = ["shared", "per-chat"];
-export const UNADDRESSED_MODES = ["all", "none", "first-responder"];
+const CHAT_ROUTING_MODES = ["shared", "per-chat"];
+const UNADDRESSED_MODES = ["all", "none", "first-responder"];
 const CHAT_LIMITS = {
   idleMinutes: [1, 1440, 10], maxLiveChats: [1, 20, 3], continuationMinutes: [0, 120, 5],
 };

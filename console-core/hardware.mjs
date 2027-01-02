@@ -19,7 +19,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile as fsReadFile, readdir as fsReaddir, statfs as fsStatfs } from "node:fs/promises";
 import * as nodeOs from "node:os";
-import { posix, resolve, win32 } from "node:path";
+import { posix, win32 } from "node:path";
 
 import { windowsProgram } from "./platform/exec-search.mjs"; // и не искать программы в текущей папке
 import { windowsPowerShellEnv } from "./winps.mjs";
@@ -34,18 +34,14 @@ import {
 } from "./hardware-parse.mjs";
 import { memoryBudget, pickBackend, sameGpuName } from "./hardware-pick.mjs";
 
-// Разбор выводов и решения — по темам (hardware-parse.mjs, hardware-pick.mjs); снаружи
-// по-прежнему зовут hardware.mjs.
+// Разбор выводов и решения — по темам (hardware-parse.mjs, hardware-pick.mjs); программа
+// зовёт их через hardware.mjs.
+export { GiB } from "./hardware-parse.mjs";
 export {
-  GiB, gpuFromRegistry, isIntegrated, nvidiaDriverFromWindows, parseCpuinfo, parseLibc, parseMeminfo, parseNvidiaSmi, parsePmset,
-  parseRegValues, parseRocmSmi, parseSystemProfiler, parseVmStat, registrySubkeys, vendorOf,
-} from "./hardware-parse.mjs";
-export {
-  CUDA_RUNTIMES, cudaFor, cudaVariant, effectiveRam, listedDevice, memoryBudget, MIN_GLIBC, parseListDevices, pickBackend, pickDevice,
-  sameGpuName, TARGET_BACKENDS,
+  cudaFor, cudaVariant, effectiveRam, listedDevice, memoryBudget, parseListDevices, pickBackend, pickDevice, sameGpuName,
 } from "./hardware-pick.mjs";
-export const PROBE_TIMEOUT_MS = 5000;
-export const TOTAL_TIMEOUT_MS = 20000;
+const PROBE_TIMEOUT_MS = 5000;
+const TOTAL_TIMEOUT_MS = 20000;
 const MAX_OUTPUT = 4 * MiB;
 
 // --- запуск программ ---------------------------------------------------------------
@@ -55,7 +51,7 @@ const MAX_OUTPUT = 4 * MiB;
  * По истечении времени ребёнок снимается, а ответ приходит сразу, не дожидаясь закрытия
  * потоков (их может держать внук).
  */
-export function defaultRun(file, args = [], { timeoutMs = PROBE_TIMEOUT_MS, env } = {}) {
+function defaultRun(file, args = [], { timeoutMs = PROBE_TIMEOUT_MS, env } = {}) {
   return new Promise((ok, fail) => {
     let child;
     try {
@@ -556,7 +552,7 @@ export function gpuFree(load, { needBytes = GPU_FREE_RULE.needBytes, busyPercent
 
 // --- CLI для поддержки -----------------------------------------------------------------
 
-export function summary(hw) {
+function summary(hw) {
   return { hardware: hw, backend: pickBackend(hw), budget: memoryBudget(hw) };
 }
 

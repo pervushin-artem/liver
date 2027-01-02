@@ -33,10 +33,10 @@ import { SUPERVISOR_POLICY } from "./supervisor-policy.mjs";
 import { findTranscript } from "./transcript-activity.mjs";
 
 // Как сам Claude Code: «Recurring tasks auto-expire after 7 days».
-export const EXPIRE_DAYS = 7;
-export const STORE_FILE = "panel-schedule.json";
+const EXPIRE_DAYS = 7;
+const STORE_FILE = "panel-schedule.json";
 // Метка конца цепочки ScheduleWakeup: ставит разбор, читает слияние.
-export const WAKEUP_STOP_MARK = "wakeup:stop";
+const WAKEUP_STOP_MARK = "wakeup:stop";
 // Ответ инструмента приходит следующей строкой; повисший вызов дольше мегабайта — навсегда.
 export const PENDING_CAP_BYTES = 1024 * 1024;
 
@@ -376,7 +376,7 @@ export function markJobRun(stateDir, key, now, { id = "", onCorrupt = () => {} }
 }
 
 /** От какого момента искать следующий срок. */
-export const jobAfterMoment = (job) => String(job.LastRunAt || "") || String(job.CreatedAt || "");
+const jobAfterMoment = (job) => String(job.LastRunAt || "") || String(job.CreatedAt || "");
 
 /** Заведённое после старта текущего процесса агент выполнит сам. processStart — мс или null. */
 export function handledInSession(job, processStart) {
@@ -385,7 +385,7 @@ export function handledInSession(job, processStart) {
   return created !== null && created >= processStart;
 }
 
-export function wakeupDue(job, now) {
+function wakeupDue(job, now) {
   const due = job.DueAt ? time(job.DueAt) : null;
   return due !== null && due <= now;
 }

@@ -8,8 +8,6 @@
 import { TextError, translator } from "./i18n.mjs";
 import { ID_MAX_LENGTH, RESERVED_RE, idIssue } from "./id-rules.mjs";
 
-export { ID_MAX_LENGTH, idIssue } from "./id-rules.mjs";
-
 /** Возвращает текст ошибки на языке t (по умолчанию по-русски) или пустую строку. */
 export function idProblem(value, t = translator("ru")) {
   const issue = idIssue(value);

@@ -18,7 +18,7 @@ import { randomBytes } from "node:crypto";
 
 import { originName } from "./telegram-content.mjs";
 
-export const CHAT_KEY_RE = /^(dm|grp)-\d{1,20}$/;
+const CHAT_KEY_RE = /^(dm|grp)-\d{1,20}$/;
 
 /** Ключ каталога чата: личка — по id человека, группа — по модулю id чата. */
 export function chatKeyOf(chat) {
@@ -178,10 +178,10 @@ export function chatAllowed(access, chatId) {
 // отвечать можно по настройке unaddressed: all (по умолчанию), first-responder, none.
 // Боты различаются по правилу Telegram: имя бота кончается на «bot»; у text_mention есть is_bot.
 
-export const UNADDRESSED_POLICIES = ["all", "none", "first-responder"];
+const UNADDRESSED_POLICIES = ["all", "none", "first-responder"];
 const isBotName = (name) => /bot$/i.test(String(name ?? ""));
 
-export function messageMentions(message) {
+function messageMentions(message) {
   const entities = message?.entities ?? message?.caption_entities ?? [];
   const text = message?.text ?? message?.caption ?? "";
   const out = [];
@@ -289,7 +289,7 @@ export function senderLine(message, ownerId = "") {
 }
 
 /** Сообщение явно ко всем: «агенты», «все», «оба»… — продолжение разговора его не перехватывает. */
-export const EVERYONE_RE = /(?<![\p{L}])(все|всем|всех|оба|обоим|обоих|агенты|агентам|агентов|боты|ботам|ботов|ребята|народ|everyone|everybody|guys)(?![\p{L}])/iu;
+const EVERYONE_RE = /(?<![\p{L}])(все|всем|всех|оба|обоим|обоих|агенты|агентам|агентов|боты|ботам|ботов|ребята|народ|everyone|everybody|guys)(?![\p{L}])/iu;
 
 export function addressMessage(message, botUsername, { mentionPatterns = [], unaddressed = "all", names = null, recentBot = null } = {}) {
   const me = String(botUsername ?? "").toLowerCase();

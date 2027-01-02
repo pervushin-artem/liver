@@ -3,15 +3,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
-import { claudeShellTools, hookShellCommand, listDirCommand, makeDirCommand, readFileCommand, shellArg } from "../console-core/platform/shell.mjs";
+import {
+  claudeShellTools, hookShellCommand, listDirCommand, makeDirCommand, readFileCommand, shellArg,
+} from "../console-core/platform/shell.mjs";
 import { listCommand, readCommand } from "../codex-bridge/sandbox-profile.mjs";
-import { shellArg as sessionShellArg } from "../console-core/agent-session.mjs";
 
 test("аргумент оболочки: Windows — двойные кавычки и прямые слэши, Linux и macOS — одинарные", () => {
   assert.equal(shellArg("C:\\Users\\me\\a b", "win32"), '"C:/Users/me/a b"');
   for (const platform of ["linux", "darwin"]) assert.equal(shellArg("/home/it's $x", platform), "'/home/it'\\''s $x'", platform);
   assert.throws(() => shellArg("a\nb", "linux"), /перевод строки/);
-  assert.equal(sessionShellArg, shellArg, "agent-session.mjs отдаёт ту же функцию");
 });
 
 test("инструменты-оболочки Claude: PowerShell — только на Windows", () => {

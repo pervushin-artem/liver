@@ -36,7 +36,7 @@ import { windowsProgram } from "./platform/exec-search.mjs";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 
-export function supervisorScript(root = repoRoot) {
+function supervisorScript(root = repoRoot) {
   return join(root, "panel", "launch-all.ps1");
 }
 

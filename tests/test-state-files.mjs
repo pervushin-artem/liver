@@ -19,7 +19,7 @@ import { createChatStore } from "../claude-router/chat-store.mjs";
 import { createLoopGuard } from "../claude-router/loop-guard.mjs";
 import { disableDeepseek } from "../console-core/deepseek.mjs";
 import { readJsonState } from "../console-core/fsutil.mjs";
-import { writeServerConfig } from "../console-core/model-install.mjs";
+import { writeServerConfig } from "../console-core/model-install-base.mjs";
 import { configFile } from "../console-core/model-server/index.mjs";
 import { originFile, readScheduleOrigins, recordScheduleOrigin } from "../console-core/schedule-origin.mjs";
 

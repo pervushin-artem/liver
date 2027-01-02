@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { agentGuide, autoModeRules, claudeSessionSettings, shellArg, timerCommand, usageCommand } from "../console-core/agent-session.mjs";
+import { agentGuide, autoModeRules, claudeSessionSettings, timerCommand, usageCommand } from "../console-core/agent-session.mjs";
+import { shellArg } from "../console-core/platform/shell.mjs";
 import { claudeDenyRules } from "../console-core/isolation.mjs";
 import { LISTENER_NODE_FLAGS, checkNodeFlags } from "../console-core/timer-listener-flags.mjs";
 

@@ -35,7 +35,7 @@ function inside(child, parent) {
 
 /** Проект, чьей рабочей папке (или папке данных) принадлежит путь; при вложенных
  *  проектах — самый глубокий. Та же логика, что Get-PathOwnerProject в панели. */
-export function ownerProject(config, path) {
+function ownerProject(config, path) {
   if (!path) return null;
   let best = null;
   let bestLength = -1;

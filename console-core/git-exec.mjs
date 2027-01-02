@@ -15,7 +15,7 @@ import { promisify } from "node:util";
 import { bundledGit } from "./platform/bundled.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 
-export { gitProxyEnv, windowsSystemProxy } from "./platform/git-proxy.mjs";
+export { gitProxyEnv } from "./platform/git-proxy.mjs";
 
 /** Перед каждой командой: вывод не зависит от настроек человека. */
 export const GIT_SAFE_CONFIG = ["-c", "log.showSignature=false", "-c", "color.ui=never", "-c", "core.quotepath=off"];

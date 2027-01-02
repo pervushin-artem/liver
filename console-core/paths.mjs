@@ -97,7 +97,7 @@ export function liverDirs(root) {
 }
 
 /** Где сейчас данные: папка Liver (метка или новая установка) или прежние места — null. */
-export function activeLiverRoot(env = process.env) {
+function activeLiverRoot(env = process.env) {
   return liverDataRoot(env) ?? (hasLegacyData(env) ? null : liverDataTarget(env));
 }
 

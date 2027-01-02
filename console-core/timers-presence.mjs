@@ -13,7 +13,7 @@ import { daemonFile, panelStateFile, withStoreLock } from "./timers-store.mjs";
 // --- процессы -----------------------------------------------------------------
 
 // Пульс файлов и место слушателя — в лёгкой основе (timers-base.mjs): их держит и сам слушатель.
-export const DAEMON_TICK_MS = 15_000;
+const DAEMON_TICK_MS = 15_000;
 export { LISTENER_BEAT_MS, beatFresh, touchBeat, readListener } from "./timers-base.mjs";
 
 export function readPanelState(env, now) {

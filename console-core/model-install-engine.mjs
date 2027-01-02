@@ -81,7 +81,7 @@ export async function defaultProbe({ server, dir, env = process.env, backend = n
 }
 
 /** Годится ли бэкенд по пробе: Vulkan и CUDA — только если движок видит хоть одно своё устройство. */
-export function probeAccepts(backend, devicesText) {
+function probeAccepts(backend, devicesText) {
   const prefix = { vulkan: "Vulkan", cuda: "CUDA" }[backend];
   return !prefix || parseListDevices(devicesText).some((d) => d.id.startsWith(prefix));
 }
@@ -195,4 +195,3 @@ async function placeEngine({ dir, downloads, archives, catalog, build, target, b
   writeFileAtomic(join(dir, ENGINE_MARKER), `${JSON.stringify(marker, null, 2)}\n`);
   return readEngineMarker(dir);
 }
-

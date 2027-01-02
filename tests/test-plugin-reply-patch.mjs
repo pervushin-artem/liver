@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { PATCH_MARK, applyReplyPatch } from "../console-core/plugin-reply-patch.mjs";
+import { PATCH_MARK, applyReplyPatch } from "../console-core/plugin-patch-reply.mjs";
 import { PLUGIN_SERVER, pluginSkip } from "./helpers/plugin.mjs";
 
 const SRC = [
@@ -46,7 +46,7 @@ test("старая вставка (v1, без строки конца) заме�
 
 // Подпись к файлу в плагине: на настоящем server.ts, если он установлен.
 import { readFileSync } from "node:fs";
-import { applyCaptionPatch, CAPTION_MARK } from "../console-core/plugin-reply-patch.mjs";
+import { applyCaptionPatch, CAPTION_MARK, applyVideoPatch, VIDEO_MARK } from "../console-core/plugin-patch-media.mjs";
 const installed = PLUGIN_SERVER;
 test("подпись: все якоря в установленном плагине находятся, правка одна", { skip: pluginSkip() }, () => {
   const src = readFileSync(installed, "utf8");
@@ -60,7 +60,6 @@ test("подпись: все якоря в установленном плаги
 });
 
 // Видео по выбору агента (09.11.2026): параметр video в схеме, ветка sendVideo, описание.
-import { applyVideoPatch, VIDEO_MARK } from "../console-core/plugin-reply-patch.mjs";
 test("видео: якоря в установленном плагине находятся, правка одна; без подписи — не трогает", { skip: pluginSkip() }, () => {
   const src = readFileSync(installed, "utf8");
   if (src.includes(VIDEO_MARK)) { assert.equal(applyVideoPatch(src).state, "already"); return; }
@@ -76,7 +75,7 @@ test("видео: якоря в установленном плагине нах
 });
 
 // Правка подписи и снятие реакции — как у моста Codex (16.12.2026).
-import { applyEditPatch, EDIT_MARK } from "../console-core/plugin-reply-patch.mjs";
+import { applyEditPatch, EDIT_MARK } from "../console-core/plugin-patch-tools.mjs";
 import { routerSource } from "./helpers/router-source.mjs";
 test("правка: подпись своего фото правится editMessageCaption, пустой emoji снимает реакцию", { skip: pluginSkip() }, () => {
   const src = readFileSync(installed, "utf8");

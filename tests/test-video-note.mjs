@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { SAFE_INPUT_ARGS } from "../console-core/media-input.mjs";
-import { NOTE_MARK, applyCaptionPatch, applyNotePatch, applyReplyPatch, applyVideoPatch } from "../console-core/plugin-reply-patch.mjs";
+import { NOTE_MARK, applyCaptionPatch, applyNotePatch, applyVideoPatch } from "../console-core/plugin-patch-media.mjs";
+import { applyReplyPatch } from "../console-core/plugin-patch-reply.mjs";
 import { PLUGIN_FORCED, PLUGIN_SERVER, BUN, pluginSkip } from "./helpers/plugin.mjs";
 import { isNoteSource, isReadyHdr, noteArgs, videoNoteFromSnapshot } from "../console-core/video-note.mjs";
 

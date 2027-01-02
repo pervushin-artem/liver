@@ -57,7 +57,7 @@ export function defaultOpenLogin({ env = process.env, platform = process.platfor
 }
 
 // Система без Codex не должна ронять всю панель при импорте: пути нет — нет и входа.
-export const CODEX_EXE = (() => { try { return bundledCodexPath(); } catch { return ""; } })();
+const CODEX_EXE = (() => { try { return bundledCodexPath(); } catch { return ""; } })();
 
 const CLAUDE_TTL_MS = 5 * 60_000;
 const CODEX_TTL_MS = 2 * 60_000;
@@ -141,7 +141,7 @@ function runText(command, args, { env, spawnImpl = spawn, timeoutMs = 20_000 } =
  * Минимальный клиент app-server Codex (JSON-RPC по строкам stdio) — тот же протокол,
  * что у моста (codex-bridge/bridge.mjs, AppServerClient).
  */
-export function openCodexAppServer({ exe = CODEX_EXE, env = process.env, spawnImpl = spawn, cwd } = {}) {
+function openCodexAppServer({ exe = CODEX_EXE, env = process.env, spawnImpl = spawn, cwd } = {}) {
   const child = spawnImpl(exe, ["app-server", "--stdio"], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env: childEnv(env), cwd });
   const pending = new Map();
   const listeners = new Set();

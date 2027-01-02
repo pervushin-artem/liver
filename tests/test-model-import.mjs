@@ -19,7 +19,8 @@ import { fileURLToPath } from "node:url";
 import {
   externalId, findExternalModels, kvBytesPerToken, lmStudioRoots, ollamaRoots, ownModelId, readGgufInfo, safeModelFile,
 } from "../console-core/model-import.mjs";
-import { hashWithProgress, localModelsStatus, MIN_AGENT_CONTEXT, ownModelPlan, recommend, removeLocalModel, useExternalModel } from "../console-core/model-install.mjs";
+import { hashWithProgress, MIN_AGENT_CONTEXT, ownModelPlan } from "../console-core/model-install-external.mjs";
+import { localModelsStatus, recommend, removeLocalModel, useExternalModel } from "../console-core/model-install.mjs";
 import { checkModel, configFile, engineArgs, enginesRoot, modelCheckFile, modelsRoot, readConfig, stopModelServer } from "../console-core/model-server/index.mjs";
 import { engineConfigKey } from "../console-core/model-server/daemon-settings.mjs";
 import { runDaemon } from "../console-core/model-server/daemon.mjs";

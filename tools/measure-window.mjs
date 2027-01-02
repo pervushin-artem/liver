@@ -88,7 +88,7 @@ export function measureEnv(home, base = process.env) {
 }
 
 /** Номера процессов окна: дерево root без обёртки замера и процессы вне его дерева. */
-export function windowTree(rows, root, skip = null, extra = []) {
+function windowTree(rows, root, skip = null, extra = []) {
   const tree = treeOf(rows, root);
   tree.delete(skip);
   for (const pid of extra) if (rows.some((r) => r.pid === pid)) tree.add(pid);

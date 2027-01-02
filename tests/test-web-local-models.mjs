@@ -20,7 +20,8 @@ import { promisify } from "node:util";
 import { launchAuthorization } from "../web-panel/auth.mjs";
 import { startServer } from "../web-panel/server.mjs";
 import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
-import { InstallError, readCatalog, recommend } from "../console-core/model-install.mjs";
+import { InstallError } from "../console-core/model-install-base.mjs";
+import { readCatalog, recommend } from "../console-core/model-install.mjs";
 import { configFile } from "../console-core/model-server/index.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");

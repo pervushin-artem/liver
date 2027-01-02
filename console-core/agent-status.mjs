@@ -11,10 +11,10 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { agentStateDir, codexAgentStateDir, consoleHome, codexChannelsRoot, secretaryRoot } from "./paths.mjs";
+import { agentStateDir, codexAgentStateDir, consoleHome, secretaryRoot } from "./paths.mjs";
 import { ENGINES, engineOf, knownEngine } from "./engines.mjs";
 import { readJsonRequired, writeFileAtomic } from "./fsutil.mjs";
 import { linesFromEnd } from "./log-file.mjs";
@@ -33,7 +33,7 @@ export const PANEL_ACTIONS = Object.freeze(ACTION_CATALOG.actions.map((a) => Obj
 export const AGENT_KINDS = Object.freeze([...ENGINES, "secretary"]);
 
 /** Снимок старше этого — супервизор не пишет пульс, считаем его неживым. */
-export const STATUS_STALE_MS = 45_000;
+const STATUS_STALE_MS = 45_000;
 const KEY_RE = new RegExp(`^(${AGENT_KINDS.join("|")}):([^\\\\/:*?"<>|]{1,80})$`);
 const CLAUDE_MODELS_RE = /^claude-[a-z0-9-]{3,40}$/;
 
@@ -46,7 +46,7 @@ export function resultsDir(env = process.env) { return join(runtimeDir(env), "re
 // открывается сразу после запуска (web-panel/open.mjs) и видело бы «служба не
 // работает» и снимок прошлого запуска. Отметку о запуске ставит ensureSupervisor;
 // пока она моложе этого срока и новее снимка, служба «запускается», а не «не работает».
-export const SUPERVISOR_STARTING_MS = 60_000;
+const SUPERVISOR_STARTING_MS = 60_000;
 export function startingPath(env = process.env) { return join(runtimeDir(env), "supervisor-starting.json"); }
 export function markSupervisorStarting(env = process.env, { now = Date.now() } = {}) {
   writeFileAtomic(startingPath(env), JSON.stringify({ at: new Date(now).toISOString() }));
@@ -225,7 +225,7 @@ function textOf(content) {
 }
 
 /** Строки launch.log секретаря: «[время] событие» лаунчера; без метки — stderr моста. */
-export function secretaryLaunchEntries(lines) {
+function secretaryLaunchEntries(lines) {
   const out = [];
   for (const raw of lines) {
     const line = String(raw).replace(/^﻿/, "");
@@ -282,9 +282,6 @@ function findClaudeTranscript(env, agentId) {
   if (!existsSync(sessionFile)) return null;
   return findSessionTranscript(join(userProfile(env), ".claude", "projects"), readFileSync(sessionFile, "utf8").trim().toLowerCase());
 }
-
-// Каталог агентов Codex — общий с paths.mjs (папка Liver после переезда).
-export { codexChannelsRoot };
 
 function findCodexRollout(env, name) {
   return findCodexRolloutFile(codexAgentStateDir(name, env), env);

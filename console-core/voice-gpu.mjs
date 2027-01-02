@@ -32,7 +32,7 @@ export const CUDA_CHOICE = "cuda.json";
 export const LAST_RUN = "last-run.json";
 
 /** Сборки для видеокарты, которые бывают отдельной частью. */
-export const GPU_BACKENDS = Object.freeze(["vulkan", "cuda"]);
+const GPU_BACKENDS = Object.freeze(["vulkan", "cuda"]);
 
 /**
  * Потоков процессора на одно голосовое: половина ядер, не больше 4. Одно голосовое не

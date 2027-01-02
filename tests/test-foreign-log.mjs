@@ -15,13 +15,14 @@ import test from "node:test";
 import {
   FOREIGN_LOG_FILE, FOREIGN_WINDOW_MS, KEEP_ENTRIES, cleanName, readForeignLog, createForeignLog, foreignOrigin, hasForeign, isOwnerMessage, mergeOrigin, provenanceLine, splitProvenance,
 } from "../console-core/foreign-log.mjs";
-import { agentKey } from "../console-core/timers.mjs";
+import { agentKey, addTimer, fireNow, formatPrompt, listTimers, updateTimer } from "../console-core/timers.mjs";
 import { ORIGIN_FILE, SCHEDULE_TOOLS, preToolOutput, scheduleOriginMap } from "../console-core/schedule-origin.mjs";
 import { SCHEDULE_HOOK_MATCHER, claudeSessionSettings } from "../console-core/agent-session.mjs";
 import { jobPrompt, mergeDurableSchedule, readStore, refreshAgentSchedule } from "../console-core/durable-schedule.mjs";
-import { addTimer, fireNow, formatPrompt, listTimers, updateTimer } from "../console-core/timers.mjs";
 import { sendAgentMessage } from "../console-core/agent-mail.mjs";
-import { FOREIGN_LOG_MARK, applyChatLogPatch, applyForeignLogPatch, applyInboundPatch } from "../console-core/plugin-reply-patch.mjs";
+import { FOREIGN_LOG_MARK, applyForeignLogPatch } from "../console-core/plugin-patch-panel-modules.mjs";
+import { applyChatLogPatch } from "../console-core/plugin-patch-tools.mjs";
+import { applyInboundPatch } from "../console-core/plugin-patch-embed.mjs";
 import { PLUGIN_SERVER, BUN, pluginSkip } from "./helpers/plugin.mjs";
 import { loadConfig } from "../console-core/config.mjs";
 

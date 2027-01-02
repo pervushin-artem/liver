@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { POLL_MARK, applyPollPatch } from "../console-core/plugin-reply-patch.mjs";
+import { POLL_MARK, applyPollPatch } from "../console-core/plugin-patch-tools.mjs";
 import { PLUGIN_SERVER, BUN, pluginSkip } from "./helpers/plugin.mjs";
 import { pollPayload, pollResultText } from "../console-core/telegram-poll.mjs";
 import { executeChatTool } from "../codex-bridge/telegram-chat-tools.mjs";

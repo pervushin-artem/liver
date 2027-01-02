@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 
 import { HttpError } from "./server-errors.mjs";
 
-export const MAX_BODY = 256 * 1024;
+const MAX_BODY = 256 * 1024;
 
 // Шрифты (Onest, JetBrains Mono; лицензия OFL — web-panel/fonts-license) лежат рядом:
 // внешний шрифтовый сервис узнавал бы о каждом открытии панели и не работал бы без сети.

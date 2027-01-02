@@ -27,7 +27,7 @@ import { basename, dirname, join } from "node:path";
 import { isLockContention, isTransientFsError, retryTransient, stripBom } from "./fsutil.mjs";
 import { ownBirth, pidAlive } from "./platform/processes.mjs";
 
-export const LOCK_STALE_MS = 30_000;
+const LOCK_STALE_MS = 30_000;
 /** Моложе — не снимать и после смерти владельца: файл мог только что смениться. */
 const DEAD_AFTER_MS = 200;
 /** Замок моложе нуля больше чем на столько — часы перевели назад; меньше — точность часов диска. */

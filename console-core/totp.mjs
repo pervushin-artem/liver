@@ -61,7 +61,7 @@ export function hotp(key, counter, { digits = 6, algorithm = "SHA1" } = {}) {
   return String(binary % 10 ** digits).padStart(digits, "0");
 }
 
-export function timeStep(unixSeconds, period = 30) {
+function timeStep(unixSeconds, period = 30) {
   return Math.floor(unixSeconds / period);
 }
 

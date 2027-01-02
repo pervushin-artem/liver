@@ -41,7 +41,7 @@ async function readText(file) {
 }
 
 /** Номера сессий Claude агента: общая (и отложенная) и сессии его чатов. */
-export async function claudeSessionIds(stateDir) {
+async function claudeSessionIds(stateDir) {
   const ids = new Set();
   for (const name of ["session.id", "session.shared.id"]) {
     const id = await readText(join(stateDir, name));

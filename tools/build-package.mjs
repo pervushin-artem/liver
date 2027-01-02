@@ -20,15 +20,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { isMain } from "../console-core/platform/is-main.mjs";
 import { versionAt } from "../console-core/code-version.mjs";
 import { formatVersion, versionFile } from "../console-core/version.mjs";
-import { ffmpegNotice, FFMPEG_FILE, partFiles as partFilesOf, placeFfmpeg as placeFfmpegInto } from "../console-core/runtime-parts.mjs";
+import { partFiles as partFilesOf, placeFfmpeg as placeFfmpegInto } from "../console-core/runtime-parts.mjs";
 import { portableGitNeedsPrefix, runtimeInBin } from "../console-core/platform/bundled.mjs";
 import { consoleHostSupported } from "../console-core/platform/consoles.mjs";
 import { systemTar, tarReadsZip } from "../console-core/platform/programs.mjs";
 import { shellProgramIn } from "../console-core/platform/window-shell.mjs";
 import { assertMicrosoftSigned } from "../console-core/platform/webview2.mjs";
 
-// Общие с обновлением (console-core/runtime-parts.mjs): установщик и обновление кладут ffmpeg одинаково.
-export { ffmpegNotice, FFMPEG_FILE };
+// Общее с обновлением (console-core/runtime-parts.mjs): установщик и обновление кладут ffmpeg одинаково.
 export const partFiles = (part, target = TARGET) => partFilesOf(part, target);
 export const placeFfmpeg = (dir, into, options = {}) => placeFfmpegInto(dir, into, { runtime: RUNTIME, gpl: join(REPO, "install", "package", "licenses", "gpl-3.0.txt"), ...options });
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");

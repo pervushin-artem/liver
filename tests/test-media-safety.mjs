@@ -15,7 +15,8 @@ import { makeFrameSheet } from "../console-core/motion-frames.mjs";
 import { PDF_CSP, electronPrinter, findBrowser, findPdfPrinter, printFailure, renderPdf, renderPdfInto } from "../claude-router/pdf-render.mjs";
 import { thumbArgs, videoMeta } from "../claude-router/video-meta.mjs";
 import { SAFE_INPUT_ARGS } from "../console-core/media-input.mjs";
-import { VIDEO_MARK, applyCaptionPatch, applyReplyPatch, applyVideoPatch } from "../console-core/plugin-reply-patch.mjs";
+import { VIDEO_MARK, applyCaptionPatch, applyVideoPatch } from "../console-core/plugin-patch-media.mjs";
+import { applyReplyPatch } from "../console-core/plugin-patch-reply.mjs";
 import { routerSource } from "./helpers/router-source.mjs";
 
 /** Печать, сбой которой в отчёте теста виден целиком: message — для агента, причина — в details. */

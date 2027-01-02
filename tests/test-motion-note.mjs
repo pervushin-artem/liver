@@ -11,9 +11,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { SPOKEN_KINDS, motionNote, prepareMotion, sheetPathFor } from "../console-core/motion-note.mjs";
-import {
-  MOTION_MARK, applyAccessPatch, applyAlbumPatch, applyCaptionPatch, applyFloodPatch, applyInboundPatch, applyMotionPatch, applyPermissionPatch, applyReplyPatch, applyVideoPatch, applyVoicePatch,
-} from "../console-core/plugin-reply-patch.mjs";
+import { MOTION_MARK, applyMotionPatch, applyVoicePatch } from "../console-core/plugin-patch-voice.mjs";
+import { applyAlbumPatch, applyCaptionPatch, applyVideoPatch } from "../console-core/plugin-patch-media.mjs";
+import { applyAccessPatch, applyFloodPatch } from "../console-core/plugin-patch-bot.mjs";
+import { applyInboundPatch } from "../console-core/plugin-patch-embed.mjs";
+import { applyPermissionPatch } from "../console-core/plugin-patch-permission.mjs";
+import { applyReplyPatch } from "../console-core/plugin-patch-reply.mjs";
 import { PLUGIN_SERVER, BUN, pluginSkip } from "./helpers/plugin.mjs";
 
 const CLI = fileURLToPath(new URL("../console-core/motion-note.mjs", import.meta.url));

@@ -83,7 +83,7 @@ export function planMove({ env = process.env, config = null } = {}) {
 // --- обход и сверка ------------------------------------------------------------------
 
 /** Список файлов: относительный путь → {type, size, link}. Ссылки не раскрываются. */
-export function listTree(root) {
+function listTree(root) {
   const out = new Map();
   const walk = (dir) => {
     for (const name of readdirSync(dir)) {
@@ -157,7 +157,7 @@ export const MOVE_BUSY = "move-busy";
  * по содержимому, а не по времени: правка того же размера сразу после копирования времени файла
  * может и не сдвинуть, а удалённое не вернуть.
  */
-export function discardCopy(from, to, aside) {
+function discardCopy(from, to, aside) {
   const same = (a, b) => {
     const one = lstatSync(a, { throwIfNoEntry: false });
     const two = lstatSync(b);
@@ -347,7 +347,7 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Сколько ждать ответа службы на quit agents. Служба сама укладывается в ~45 с (agent-quit.ps1, service.mjs). */
 export const QUIT_WAIT_MS = 120_000;
 /** Сколько после неудачной остановки ждать, пока прежняя служба выйдет по уже отправленной quit. */
-export const SUPERVISOR_EXIT_WAIT_MS = 60_000;
+const SUPERVISOR_EXIT_WAIT_MS = 60_000;
 
 /**
  * Под проверкой (node --test) без своего AGENT_CONSOLE_HOME настоящие остановка и подъём

@@ -16,7 +16,7 @@
 const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
 
 /** Часовой пояс машины панели. */
-export function machineZone() {
+function machineZone() {
   try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; }
 }
 

@@ -50,7 +50,7 @@ export function claudeEffortArgs(engine, effort) {
  * Сколько после запуска выход claude ещё считается отказом в аргументах. Та же граница — у
  * лаунчера Windows (agents/claude/launch.ps1, $effortRejectSeconds).
  */
-export const EFFORT_REJECT_MS = 60_000;
+const EFFORT_REJECT_MS = 60_000;
 
 /**
  * Claude Code отверг ступень (--effort): вышел с ошибкой сразу после запуска, и в его stderr —

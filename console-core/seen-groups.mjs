@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { engineOf } from "./engines.mjs";
 import { writeFileAtomic } from "./fsutil.mjs";
 
-export const SEEN_GROUPS_FILE = "seen-groups.json";
+const SEEN_GROUPS_FILE = "seen-groups.json";
 export const SEEN_KEEP = 20;
 export const SEEN_STORE = 100;
 export const SEEN_MAX_AGE_MS = 30 * 24 * 60 * 60_000;

@@ -119,7 +119,7 @@ export function colleagueLine(a, t = translator("ru"), gap = "  ") {
 }
 
 /** Текст, который увидит получатель. Всегда по-русски, как и задание таймера. */
-export function mailPrompt({ from, to, projectTitle, text, home, platform = process.platform, origin = null }) {
+function mailPrompt({ from, to, projectTitle, text, home, platform = process.platform, origin = null }) {
   const t = translator("ru");
   // Ответ — командой таймеров панели там, где у движка она есть (timerCli), иначе инструментом моста.
   const rules = engineOf(to.engine).timerCli

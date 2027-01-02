@@ -21,9 +21,6 @@ const MB = 1024 * 1024;
 /** Запас на округление времени: статус пишется с миллисекундами, ps — с секундами. */
 const START_SLACK_MS = 2000;
 
-// Указатели снимка — общие с поиском фоновой работы (platform/processes.mjs).
-export { indexSnapshot };
-
 const known = (t) => Number.isFinite(t);
 
 /** Корни агента, которые и сейчас его: есть в снимке и стартовали не позже записи статуса. */
@@ -85,7 +82,7 @@ export function redactCommand(command) {
 const toMb = (bytes) => Math.round((bytes / MB) * 10) / 10;
 
 /** Дерево → { bytes, mb, processes: [{pid, name, mb, command}] по убыванию памяти }. measured — Map(pid → {bytes, command}). */
-export function treeView(index, tree, measured) {
+function treeView(index, tree, measured) {
   let total = 0;
   const processes = tree.map((pid) => {
     const m = measured.get(pid);

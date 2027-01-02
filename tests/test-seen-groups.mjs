@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import {
   SEEN_KEEP, SEEN_STORE, SEEN_MAX_AGE_MS, SEEN_REFRESH_MS, noteSeenGroup, readSeenGroups, seenGroupsDirOf, seenGroupsFile, unallowedSeenGroups,
 } from "../console-core/seen-groups.mjs";
-import { SEEN_GROUPS_MARK, applySeenGroupsPatch } from "../console-core/plugin-reply-patch.mjs";
+import { SEEN_GROUPS_MARK, applySeenGroupsPatch } from "../console-core/plugin-patch-panel-modules.mjs";
 import { PLUGIN_SERVER, BUN, pluginSkip } from "./helpers/plugin.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));

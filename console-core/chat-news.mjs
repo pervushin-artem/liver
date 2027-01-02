@@ -25,9 +25,9 @@ import { createTranscriptFinder } from "./transcript-activity.mjs";
 
 /** Сообщений в одной вставке и знаков одного сообщения: остальное агент откроет chat_history. */
 export const NEWS_MAX = 5;
-export const NEWS_TEXT_MAX = 800;
+const NEWS_TEXT_MAX = 800;
 /** Перерыв без действий за компьютером, после которого работа считается новой. */
-export const NEWS_RUN_GAP_MS = LEASE_IDLE_MS;
+const NEWS_RUN_GAP_MS = LEASE_IDLE_MS;
 /** Сколько номеров показанных сообщений помнить (повтор не показывается). */
 const SHOWN_KEEP = 200;
 /** Сколько байт ленты читать за раз: больше — значит, лента переписана, а не дописана. */
@@ -35,7 +35,7 @@ const TAIL_MAX = 1024 * 1024;
 /** Транскрипт сессии при первом чтении — с этого места от конца (sessionDelivery). */
 const SESSION_FIRST_BYTES = 8 * 1024 * 1024;
 /** В начале работы — пришедшее за это время и в этом хвосте ленты, ещё не отданное ходу. */
-export const NEWS_LOOKBACK_MS = 30 * 60_000;
+const NEWS_LOOKBACK_MS = 30 * 60_000;
 const LOOKBACK_BYTES = 64 * 1024;
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -203,7 +203,7 @@ const sizeOfFile = (path) => { try { return statSync(path).size; } catch { retur
 // Что агент уже прочитал посреди хода: номер последнего показанного сообщения чата. Пишет
 // MCP-сервер компьютера общего режима, читает плагин (busy-notice.mjs): прочитанное панель
 // не объявляет «непрочитанным из-за занятости».
-export const newsShownFile = (stateDir) => join(stateDir, "computer", "news-shown.json");
+const newsShownFile = (stateDir) => join(stateDir, "computer", "news-shown.json");
 export function writeNewsShown(stateDir, chatId, id) {
   writeFileAtomic(newsShownFile(stateDir), JSON.stringify({ chatId: String(chatId), id: Number(id) }));
 }

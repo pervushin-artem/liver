@@ -13,11 +13,14 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
+import { LOCKOUT_MS, MAX_FAILURES } from "../console-core/guard-totp.mjs";
 import {
-  LOCKOUT_MS, MAX_FAILURES, accessStatus, approvalTarget, approveAccess, approveAccessVerified, beginEnrollment, changeAccessApproved, changeManyWithCode,
-  approvalStore, confirmEnrollment, describeChangeItems, disableAccess, enforceAtLaunch, forgetReach, getApproval, isEnrolled, readPending, readProjection, readReach, renderText, restrictToCurrentUser, revertAccess,
-  KINDS, snapshotAll, verifyCode, writeApproval,
+  accessStatus, approvalTarget, approveAccess, approveAccessVerified, beginEnrollment, changeAccessApproved, changeManyWithCode,
+  approvalStore, confirmEnrollment, describeChangeItems, disableAccess, enforceAtLaunch, forgetReach, getApproval, isEnrolled,
+  readPending, readProjection, readReach, revertAccess, snapshotAll, verifyCode, writeApproval,
 } from "../console-core/guard.mjs";
+import { renderText, restrictToCurrentUser } from "../console-core/guard-store.mjs";
+import { KINDS } from "../console-core/guard-kinds.mjs";
 import { base32Decode, hotp, totp } from "../console-core/totp.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { withAllowedUser, withGroup, withoutAllowedUser, withoutGroup } from "../console-core/access.mjs";

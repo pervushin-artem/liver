@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { lstat as fsLstat, open as fsOpen, readlink as fsReadlink, realpath as fsRealpath, stat as fsStat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
 import process from "node:process";
 
 import { readOpenFlags } from "./platform/files.mjs";

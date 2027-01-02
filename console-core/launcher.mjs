@@ -92,7 +92,7 @@ const realPath = (path) => { try { return realpathSync.native(path); } catch { r
  * Лаунчер мог подняться не службой, а из сессии другого агента: её токен и настройки — прочь, метка
  * процессов — своя, иначе уборка сняла бы процессы того агента. Имя, негодное для метки, — без неё.
  */
-export function claimLauncherEnv(target, env = process.env) {
+function claimLauncherEnv(target, env = process.env) {
   dropForeignEnv(env);
   delete env[AGENT_MARKER];
   try { env[AGENT_MARKER] = agentMarker(target); } catch { /* уборка держится на группе процессов, как у службы */ }

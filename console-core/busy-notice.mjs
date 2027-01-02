@@ -19,7 +19,7 @@ import { isServiceText, serviceText } from "./service-text.mjs";
 /** Сколько сообщение ждёт, прежде чем панель скажет, что агент занят. */
 export const BUSY_WAIT_MS = 2 * 60_000;
 /** Как часто проверять ждущие сообщения. */
-export const BUSY_TICK_MS = 15_000;
+const BUSY_TICK_MS = 15_000;
 export const BUSY_TEXT_KEY = "busy.telegram";
 /** Чатов, которые помнятся разом (личка: единицы; предел — от разрастания). */
 const KEEP_CHATS = 500;
@@ -32,7 +32,7 @@ export function busyText(t = translator(FALLBACK)) {
 }
 
 /** Текст на языке панели: от лаунчера (AGENT_CONSOLE_LANG, у плагина), иначе из настроек; нет — запасной. */
-export function panelBusyText(env = process.env) {
+function panelBusyText(env = process.env) {
   const lang = String(env.AGENT_CONSOLE_LANG ?? "").trim() || readLanguage(env) || FALLBACK;
   return busyText(translator(lang));
 }

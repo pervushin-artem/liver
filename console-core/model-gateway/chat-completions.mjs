@@ -309,7 +309,7 @@ export function createChatStreamTranslator({ model = null, maxBlockBytes = 4 * 1
 // панели (codex.cloud.error.<вид>). Текст поставщика — только первые 200 знаков и только для
 // 400/422 (там он объясняет, что не так с запросом).
 
-export const CLOUD_ERROR_KINDS = Object.freeze(["key", "balance", "rate", "busy", "server", "request", "unreachable", "cap", "timeout", "no_key", "consent"]);
+const CLOUD_ERROR_KINDS = Object.freeze(["key", "balance", "rate", "busy", "server", "request", "unreachable", "cap", "timeout", "no_key", "consent"]);
 
 /** Код поставщика → { status, type, message } для Codex. */
 export function cloudError(status, upstreamMessage = "") {
@@ -341,7 +341,7 @@ const CLOUD_MESSAGES = {
  * иначе по типу и тексту. Перегрузку проверяем раньше денег: insufficient_system_resource —
  * это занятые серверы, а не пустой счёт.
  */
-export function streamErrorKind(error) {
+function streamErrorKind(error) {
   const status = Number(error?.status ?? error?.code);
   if (Number.isInteger(status) && status >= 400 && status < 600) return cloudError(status).kind;
   const text = `${error?.type ?? ""} ${error?.code ?? ""} ${error?.message ?? ""}`.toLowerCase();

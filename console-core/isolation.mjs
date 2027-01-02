@@ -32,7 +32,7 @@ import { codexUsesWindowsSandbox } from "./platform/codex-binary.mjs";
 export const PROJECT_READONLY_DIRS = [".git", ".claude", ".codex", ".agents"];
 
 /** Настоящий путь; несуществующий хвост — как есть. Не узнать — null. */
-export function realPathOf(path) {
+function realPathOf(path) {
   const tail = [];
   for (let current = resolve(path); ; current = dirname(current)) {
     try { return join(realpathSync.native(current), ...tail); } catch (error) {
@@ -102,7 +102,7 @@ export function unregisteredAgentDirs(config, env = process.env) {
  * Изолирован ли проект (поле реестра isolated): его агенты работают только со своими
  * файлами, а агенты других проектов не видят его файлов и не пишут его агентам.
  */
-export const projectIsolated = (config, projectId) => config.projects.some((p) => p.id === projectId && p.isolated === true);
+const projectIsolated = (config, projectId) => config.projects.some((p) => p.id === projectId && p.isolated === true);
 
 /**
  * Закрыт ли проект other агенту проекта own. По умолчанию проекты друг другу открыты;

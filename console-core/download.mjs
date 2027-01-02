@@ -66,7 +66,7 @@ export function abortError() {
  * Скорость и оставшееся время по окну последних секунд: {speed (байт/с), eta (с) | null}.
  * Первая точка — с чего начали (докачанное раньше в скорость не входит).
  */
-export function rateMeter({ now = () => Date.now(), windowMs = 5_000 } = {}) {
+function rateMeter({ now = () => Date.now(), windowMs = 5_000 } = {}) {
   const samples = [];
   return (done, total) => {
     const t = now();

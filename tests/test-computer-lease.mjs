@@ -16,9 +16,12 @@ import test from "node:test";
 import { createComputer, ownerGuard, ownerIdleReader, processDriver } from "../claude-router/computer.mjs";
 import { createComputerTools } from "../codex-bridge/computer-tools.mjs";
 import { takeApprovedAccess } from "../codex-bridge/child-env.mjs";
-import { LEASE_IDLE_MS, OWNER_FALLBACK_MS, OWNER_IDLE_MS, cleanTask, computerLease, createLease, leaseFile, readLeaseFile } from "../console-core/computer-lease.mjs";
+import {
+  LEASE_IDLE_MS, OWNER_FALLBACK_MS, OWNER_IDLE_MS, cleanTask, computerLease, createLease, readLeaseFile,
+} from "../console-core/computer-lease.mjs";
+import { leaseFile } from "../console-core/computer-lease-file.mjs";
 import { formatPrompt, listStartRequests, readInbox, writePanelState } from "../console-core/timers.mjs";
-import { computerForPage } from "../web-panel/server.mjs";
+import { computerForPage } from "../web-panel/server-state.mjs";
 import { computerStatus } from "../console-core/computer-status.mjs";
 import { cleanEnv } from "./helpers/clean-machine.mjs";
 

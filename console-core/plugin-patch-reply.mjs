@@ -22,7 +22,7 @@ import { applyEdits } from "./plugin-patch-edits.mjs";
 export const PATCH_MARK = "agent-console: reply context";
 // Версия вставки. Поменялась — старая вставка вырезается и ставится новая: без этого
 // улучшение не доехало бы до уже дополненного плагина.
-export const PATCH_VERSION = 4;
+const PATCH_VERSION = 4;
 const BEGIN = `// ${PATCH_MARK} v${PATCH_VERSION} begin`;
 const END = `// ${PATCH_MARK} end`;
 

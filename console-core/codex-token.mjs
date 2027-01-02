@@ -55,7 +55,7 @@ export function dpapiProtect(value, { powershell = windowsProgram("powershell.ex
 }
 
 /** Расшифровать то, что дал dpapiProtect. → строка или "" (не вышло). */
-export function dpapiUnprotect(encrypted, { powershell = windowsProgram("powershell.exe"), env = process.env } = {}) {
+function dpapiUnprotect(encrypted, { powershell = windowsProgram("powershell.exe"), env = process.env } = {}) {
   const result = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-Command", DECRYPT], {
     input: String(encrypted).trim(), encoding: "utf8", windowsHide: true, timeout: 60_000, env: windowsPowerShellEnv(env),
   });

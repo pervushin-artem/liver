@@ -29,7 +29,6 @@ import { readJsonOrDefault } from "./fsutil.mjs";
 import { homeFromEnv } from "./platform/paths.mjs";
 import { ollamaServiceRoots } from "./platform/programs.mjs";
 
-export const SOURCES = Object.freeze(["ollama", "lmstudio"]);
 export const SOURCE_NAMES = Object.freeze({ ollama: "Ollama", lmstudio: "LM Studio" });
 const OLLAMA_MODEL_LAYER = "application/vnd.ollama.image.model";
 const SPLIT_RE = /-\d{5}-of-\d{5}\.gguf$/i;
@@ -46,7 +45,7 @@ const ARRAY = 9;
 const MAX_STRING = 1 << 20;
 
 /** Тип квантования general.file_type (llama_ftype) — имя, как у файлов (Q4_K_M). */
-export const FILE_TYPES = Object.freeze({
+const FILE_TYPES = Object.freeze({
   0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 7: "Q8_0", 8: "Q5_0", 9: "Q5_1", 10: "Q2_K", 11: "Q3_K_S", 12: "Q3_K_M", 13: "Q3_K_L",
   14: "Q4_K_S", 15: "Q4_K_M", 16: "Q5_K_S", 17: "Q5_K_M", 18: "Q6_K", 19: "IQ2_XXS", 20: "IQ2_XS", 21: "Q2_K_S", 22: "IQ3_XS", 23: "IQ3_XXS",
   24: "IQ1_S", 25: "IQ4_NL", 26: "IQ3_S", 27: "IQ3_M", 28: "IQ2_S", 29: "IQ2_M", 30: "IQ4_XS", 31: "IQ1_M", 32: "BF16", 36: "TQ1_0", 37: "TQ2_0", 38: "MXFP4",
@@ -154,13 +153,13 @@ export function kvBytesPerToken(info) {
 }
 
 /** Архитектуры моделей для поиска по смыслу (llama.cpp, LLM_ARCH_*): ответов они не пишут. */
-export const EMBEDDING_ARCHS = Object.freeze(["bert", "nomic-bert", "nomic-bert-moe", "jina-bert-v2", "jina-bert-v3", "neo-bert", "modern-bert", "eurobert", "t5encoder"]);
+const EMBEDDING_ARCHS = Object.freeze(["bert", "nomic-bert", "nomic-bert-moe", "jina-bert-v2", "jina-bert-v3", "neo-bert", "modern-bert", "eurobert", "t5encoder"]);
 
 /**
  * Не модель для разговора: проектор картинок (mmproj, clip), адаптер LoRA, модель для поиска по
  * смыслу (pooling_type в заголовке или архитектура из EMBEDDING_ARCHS).
  */
-export const notChatModel = (name, info) => /mmproj/i.test(name) || ["mmproj", "adapter"].includes(info?.type) || info?.architecture === "clip"
+const notChatModel = (name, info) => /mmproj/i.test(name) || ["mmproj", "adapter"].includes(info?.type) || info?.architecture === "clip"
   || info?.pooling === true || EMBEDDING_ARCHS.includes(info?.architecture);
 
 // --- где лежат ------------------------------------------------------------------------------
@@ -187,8 +186,8 @@ export function lmStudioRoots({ env = process.env, platform = process.platform, 
 }
 
 /** Сколько папок обойти за один поиск (все корни вместе) и сколько файлов взять. */
-export const MAX_DIRS = 2000;
-export const MAX_FILES = 500;
+const MAX_DIRS = 2000;
+const MAX_FILES = 500;
 
 /** Обход без блокировки: глубина, предел папок (общий счётчик budget) и файлов. */
 async function walk(root, { depth, budget, limit = MAX_FILES, match }) {

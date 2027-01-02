@@ -27,10 +27,10 @@ import { isMain } from "../console-core/platform/is-main.mjs";
 // программу до последней правки main (install/finish-install.mjs), поэтому установщик нужен новый,
 // только когда менялся он сам или то, что он кладёт (runtime), — или раз в месяц, чтобы первая
 // загрузка при установке была небольшой. Это напоминание: выпуск делает человек.
-export const RELEASE_AFTER_DAYS = 30;
+const RELEASE_AFTER_DAYS = 30;
 const PARTS = "tools/package-parts.json";
 /** Файлы установщика и его частей: изменились с прошлой метки — пора собрать новые. */
-export const INSTALLER_PATHS = ["install/package", "install/install.mjs", "install/finish-install.mjs", "install/webview2.mjs", "tools/build-package.mjs", PARTS, "console-core/voice-parts.json"];
+const INSTALLER_PATHS = ["install/package", "install/install.mjs", "install/finish-install.mjs", "install/webview2.mjs", "tools/build-package.mjs", PARTS, "console-core/voice-parts.json"];
 
 /** Пора ли выпуск: {due, days, installerChanged}. releasedAt и now — мс. */
 export function releaseDue({ releasedAt, now = Date.now(), installerChanged = [] }) {

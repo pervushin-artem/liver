@@ -144,7 +144,7 @@ export function gatewayAgentModel(engine, model, { env = process.env, consent = 
  * Агента на локальной модели заводят, только когда сервер моделей включён: без него агент
  * не ответил бы ни на одно сообщение. Модель — та, что стоит на сервере (одна на машину).
  */
-export function localAgentModel(model, env = process.env) {
+function localAgentModel(model, env = process.env) {
   const config = readModelServerConfig(env);
   if (config?.enabled !== true) throw new TextError("registry.provision.local_disabled");
   return String(model ?? "").trim() || config.modelId || "";

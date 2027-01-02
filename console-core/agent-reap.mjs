@@ -41,11 +41,9 @@ import { takeSnapshotOnce } from "./platform/process-tree.mjs";
 import { descendants, indexSnapshot } from "./platform/processes.mjs";
 import { ancestorsOf, parseNestedJobs, selectReapTargets } from "./reap-targets.mjs";
 
-export { isPanelProcess, selectReapTargets } from "./reap-targets.mjs";
-
 const OWNER = readJsonRequired(fileURLToPath(new URL("./agent-owner.json", import.meta.url)));
 export const AGENT_MARKER = OWNER.marker;
-export const REAP_GRACE_MS = OWNER.graceMs;
+const REAP_GRACE_MS = OWNER.graceMs;
 /** Дольше замок агента держит не уборка за ним: предел с запасом. У PowerShell — Get-AgentLockWaitSeconds. */
 export const LOCK_WAIT_MS = OWNER.cleanupLimitMs + OWNER.cleanupMarginMs;
 // id агента реестра (ids.mjs) или имя каталога секретаря с приставкой: двоеточия в id нет,

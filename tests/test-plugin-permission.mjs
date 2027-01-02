@@ -11,7 +11,7 @@ import { join } from "node:path";
 
 import { translator } from "../console-core/i18n.mjs";
 import { serviceText } from "../console-core/service-text.mjs";
-import { PERMISSION_MARK, PERMISSION_OLD, applyPermissionPatch, permissionDictionary } from "../console-core/plugin-reply-patch.mjs";
+import { PERMISSION_MARK, PERMISSION_OLD, applyPermissionPatch, permissionDictionary } from "../console-core/plugin-patch-permission.mjs";
 import { BUN, bunSkip } from "./helpers/plugin.mjs";
 
 // Те же строки-якоря, что в server.ts плагина, вокруг заглушек bot, mcp и InlineKeyboard.

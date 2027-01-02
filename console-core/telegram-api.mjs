@@ -34,7 +34,7 @@ export function apiBaseFromEnv(env = process.env) {
 }
 
 /** Токен Bot API настоящего вида (цифры:ключ). Роутер и панель отказывают в другом до запроса. */
-export const BOT_TOKEN_SHAPE = /^\d{1,20}:[A-Za-z0-9_-]{20,}$/;
+const BOT_TOKEN_SHAPE = /^\d{1,20}:[A-Za-z0-9_-]{20,}$/;
 export function assertBotToken(token) {
   if (!BOT_TOKEN_SHAPE.test(String(token ?? ""))) throw new Error("нет токена бота или он неверного вида");
 }

@@ -16,7 +16,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 export const PROTOCOL = 1;
-export { MAX_LINE, lineReader } from "./json-lines.mjs";
+export { lineReader } from "./json-lines.mjs";
 
 // Высота консоли агента — не меньше CONSOLE_MIN_ROWS строк, как бы низко ни стоял ящик в окне.
 // Claude Code (Ink) перерисовывает нижнюю часть экрана (очередь сообщений, «⎿ Waiting…»,
@@ -25,9 +25,9 @@ export { MAX_LINE, lineReader } from "./json-lines.mjs";
 // tests/test-console-host.mjs, «перерисовка в духе Ink»). Низкий ящик показывает нижнюю часть
 // экрана с прокруткой (web-panel/public/terminals.js). Ширина — по окну.
 export const CONSOLE_MIN_ROWS = 40;
-export const CONSOLE_MAX_ROWS = 200;
-export const CONSOLE_MIN_COLS = 20;
-export const CONSOLE_MAX_COLS = 500;
+const CONSOLE_MAX_ROWS = 200;
+const CONSOLE_MIN_COLS = 20;
+const CONSOLE_MAX_COLS = 500;
 
 /** Размер, который получит консоль: null — просьба вне пределов; ниже CONSOLE_MIN_ROWS — до него. */
 export function consoleSize(cols, rows) {

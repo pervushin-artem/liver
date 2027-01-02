@@ -9,12 +9,11 @@
 //   node console-core/motion-note.mjs <ролик>  →  JSON { sheet, note }
 
 import { realpathSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 
 import { FRAME_COUNT, MAX_MOTION_BYTES, makeFrameSheet } from "./motion-frames.mjs";
-
 import { isMain } from "./platform/is-main.mjs";
-export { FRAME_COUNT, MAX_MOTION_BYTES };
+
+export { MAX_MOTION_BYTES };
 
 /** Голос в ролике расшифровывается только у кружка: у видео и GIF звук — чаще фон, а не речь. */
 export const SPOKEN_KINDS = ["voice", "audio", "video_note"];

@@ -19,7 +19,7 @@ import { computerDriverKind } from "../console-core/platform/computer.mjs";
 import { tmuxConsoles } from "../console-core/platform/consoles.mjs";
 import { systemKind } from "../console-core/platform/system.mjs";
 
-export const MIN_NODE = 22;
+const MIN_NODE = 22;
 const BRIDGE_DIR = fileURLToPath(new URL("../codex-bridge/", import.meta.url));
 const exec = promisify(execFile);
 const runProgram = async (program, args, options = {}) => (await exec(program, args, { windowsHide: true, encoding: "utf8", timeout: 30_000, ...options })).stdout.trim();

@@ -13,7 +13,7 @@ import { AGENT_LIMITS, OPERATOR_LIMITS, computeNext, isoOrNull, validateSchedule
 import { loadTimers, mutate, resolveAgent } from "./timers-store.mjs";
 import { detailOf } from "./timers-text.mjs";
 
-export const OFFLINE_POLICIES = ["skip", "start"];
+const OFFLINE_POLICIES = ["skip", "start"];
 // --- контроль доступа ---------------------------------------------------------------
 //
 // Кто вызывает. Лаунчер ставит сессии агента AGENT_CONSOLE_AGENT_ID, и всё, что агент
@@ -41,7 +41,7 @@ function maySee(caller, timer) {
 // Откуда задание: ключ чата, OPERATOR_CHAT (панель) или UNKNOWN_CHAT — его завёл агент, а
 // из какого чата, неизвестно. Действует только в режиме «сессия на чат».
 export const OPERATOR_CHAT = "operator";
-export const UNKNOWN_CHAT = "unknown";
+const UNKNOWN_CHAT = "unknown";
 const chatOfCaller = (caller) => (caller.kind === "agent" ? caller.chat : OPERATOR_CHAT);
 const chatOfTimer = (timer) => timer.chat ?? (timer.createdBy === "operator" ? OPERATOR_CHAT : UNKNOWN_CHAT);
 

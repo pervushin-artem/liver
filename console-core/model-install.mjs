@@ -48,14 +48,9 @@ import { defaultProbe, firstOk, installEngine, installEngineChain, lastLine, run
 import { forgetExternalModel } from "./model-install-external.mjs";
 import { accelerationOf, cudaDirName, cudaReady, removeAcceleration, removeStaleCuda } from "./model-install-cuda.mjs";
 
-// Части установки — по темам (model-install-*.mjs); снаружи по-прежнему зовут model-install.mjs.
-export {
-  ACCELERATION_REASONS, CATALOG_FILE, cleanPartialEngines, diskNeed, DISK_RESERVE_BYTES, disableModelServer, DOWNLOAD_RETRIES, engineDirName,
-  InstallError, installNeeds, keepAwake, keepAwakeCommand, localModelsStatus, memoryNeed, noAccelerationError, OVERHEAD_BYTES, readCatalog,
-  recommend, targetOf, writeServerConfig,
-} from "./model-install-base.mjs";
-export { defaultProbe, probeAccepts } from "./model-install-engine.mjs";
-export { hashWithProgress, MAX_OWN_CONTEXT, MIN_AGENT_CONTEXT, ownModelPlan, UNKNOWN_KV_BYTES, useExternalModel } from "./model-install-external.mjs";
+// Части установки — по темам (model-install-*.mjs); программа зовёт их через model-install.mjs.
+export { disableModelServer, installNeeds, localModelsStatus, readCatalog, recommend } from "./model-install-base.mjs";
+export { useExternalModel } from "./model-install-external.mjs";
 export { accelerationView, installAcceleration } from "./model-install-cuda.mjs";
 
 // --- установка ------------------------------------------------------------------------------
@@ -213,4 +208,3 @@ export async function removeLocalModel({ env = process.env, catalog = readCatalo
   }
   throw new InstallError("bad_request");
 }
-

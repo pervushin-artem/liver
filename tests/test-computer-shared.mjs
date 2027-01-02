@@ -12,7 +12,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 import { computerAccess } from "../console-core/computer-access.mjs";
-import { applyReplyPatch } from "../console-core/plugin-reply-patch.mjs";
+import { applyReplyPatch } from "../console-core/plugin-patch-reply.mjs";
 
 const SERVER = fileURLToPath(new URL("../claude-router/computer-mcp.mjs", import.meta.url));
 const FAKE = fileURLToPath(new URL("./fixtures/fake-computer.mjs", import.meta.url));

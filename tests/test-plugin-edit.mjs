@@ -11,7 +11,7 @@ import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { EDIT_MARK, applyEditPatch } from "../console-core/plugin-reply-patch.mjs";
+import { EDIT_MARK, applyEditPatch } from "../console-core/plugin-patch-tools.mjs";
 import { editOwnMessage } from "../console-core/telegram-chat-actions.mjs";
 import { BUN, PLUGIN_SERVER, pluginSkip } from "./helpers/plugin.mjs";
 

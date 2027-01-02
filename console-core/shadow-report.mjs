@@ -6,10 +6,10 @@ import { join } from "node:path";
 import { readFleetStatus, runtimeDir } from "./agent-status.mjs";
 import { readJsonOrDefault } from "./fsutil.mjs";
 
-export const shadowPath = (env = process.env) => join(runtimeDir(env), "shadow.json");
+const shadowPath = (env = process.env) => join(runtimeDir(env), "shadow.json");
 
 /** Виды расхождений; незнакомый (супервизор новее страницы) — other. */
-export const SHADOW_KINDS = Object.freeze(["state", "pid", "copies", "channel", "tab", "activity", "limit", "sleep", "sleep-busy", "wake", "restart", "schedule", "timers", "error"]);
+const SHADOW_KINDS = Object.freeze(["state", "pid", "copies", "channel", "tab", "activity", "limit", "sleep", "sleep-busy", "wake", "restart", "schedule", "timers", "error"]);
 
 const isoOrNull = (value) => { const at = Date.parse(value ?? ""); return Number.isFinite(at) ? new Date(at).toISOString() : null; };
 const countOf = (value) => (Number.isSafeInteger(value) && value > 0 ? value : 0);
@@ -19,9 +19,9 @@ const countOf = (value) => (Number.isSafeInteger(value) && value > 0 ? value : 0
  * и без сбоев пропусков нет вовсе; каждый сбой стоит паузы от 5 с. Одна сотая — около 15 минут в сутки:
  * больше — сверка стояла, и «расхождений нет» значило бы «не смотрели».
  */
-export const SHADOW_MIN_SHARE = 0.99;
+const SHADOW_MIN_SHARE = 0.99;
 /** Отчёт пишется раз в минуту; старше — супервизор жив, а сверка в нём нет (ещё прежняя версия, сбой записи). */
-export const SHADOW_STALE_MS = 180_000;
+const SHADOW_STALE_MS = 180_000;
 
 /**
  * Идёт ли сверка сейчас: stopped — супервизор не работает, off — выключена в коде, stale — жив, но о сверке
