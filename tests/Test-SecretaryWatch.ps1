@@ -50,6 +50,16 @@ Assert-True '«поднят» сообщается один раз' ($plan.Recov
 $plan = Plan (New-Row 'sec' 0 'starting') $state 3
 Assert-True 'вкладка уже открыта («запускается») — второй не поднимаем' ($plan.Revive.Count -eq 0 -and $plan.Skipped[0].Reason -eq 'starting')
 
+Write-Host 'Секретарь без токена не поднимается:' -ForegroundColor Cyan
+$state = @{}
+foreach ($minute in 0, 1, 5, 30, 120) {
+    $plan = Plan (New-Row 'sec' 0 'need-token') $state $minute
+    if ($plan.Revive.Count) { break }
+}
+Assert-True 'за два часа ни одного подъёма, причина названа' ($plan.Revive.Count -eq 0 -and $plan.Skipped[0].Reason -eq 'token')
+$null = Plan (New-Row 'sec') $state 121
+Assert-True 'токен появился — поднимается через обычную минуту, а не «ПАДАЕТ»' ((Plan (New-Row 'sec') $state 122).Revive.Count -eq 1)
+
 Write-Host 'Секретарь в резерве (отметка оператора) не поднимается:' -ForegroundColor Cyan
 $state = @{}
 foreach ($minute in 0, 1, 5, 30, 120) {

@@ -210,6 +210,9 @@ function Get-SecretaryStatusRow($Bot, [int]$AgentIndex) {
     if ($process) { $script:launchRequestedAt.Remove($bot.Dir) }
     $launched = $script:launchRequestedAt[$bot.Dir]
     $operatorStopped = Test-SecretaryOperatorStop $bot.Dir
+    $settings = $null
+    try { $settings = Get-Content -LiteralPath (Join-Path $bot.Dir 'secretary.json') -Raw -Encoding UTF8 | ConvertFrom-Json }
+    catch { $settings = $null }   # не читается — ни токена, ни режима: «нужен токен», как hasToken в ядре
     $stateArgs = @()
     # Неживой секретарь без отметки «в резерве» (operator-stop.json) — упал: он не спит
     # никогда. Такого поднимает сторож (Invoke-SecretaryWatch), а сдавшийся сторож
@@ -217,20 +220,19 @@ function Get-SecretaryStatusRow($Bot, [int]$AgentIndex) {
     $state = $(if ($copies.Count -gt 1) { 'duplicate' }
         elseif ($process) { 'online' }
         elseif ($script:accessBlocked[('secretary:{0}' -f (Split-Path $bot.Dir -Leaf))]) { 'access-blocked' }
+        elseif (-not ([string]$settings.token).Trim()) { 'need-token' }   # служба без токена не встанет: поднимать нечего
         elseif ($launched -and ((Get-Date) - $launched).TotalSeconds -lt $launchGraceSeconds) { 'starting' }
         elseif ($operatorStopped) { 'reserve' }
         elseif (Test-SecretaryWatchGaveUp $script:secretaryWatch $bot.Dir) { 'crash-loop' }
         else { 'crashed' })
     if ($state -eq 'duplicate') { $stateArgs = @($copies.Count) }
     $status = Get-AgentStateLabel $state $stateArgs
-    $draft = $true
+    $draft = -not ($settings -and $settings.draftMode -eq $false)
     $secretaryProject = ''
-    try {
-        $settings = Get-Content -LiteralPath (Join-Path $bot.Dir 'secretary.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($settings.draftMode -eq $false) { $draft = $false }
-        $secretaryProject = Get-OutsideAgentProject $script:agentConfig $settings 'knowledgeDir'
+    if ($settings) {
+        try { $secretaryProject = Get-OutsideAgentProject $script:agentConfig $settings 'knowledgeDir' }
+        catch { $secretaryProject = '' }   # негодный путь в настройках: секретарь — в «Без проекта»
     }
-    catch { }
 
     return [pscustomobject]@{
         Индекс     = $agentIndex

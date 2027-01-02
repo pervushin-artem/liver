@@ -1,0 +1,12 @@
+{
+  "_comment": "Секретарь без токена в secretary.json: «нужен токен», а не «упал» — поднимать нечего. И тот, кого держат в резерве.",
+  "sleepEnabled": true,
+  "agents": {
+    "secretary:sec": {
+      "token": false
+    },
+    "secretary:spare": {
+      "token": false
+    }
+  }
+}

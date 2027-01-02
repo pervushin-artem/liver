@@ -140,7 +140,7 @@ foreach ($case in $cases) {
             $script:lockHeldSince[$lockedDir] = (Get-Date).AddMinutes(-1)
         }
         # Токен бота — в форме Windows: .env (его читает проба сна) и token.dpapi у Codex; у секретаря — в
-        # secretary.json, как на всех системах: супервизору он не нужен, его проверяет решатель на Node.
+        # secretary.json, как на всех системах.
         foreach ($key in @($facts.Keys)) {
             $kind, $name = $key -split ':', 2
             if ($facts[$key].token -ne $true) { continue }

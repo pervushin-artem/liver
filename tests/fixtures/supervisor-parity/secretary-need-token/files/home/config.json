@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "id": "p",
+      "workDir": "{{root}}"
+    }
+  ],
+  "agents": []
+}

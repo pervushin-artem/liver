@@ -101,6 +101,8 @@ function Resolve-SecretaryRevivePlan {
         if ($row.Disabled) { Reset-SecretaryWatch $State $dir; $skipped += [pscustomobject]@{ Dir = $dir; Reason = 'disabled' }; continue }
         # Лаунчер такого не поднимет; подъём не засчитывается, отсчёт выдержки идёт.
         if ([string]$row.StateCode -eq 'access-blocked') { $skipped += [pscustomobject]@{ Dir = $dir; Reason = 'access' }; continue }
+        # Без токена служба не встанет: подъёмы по кругу довели бы до «ПАДАЕТ». Появился — поднимет обычная выдержка.
+        if ([string]$row.StateCode -eq 'need-token') { $skipped += [pscustomobject]@{ Dir = $dir; Reason = 'token' }; continue }
         # Вкладка уже открыта (кнопкой, стартом или прошлым подъёмом) — ждём её.
         if ([string]$row.StateCode -eq 'starting') { $skipped += [pscustomobject]@{ Dir = $dir; Reason = 'starting' }; continue }
 
