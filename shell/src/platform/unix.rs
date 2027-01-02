@@ -7,9 +7,19 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use tao::window::Window;
+
 /// Прав администратора у Liver здесь нет, и задач для них тоже.
 pub fn run_tasks(_args: impl Iterator<Item = OsString>) -> Option<i32> {
     None
+}
+
+/// Говорить об окне нечего (`join_taskbar`).
+pub type Taskbar = serde::de::IgnoredAny;
+
+/// Окно к значку программы ставит сама система: по пакету `Liver.app` или имени программы (`linux.rs`, `prepare`).
+pub fn join_taskbar(_window: &Window, _taskbar: &Taskbar) -> Result<(), String> {
+    Ok(())
 }
 
 /// Здесь система такого разрешения не спрашивает.

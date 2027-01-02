@@ -4,18 +4,17 @@
 // окно, которое не открылось, — валит (код 1).
 //
 //   node tools/measure-window.mjs [--root <папка app Liver>] [--idle <секунд>] [--label <имя>]
-//        [--package <файл или папка>]… [--tray] [--shell | -- <программа окна> <аргументы>…]
+//        [--package <файл или папка>]… [--tray] [--shell | -- <программа окна> <аргументы>…]   LIVER_TEST_SHOW=1 — на экране
 //
 // Данные — временная папка (профиль, AGENT_CONSOLE_*), не настоящие. Сервер панели — в этом же
 // процессе (web-panel/server.mjs из --root, как в тестах): его процессор и память не в счёт,
 // окно получает ссылку входа от open.mjs, как обычно. Служба «работает» (свежий снимок с номером
 // этого процесса): open.mjs не поднимает настоящую. Окно — по умолчанию Electron из
-// <root>/desktop; --shell — своя оболочка из <root>/shell; другая — командой после «--». Ей то же окружение:
+// <root>/desktop; --shell — своя оболочка: собранная в <root>/shell, а в установке — из <root>/runtime/shell; другая — командой после «--». Ей то же окружение:
 // LIVER_TEST_REPORT=<файл> — свой профиль, на экран не выходить, строки JSON о загрузках
 // ({"event":"load","url":"http://127.0.0.1:…"} — окно открыло панель; {"event":"error"} — нет).
-// Проверочная копия ведёт себя как открытое окно (desktop/main.mjs): страница видима и опрашивает
-// сервер, но на экран окно не выходит и кадров не рисует — процессор открытого на экране окна
-// чуть выше. Память — полный рабочий набор (Windows) или RSS (Linux, macOS) каждого процесса окна:
+// LIVER_TEST_SHOW=1 — показать окно на экране (только на одноразовой машине): иначе кадров оно не рисует, WebKit
+// считает страницу скрытой, и замер льстит. Сравнивать окна — только так, и обоих с --tray. Память — полный рабочий набор (Windows) или RSS (Linux, macOS) каждого процесса окна:
 // общие страницы посчитаны у каждого процесса. Второе число — без общих страниц (ownMemory в
 // console-core/platform/process-usage.mjs): столько памяти вернётся, если окно закрыть; с памятью
 // агентов сравнивать его. Службы WebKit на macOS — не дети окна: у своей оболочки в счёт идут
@@ -35,6 +34,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { isMain } from "../console-core/platform/is-main.mjs";
 import { PAGE_RELEASE_MS, electronBinary, shellBinary } from "../console-core/platform/desktop.mjs";
+import { placedShell } from "../console-core/window-shell.mjs";
 import { killTree, prepareTree, spawnTree, wrapperPid } from "../console-core/platform/process-tree.mjs";
 import { detachedWebServices, ownMemory, processUsage, treeOf } from "../console-core/platform/process-usage.mjs";
 
@@ -155,6 +155,13 @@ function packageSizes(paths) {
   return out;
 }
 
+/** Своя оболочка: собранная в shell/, а в установке — готовая, из runtime/shell. */
+function shellProgram(root, folder) {
+  const program = [shellBinary(folder), placedShell({ home: join(root, "runtime", "shell") })].find((path) => path && existsSync(path));
+  if (!program) throw new Error("no window program");
+  return program;
+}
+
 /** Замеры по порядку: [{label, usage, own, idleS, packages}]. */
 async function measure(options) {
   const home = mkdtempSync(join(tmpdir(), "liver-measure-"));
@@ -183,7 +190,7 @@ async function measure(options) {
     server = await startServer({ env, port: 0, secret, startSupervisor: async () => {}, accounts, updater });
     writeFileSync(panelSettingsPath(env), JSON.stringify({ port: server.port, secret }));
     const folder = join(options.root, options.shell ? "shell" : "desktop");
-    const [program, ...args] = options.command ?? [options.shell ? shellBinary(folder) : electronBinary(folder), folder];
+    const [program, ...args] = options.command ?? [options.shell ? shellProgram(options.root, folder) : electronBinary(folder), folder];
     await prepareTree({ panelEnv: env });
     const webServices = async () => (options.shell ? [...await detachedWebServices()] : []);
     const servicesBefore = await webServices();

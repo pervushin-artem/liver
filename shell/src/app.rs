@@ -23,7 +23,7 @@ use crate::reply::{Action, Question, Reply, Start, Ui};
 use crate::report::Report;
 use crate::sentry::Sentry;
 use crate::watch::Watch;
-use crate::{dialog, handover, log, mark, menus, platform};
+use crate::{dialog, handover, log, mark, menus, place, platform};
 
 mod entry;
 
@@ -72,6 +72,8 @@ pub struct App {
     tray: Option<TrayIcon>,
     /// Меню на экране живёт, пока не открыто следующее.
     context_menu: Option<Menu>,
+    /// Строка меню живёт, пока её держат: без неё на macOS нет и клавиш правки.
+    menu_bar: Option<Menu>,
     page: Option<Page>,
     /// Где человек был на отпущенной странице.
     place: Option<Place>,
@@ -133,6 +135,10 @@ impl App {
             .with_visible(false)
             .build(event_loop)
             .map_err(|error| format!("window: {error}"))?;
+        place::settle(&window, &start.window);
+        if let Some(taskbar) = &start.taskbar {
+            log("taskbar", platform::join_taskbar(&window, taskbar));
+        }
         let send = |proxy: &EventLoopProxy<Event>| {
             let proxy = proxy.clone();
             // Цикл событий закрывается только вместе с программой.
@@ -182,6 +188,7 @@ impl App {
             window,
             tray: None,
             context_menu: None,
+            menu_bar: None,
             page: None,
             place: None,
             release_at: None,
@@ -612,6 +619,8 @@ impl App {
         }
         if self.window.is_minimized() {
             self.window.set_minimized(false);
+        } else if !place::is_reachable(&self.window) {
+            place::settle(&self.window, &self.start.window);
         }
         self.window.set_visible(true);
         self.window.set_focus();
@@ -738,7 +747,7 @@ impl App {
         }
     }
 
-    fn refresh_menus(&self) {
+    fn refresh_menus(&mut self) {
         if let Some(tray) = &self.tray {
             log(
                 "tray",
@@ -753,7 +762,7 @@ impl App {
         if let Some(columns) = &self.ui.app_menu {
             log(
                 "menu bar",
-                menus::bar(columns).map(|bar| platform::set_app_menu(&bar)),
+                menus::bar(columns).map(|bar| platform::set_app_menu(self.menu_bar.insert(bar))),
             );
         }
     }

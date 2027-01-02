@@ -19,7 +19,7 @@
 //   («Остановить», переезд данных — метка console-core/panel-stop-mark.mjs) — не поднимает;
 // - перезапуск панели прошёл (страница переходит на RESTARTED_PATH) — вход заново всегда.
 // Тексты — на языке панели (settings.json), пока язык не выбран — по-английски.
-// Окно может открыть и своя оболочка (shell/), если человек её выбрал: эта программа передаёт ей окно до
+// Окно открывает своя оболочка (shell/), пока человек не выбрал прежнее: эта программа передаёт ей окно до
 // своего и выходит (handover.mjs); не открылось у неё — открывает сама и говорит почему.
 // --hidden — открыть только значок (автозапуск при входе в Windows — задача входа,
 // console-core/platform/elevation.mjs).
@@ -41,8 +41,9 @@ import { panelLoginUrl } from "./panel-link.mjs";
 import { createServerWatch, probeDelay } from "./server-watch.mjs";
 import { activeStopMark, startTimeInBackground } from "../console-core/panel-stop-mark.mjs";
 import { VIA_TASK_ARG, noteStartedByTask, processElevated, relaunchThroughTask } from "../console-core/elevation.mjs";
-import { appIconFile } from "../console-core/platform/desktop.mjs";
+import { appIconFile, taskbarIdentity } from "../console-core/platform/desktop.mjs";
 import { openUrl } from "../console-core/platform/open-url.mjs";
+import { joinShortcuts } from "./shortcuts.mjs";
 import { appMenuTemplate, contextTemplate, errorPage, externalUrl, macUninstallCommand, navigationAction, permissionAllowed, trayTemplate, windowTitle } from "./tray-menu.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -60,6 +61,9 @@ const shownVersion = () => formatVersion(currentVersion(join(here, "..")));
 // профиль рядом с ним (своя копия программы, не та, что открыта у владельца) и строки
 // JSON о входах и загрузках.
 const testReport = process.env.LIVER_TEST_REPORT || "";
+// Замер (tools/measure-window.mjs) показывает проверочное окно на экране машины CI и командует им вторым запуском.
+const mayShow = !testReport || process.env.LIVER_TEST_SHOW === "1";
+const testCommand = testReport ? process.env.LIVER_TEST_COMMAND || "" : "";
 if (testReport) app.setPath("userData", join(dirname(testReport), "liver-profile"));
 function note(entry) {
   if (testReport) appendFileSync(testReport, `${JSON.stringify({ ...entry, at: Date.now() })}\n`);
@@ -91,10 +95,14 @@ let pageDeferred = hidden && !testReport;
 const viaTask = process.argv.includes(VIA_TASK_ARG);
 if (viaTask && !testReport) noteStartedByTask({ appDir: here, hidden });
 const relaunched = !testReport && relaunchThroughTask({ appDir: here, viaTask, hidden, log: (line) => console.error(line) });
-const primary = !relaunched && app.requestSingleInstanceLock();
+const primary = !relaunched && app.requestSingleInstanceLock({ testCommand });
 if (!primary) app.quit();
 // Вторая копия значком — показать окно; копия автозапуска (--hidden) окно не показывает.
-app.on("second-instance", (_event, argv) => { if (!argv.includes("--hidden")) { asked = true; show(); } load(); });
+app.on("second-instance", (_event, argv, _folder, data) => {
+  if (testReport && data?.testCommand) { obey(data.testCommand); return; }
+  if (!argv.includes("--hidden")) { asked = true; show(); }
+  load();
+});
 // Dock → «Завершить», выход из системы, app.quit() — окно больше не прячется, а закрывается.
 app.on("before-quit", () => { quitting = true; });
 
@@ -156,6 +164,8 @@ function createWindow() {
     // показывали, — без страницы (pageDeferred).
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: true },
   });
+  const taskbar = taskbarIdentity(here);
+  if (taskbar) win.setAppDetails({ appId: taskbar.id, appIconPath: join(here, appIconFile()), relaunchCommand: taskbar.command, relaunchDisplayName: taskbar.name });
   const contents = win.webContents;
   // Новые окна не открываются: ссылки наружу — в браузере владельца, остальное молча нет.
   contents.setWindowOpenHandler(({ url }) => {
@@ -217,7 +227,7 @@ function createWindow() {
 // экране — каждые 5 с, в трее или свёрнуто — раз в минуту (probeDelay); показали — сразу.
 function watchServer() {
   const watch = createServerWatch({ origin: () => origin, idle: () => !loading, stopped: () => Boolean(activeStopMark(new URL(origin).port, { startTimeOf: startTimeInBackground })), revive: () => load(), note });
-  const shown = () => Boolean(testReport) || Boolean(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized());
+  const shown = () => !mayShow || Boolean(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized());
   let busy = false;
   let timer = null;
   async function probe() {
@@ -242,10 +252,17 @@ function openOutside(target) {
   openUrl(target).then((opened) => { if (!opened) shell.openExternal(target); }); // Проводник не запустился — хотя бы так
 }
 
-// Проверочная копия (LIVER_TEST_REPORT) на экран не выходит никогда: второй запуск в тесте
+/** Команда замера: окно в трей и обратно. */
+function obey(command) {
+  note({ event: "command", command });
+  if (command === "close") win?.close();
+  else if (command === "open") show();
+}
+
+// Проверочная копия (LIVER_TEST_REPORT) на экран не выходит, пока её не показывают нарочно: второй запуск в тесте
 // показывал владельцу окно выбора языка поверх его работы (04.12.2026).
 function show() {
-  if (!win || testReport) return;
+  if (!win || !mayShow) return;
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
@@ -292,6 +309,11 @@ async function handedOver() {
 
 app.whenReady().then(async () => {
   if (!primary) return;
+  const taskbar = testReport ? null : taskbarIdentity(here);
+  if (taskbar) {
+    app.setAppUserModelId(taskbar.id);
+    joinShortcuts({ shell, app, taskbar, appDir: here, program: process.execPath, log: (line) => console.error(line) });
+  }
   if (await handedOver()) { app.exit(0); return; }
   const program = join(here, "..");
   const removal = macUninstallCommand({ program, node: join(program, "runtime", "node", "bin", "node"), exists: existsSync });

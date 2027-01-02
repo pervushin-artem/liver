@@ -56,6 +56,8 @@
   "open.started_no_supervisor": "The panel is running without the supervisor.",
   "install.desktop.electron": "installing Electron (once, about 300 MB)…",
   "install.desktop.done": "done: {path}",
+  "install.desktop.window": "installing the Liver window program…",
+  "install.desktop.window_later": "could not install the window program. Liver opens in the previous window and installs the new one itself at startup. What the system said: {reason}",
   "install.desktop.comment": "Agent panel",
   "install.desktop.closing": "closing the Liver app (pid {pids}): its files are about to be replaced or moved",
   "install.place.usage": "usage: node install/install.mjs [--to <folder>] [--autostart]",

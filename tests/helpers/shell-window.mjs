@@ -4,7 +4,7 @@
 // мешают: файлы идут по одному (--test-concurrency=1).
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -44,7 +44,7 @@ export function openWindow(folder, env, args = []) {
   const events = () => (existsSync(report) ? readFileSync(report, "utf8").split("\n").slice(0, -1).map((line) => JSON.parse(line)) : []);
   const since = served.length;
   const first = run();
-  /** Почему окно молчит: его события и журнал, что успела запросить страница, процессы и журнал движка. */
+  /** Почему окно молчит: его события и журнал, что успела запросить страница, процессы движка. */
   const diagnose = async () => {
     const at = (time) => new Date(time).toISOString().slice(11, 23);
     const tail = (file) => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").slice(-40).join("\n") : "нет");
@@ -55,7 +55,6 @@ export function openWindow(folder, env, args = []) {
       "запросы к серверу": served.slice(since).slice(-60).map(({ time, method, path }) => `${at(time)} ${method} ${path}`).join("\n"),
       "процессы движка": engine.join("\n"),
       "window.log": tail(logOf(report)),
-      "журнал WebView2": tail(engineLog(report)),
     }).map(([what, text]) => `== ${what}:\n${text || "нет"}`).join("\n");
   };
   return {
@@ -86,14 +85,8 @@ export function openWindow(folder, env, args = []) {
 
 /** Журнал проверочного окна: профиль лежит рядом с отчётом (shell/host.mjs). */
 export const logOf = (report) => join(dirname(report), "liver-profile", "window.log");
-/** Журнал самого WebView2 (его включает showing): профиль движка — в профиле окна. */
-const engineLog = (report) => {
-  const profile = dirname(logOf(report));
-  const found = existsSync(profile) ? readdirSync(profile, { recursive: true }).find((name) => basename(name) === "chrome_debug.log") : null;
-  return join(profile, found ?? "chrome_debug.log");
-};
 export const opened = (origin) => (event) => event.event === "load" && event.url.startsWith(origin);
-export const showing = (env, home) => ({ ...env, LIVER_TEST_REPORT: join(home, "report.jsonl"), LIVER_TEST_SHOW: "1", LIVER_NODE: process.execPath, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--enable-logging" });
+export const showing = (env, home) => ({ ...env, LIVER_TEST_REPORT: join(home, "report.jsonl"), LIVER_TEST_SHOW: "1", LIVER_NODE: process.execPath });
 /** Проба сервера самой оболочкой (shell/src/watch.rs) — не запрос страницы. */
 export const isProbe = (url) => url.startsWith("/api/health?nonce=liver-shell-server-watch");
 

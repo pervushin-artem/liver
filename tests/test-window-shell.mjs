@@ -11,6 +11,7 @@ import { test } from "node:test";
 import vm from "node:vm";
 
 import { killAndWait, removeTestDir } from "./helpers/cleanup.mjs";
+import { readNewWindow, writeNewWindow } from "../console-core/i18n.mjs";
 import { tryFileLock } from "../console-core/file-lock.mjs";
 import { systemTar } from "../console-core/platform/programs.mjs";
 import { WEBVIEW_SETUP, assertMicrosoftSigned, installWebview, parseWebviewVersion, sweepWebviewFolders, webviewByInstaller, webviewFolder, webviewVersion } from "../console-core/platform/webview2.mjs";
@@ -392,6 +393,21 @@ test("таблица: программа для пяти целей и того 
   }
 });
 
+test("окно по умолчанию — новое; прежнее — только тому, кто сам его выбрал", () => {
+  const home = mkdtempSync(join(tmpdir(), "liver-window-default-"));
+  try {
+    const env = { AGENT_CONSOLE_HOME: home };
+    assert.equal(readNewWindow(env), true, "настроек нет");
+    writeFileSync(join(home, "settings.json"), JSON.stringify({ language: "en" }));
+    assert.equal(readNewWindow(env), true, "о выборе ничего не записано");
+    writeNewWindow(env, false);
+    assert.equal(readNewWindow(env), false);
+    assert.equal(JSON.parse(readFileSync(join(home, "settings.json"), "utf8")).language, "en");
+    writeNewWindow(env, true);
+    assert.equal(readNewWindow(env), true);
+  } finally { removeTestDir(home); }
+});
+
 test("панель: выбор окна хранится, вид страницы — отдельно, до самой передачи; открыть заново — не посреди обновления", async () => {
   const home = mkdtempSync(join(tmpdir(), "liver-window-choice-"));
   try {
@@ -400,9 +416,10 @@ test("панель: выбор окна хранится, вид страниц�
     const { routes } = createWindowShell({ env, tr: (key) => key, platform: "linux", failed: () => {} },
       { windowShell: { ensure: async () => ({}), status: () => ({ state: "ready" }) }, updating: () => world.updating, reopen: async () => { world.reopened += 1; } });
     const call = (method, path, body) => routes.find(([m, re]) => m === method && re.test(path))[2](body);
-    assert.deepEqual(call("GET", "/api/window"), { state: "ready", working: false, on: false, canReopen: true });
+    assert.deepEqual(call("GET", "/api/window"), { state: "ready", working: false, on: true, canReopen: true });
     assert.throws(() => call("PUT", "/api/window", { on: "yes" }), { status: 400 });
     assert.equal(readWindowView(env), null);
+    assert.equal(call("PUT", "/api/window", { on: false }).on, false);
     assert.equal(call("PUT", "/api/window", { on: true }).on, true);
     const { stamp } = call("POST", "/api/window/view", { view: { "liver.side.mini": "1", ac_collapsed: '["a"]', ac_csrf: "secret", "liver.x": 5 } });
     assert.deepEqual(readWindowView(env), { stamp, values: { "liver.side.mini": "1", ac_collapsed: '["a"]' } }, "только ключи вида");
@@ -471,7 +488,7 @@ test("панель: ставит при запуске, без сети повт
   await settled();
   assert.deepEqual(asked(), [{ fresh: false, clean: true }]);
   assert.equal(world.later.length, 1, "нет сети — повтор");
-  assert.deepEqual(route("GET", "/api/window")(), { state: "failed", working: false, on: false, canReopen: false, reason: "download", detail: "offline", command: null });
+  assert.deepEqual(route("GET", "/api/window")(), { state: "failed", working: false, on: true, canReopen: false, reason: "download", detail: "offline", command: null });
   world.updating = true;
   world.later.pop()();
   await panel.forUpdate.hold();
@@ -502,5 +519,5 @@ test("панель: ставит при запуске, без сети повт
   world.result = { state: "failed", reason: "unknown-to-this-version" };
   assert.equal(route("GET", "/api/window")().reason, "failed");
   world.result = { state: "ready", engine: "1" };
-  assert.deepEqual(route("GET", "/api/window")(), { state: "ready", working: false, on: false, canReopen: false });
+  assert.deepEqual(route("GET", "/api/window")(), { state: "ready", working: false, on: true, canReopen: false });
 });

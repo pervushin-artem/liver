@@ -131,13 +131,13 @@ console.log(execFileSync(bundledCodexPath(), ["--version"], { windowsHide: true,
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-// Новое окно, выбранное в «Настройках»: Liver открывается как значком, окно берёт своя оболочка, Electron выходит.
+// Новая установка, окно никто не выбирал: Liver открывается как значком, окно берёт своя оболочка, Electron выходит.
 // Второй запуск и выбор прежнего окна второго окна не открывают. Сломанная программа — окно Electron и причина.
 {
   const { openProgram } = await load("console-core/update-recover.mjs");
   const { closeDesktopApp, desktopAppPids } = await load("install/install-desktop.mjs");
   const { listShellPids } = await load("console-core/platform/desktop-processes.mjs");
-  const { writeNewWindow } = await load("console-core/i18n.mjs");
+  const { readNewWindow, writeNewWindow } = await load("console-core/i18n.mjs");
   const { ensureWindowShell, placedShell, windowShellStatus } = await load("console-core/window-shell.mjs");
   const { retryBusy } = await load("console-core/fsutil.mjs");
   const { windowsProgram } = await load("console-core/platform/exec-search.mjs");
@@ -154,7 +154,7 @@ console.log(execFileSync(bundledCodexPath(), ["--version"], { windowsHide: true,
   };
   const shellProfile = (await load("console-core/platform/desktop.mjs")).shellProfileDir();
   const close = async () => assert.deepEqual((await closeDesktopApp({})).left, [], "окно не закрылось");
-  writeNewWindow(process.env, true);
+  assert.equal(readNewWindow(process.env), true, "новое окно — без выбора человека");
   await openProgram(app);
   await until("окно открыла своя оболочка", settled(1, false));
   const [first] = listShellPids(app);

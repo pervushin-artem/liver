@@ -681,7 +681,7 @@ button.big, a.btn.big { height: 40px; padding: 0 20px; font-size: 14px; font-wei
 
 /* Обновление панели: кнопка в шапке и окно «что нового». */
 .update { display: inline-flex; gap: 8px; }
-.update-cta { height: 30px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--accent); color: #fff; font-weight: 600; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); cursor: pointer; }
+.update-cta { height: 30px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--accent); color: #fff; font-weight: 600; box-shadow: 0 0 0 3px var(--accent-soft, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); cursor: pointer; }
 .update-cta::before { content: "↑ "; }
 .update-cta.done { background: var(--ok, #2e9e5b); box-shadow: none; }
 .update-cta.done::before { content: "✓ "; }
@@ -697,7 +697,7 @@ button.big, a.btn.big { height: 40px; padding: 0 20px; font-size: 14px; font-wei
 /* Пауза агентов (pause.js): выключатель в шапке, плашка под шапкой, окно выбора. */
 .pause-btn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); font-size: 12.5px; cursor: pointer; white-space: nowrap; }
 .pause-btn.on { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-.pause-banner { position: sticky; top: var(--top-h); z-index: 29; display: flex; align-items: center; gap: 14px; padding: 8px 24px; background: color-mix(in srgb, var(--accent) 12%, var(--surface)); border-bottom: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); font-size: 13px; }
+.pause-banner { position: sticky; top: var(--top-h); z-index: 29; display: flex; align-items: center; gap: 14px; padding: 8px 24px; background: var(--surface-2); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); border-bottom: 1px solid var(--accent); border-bottom: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); font-size: 13px; }
 .pause-banner .pause-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .pause-banner .pause-list { color: var(--muted, var(--ink)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pause-input { margin-top: 6px; width: 200px; }

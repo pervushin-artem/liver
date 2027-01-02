@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { join, resolve } from "node:path";
 
-import { appIconFile, electronBinary, electronNeedsAppArmor, hasAppMenu, headlessOzone, launcherKind, runsExecutable, shellBinary, shellProfileDir } from "../console-core/platform/desktop.mjs";
+import { appIconFile, electronBinary, electronNeedsAppArmor, hasAppMenu, headlessOzone, launcherKind, runsExecutable, shellBinary, shellProfileDir, taskbarIdentity } from "../console-core/platform/desktop.mjs";
 import { electronBinary as installerElectron } from "../install/install-desktop.mjs";
 
 test("Electron и значок запуска — свои на каждой системе", () => {
@@ -29,6 +29,16 @@ test("своя оболочка окна: программа и профиль �
   assert.equal(shellProfileDir({ platform: "darwin", env: { XDG_DATA_HOME: "/x" }, home: "/h" }), "/h/Library/Application Support/Liver/window");
   assert.equal(shellProfileDir({ platform: "linux", env: { XDG_DATA_HOME: "/x" }, home: "/h" }), "/x/liver/window");
   for (const env of [{}, { XDG_DATA_HOME: "" }, { XDG_DATA_HOME: "relative" }]) assert.equal(shellProfileDir({ platform: "linux", env, home: "/h" }), "/h/.local/share/liver/window");
+});
+
+test("окно на панели задач Windows: имя своё у каждой папки Liver, запуск — программой Liver, а не файлом с номером", () => {
+  const own = taskbarIdentity("C:\\Liver\\app\\desktop", "win32");
+  assert.match(own.id, /^Liver\.Panel\.[0-9a-f]{10}$/);
+  assert.equal(taskbarIdentity("c:\\liver\\app\\DESKTOP\\", "win32").id, own.id, "та же папка");
+  assert.notEqual(taskbarIdentity("D:\\Liver\\app\\desktop", "win32").id, own.id);
+  assert.equal(own.command, `"${electronBinary("C:\\Liver\\app\\desktop", "win32")}" "C:\\Liver\\app\\desktop"`);
+  assert.equal(own.icon, "C:\\Liver\\app\\desktop\\icon.ico,0");
+  for (const platform of ["linux", "darwin"]) assert.equal(taskbarIdentity("/opt/Liver/app/desktop", platform), null);
 });
 
 test("меню программы — macOS; AppArmor и печать без экрана — Linux", () => {

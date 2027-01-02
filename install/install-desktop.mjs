@@ -2,6 +2,7 @@
 //   Windows — ярлык «Liver» на рабочем столе;
 //   Linux   — liver.desktop в меню приложений (~/.local/share/applications) и на рабочем столе;
 //   macOS   — программа ~/Applications/Liver.app (её видит Launchpad) и значок на рабочем столе.
+// Программа окна (shell/, console-core/window-shell.mjs) ставится здесь же: первое открытие — сразу новым окном.
 // Автозапуска с системой нет.
 // Liver.app сначала возвращает прежнюю версию, если прошлое обновление оборвалось
 // (console-core/update-journal.mjs); на Windows и Linux это делают запуск при входе в систему и сама
@@ -28,6 +29,7 @@ import { npmCommand } from "../console-core/platform/programs.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { writeFileDurable } from "../console-core/disk-flush.mjs";
 import { forgetWindowRun } from "../console-core/window-mark.mjs";
+import { ensureWindowShell } from "../console-core/window-shell.mjs";
 import { FALLBACK, availableLanguages, panelTranslator, translator } from "../console-core/i18n.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -181,10 +183,22 @@ export function install({ repo = REPO, platform = process.platform, log = consol
   return plan;
 }
 
+/** Сколько ждать программу окна и движок страниц: дольше их поставит запуск панели. */
+const WINDOW_MS = 5 * 60_000;
+
+/** Поставить и проверить программу окна. Не вышло — Liver всё равно работает, прежним окном: установку это не валит. */
+export async function installWindow({ ensure = ensureWindowShell, log = console.log } = {}) {
+  const t = panelTranslator();
+  log(t("install.desktop.window"));
+  const { state, reason, detail } = await ensure({ signal: AbortSignal.timeout(WINDOW_MS) });
+  if (!["ready", "unchecked", "unsupported", "busy"].includes(state)) log(t("install.desktop.window_later", { reason: [reason ?? state, detail].filter(Boolean).join(": ") }));
+  return state;
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
     if (process.argv.includes("--plan")) console.log(JSON.stringify(launcherPlan({ ...(desktopFolder() ? { desktopDir: desktopFolder() } : {}) }), null, 2));
-    else install();
+    else { install(); await installWindow(); }
   } catch (error) {
     console.error(error.message);
     process.exit(1);

@@ -5,6 +5,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use serde::Deserialize;
 use tao::event_loop::EventLoop;
 use tao::platform::windows::WindowExtWindows;
 use tao::window::Window;
@@ -14,6 +15,16 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
 };
 use webview2_com::ProcessFailedEventHandler;
+use windows::Win32::Foundation::{HWND, PROPERTYKEY};
+use windows::Win32::Storage::EnhancedStorage::{
+    PKEY_AppUserModel_ID, PKEY_AppUserModel_RelaunchCommand,
+    PKEY_AppUserModel_RelaunchDisplayNameResource, PKEY_AppUserModel_RelaunchIconResource,
+};
+use windows::Win32::System::Com::StructuredStorage::{
+    PROPVARIANT, PVCHF_DEFAULT, PropVariantChangeType,
+};
+use windows::Win32::System::Variant::VT_LPWSTR;
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, IDOK, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_OKCANCEL,
     MB_SETFOREGROUND, MB_TASKMODAL, MessageBoxW,
@@ -104,6 +115,41 @@ pub fn page_dropped() {}
 
 /// WebView2 снимает процесс и зависшей страницы вместе с WebView.
 pub fn kill_page(_webview: &WebView) {}
+
+/// По `id` панель задач ставит окно к ярлыку Liver, а закреплённое окно запускается `command`, а не файлом этой
+/// программы: его путь меняется с каждым номером.
+#[derive(Debug, Deserialize)]
+pub struct Taskbar {
+    id: String,
+    command: String,
+    name: String,
+    icon: String,
+}
+
+/// Имя — последним: с ним панель задач читает остальное.
+pub fn join_taskbar(window: &Window, taskbar: &Taskbar) -> Result<(), String> {
+    let values = [
+        (PKEY_AppUserModel_RelaunchCommand, &taskbar.command),
+        (PKEY_AppUserModel_RelaunchDisplayNameResource, &taskbar.name),
+        (PKEY_AppUserModel_RelaunchIconResource, &taskbar.icon),
+        (PKEY_AppUserModel_ID, &taskbar.id),
+    ];
+    set_properties(HWND(window.hwnd() as _), &values).map_err(|error| error.to_string())
+}
+
+fn set_properties(window: HWND, values: &[(PROPERTYKEY, &String)]) -> windows::core::Result<()> {
+    // SAFETY: дескриптор — живого окна этого же потока; значения живы до конца каждого вызова.
+    unsafe {
+        let store: IPropertyStore = SHGetPropertyStoreForWindow(window)?;
+        for (key, text) in values {
+            let mut value = PROPVARIANT::default();
+            let text = PROPVARIANT::from(text.as_str());
+            PropVariantChangeType(&raw mut value, &raw const text, PVCHF_DEFAULT, VT_LPWSTR)?;
+            store.SetValue(key, &raw const value)?;
+        }
+    }
+    Ok(())
+}
 
 pub fn show_context_menu(menu: &Menu, window: &Window) {
     // SAFETY: дескриптор — живого окна этого же потока.

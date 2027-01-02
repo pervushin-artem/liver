@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
+use crate::platform;
+
 #[derive(Debug, Deserialize)]
 pub struct Reply {
     #[serde(flatten)]
@@ -54,6 +56,8 @@ pub struct Start {
     pub pause_script: String,
     /// Сколько окно лежит в трее до того, как его страница отпускается.
     pub release_after_ms: u64,
+    /// Кто окно на панели задач; `None` — у системы это решает не программа.
+    pub taskbar: Option<platform::Taskbar>,
 }
 
 #[derive(Debug, Deserialize)]
