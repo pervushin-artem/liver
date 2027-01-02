@@ -8,6 +8,7 @@
 //                   locked — замок экземпляра держат давно, а процесса агента не видно;
 //                   shared — живой сеанс общего режима Claude (без роутера), channelLost — его канал
 //                   Telegram молчит дольше выдержки;
+//                   late — файлы, которые появляются, когда служба уже работает;
 //   files/        — файлы агента как есть (реестр в home/config.json, state.json моста, status.json
 //                   роутера, bridge.pid, очередь чата…); {{now-45s}} — время относительно «сейчас»,
 //                   {{root}} — корень временного мира;
@@ -61,12 +62,14 @@ export function expand(text, { now, root }) {
     .replace(/\{\{root\}\}/g, JSON.stringify(root).slice(1, -1));
 }
 
-function copyTree(from, to, context) {
+/** Файлы набора в мир; take(путь от корня набора) — какие из них. */
+function copyTree(from, to, context, take, base = "") {
   for (const entry of readdirSync(from, { withFileTypes: true })) {
     const source = join(from, entry.name);
     const target = join(to, entry.name);
-    if (entry.isDirectory()) { mkdirSync(target, { recursive: true }); copyTree(source, target, context); }
-    else writeFileSync(target, expand(readFileSync(source, "utf8"), context));
+    const path = `${base}${entry.name}`;
+    if (entry.isDirectory()) copyTree(source, target, context, take, `${path}/`);
+    else if (take(path)) { mkdirSync(to, { recursive: true }); writeFileSync(target, expand(readFileSync(source, "utf8"), context)); }
   }
 }
 
@@ -158,7 +161,8 @@ for (const name of cases) {
       const now = Date.now();
       const env = { USERPROFILE: root, HOME: root };
       for (const [top, variable] of Object.entries(ROOTS)) { env[variable] = join(root, top); mkdirSync(env[variable], { recursive: true }); }
-      copyTree(join(dir, "files"), root, { now, root });
+      const isLate = (path) => (spec.late ?? []).some((part) => path === part || path.startsWith(`${part}/`));
+      copyTree(join(dir, "files"), root, { now, root }, (path) => !isLate(path));
       const facts = (agent) => spec.agents?.[agent.key] ?? {};
       const keysWith = (flag) => Object.entries(spec.agents ?? {}).filter(([, f]) => f[flag]).map(([key]) => key);
       writeFileSync(join(env.AGENT_CONSOLE_HOME, "service.json"), JSON.stringify({ version: 1, wanted: keysWith("wanted"), sleeping: keysWith("sleeping"), sleepEnabled: spec.sleepEnabled !== false }));
@@ -168,17 +172,18 @@ for (const name of cases) {
       const raised = [];
       // Живые процессы — как их видит ps: номер, отметка старта, командная строка лаунчера агента.
       const alive = new Map();
-      for (const agent of fleet()) {
-        const pid = facts(agent).pid;
-        if (pid) alive.set(pid, { stamp: `s${pid}`, commandLine: `node /x/${basename(agent.script)} ${agent.arg}`, created: startedAtOf(facts(agent), now) });
-      }
+      const startAgents = () => {
+        for (const agent of fleet()) {
+          const pid = facts(agent).pid;
+          if (pid) alive.set(pid, { stamp: `s${pid}`, commandLine: `node /x/${basename(agent.script)} ${agent.arg}`, created: startedAtOf(facts(agent), now) });
+        }
+      };
+      startAgents();
       const processes = {
         identity: (pid) => alive.get(pid) ?? null, exists: (pid) => alive.has(pid), signal: () => {},
         ...(keysWith("locked").length ? { agentLocked: async (dir) => fleet().some((agent) => agent.stateDir === dir && facts(agent).locked) } : {}),
         start: async (agent) => { raised.push(agent.key); return 0; },
       };
-      // Лестница — до службы: служба пишет решения и просьбы сна, а лестнице нужен набор как есть.
-      const ladder = ladderRows({ env, now, fleet, facts, processes });
       let clock = now;
       const service = createService({
         env, fleet, now: () => clock, log: () => {}, processes,
@@ -186,6 +191,16 @@ for (const name of cases) {
         probe: async () => 0, token: () => "123456:parity", memory: () => 0, background: () => false,
         timers: { ...realTimers, ensureDaemon: () => {} }, codeChanged: () => null, registry: () => null,
       });
+      if (spec.late) {
+        // Заведённого, пока служба работает, она видит на следующем проходе, без перезапуска.
+        const before = service.supervise().map((row) => row.agent.key);
+        copyTree(join(dir, "files"), root, { now, root }, isLate);
+        startAgents();
+        const added = fleet().map((agent) => agent.key).filter((key) => !before.includes(key));
+        assert.ok(added.length > 0, "до появления файлов агента в строках не было");
+      }
+      // Лестница — до прохода службы: та пишет решения и просьбы сна, а лестнице нужен набор как есть.
+      const ladder = ladderRows({ env, now, fleet, facts, processes });
       let rows = service.supervise();
       if (processes.agentLocked) {
         // «Запущен вручную» — замок, который держат дольше выдержки, а не миг подъёма или уборки.
