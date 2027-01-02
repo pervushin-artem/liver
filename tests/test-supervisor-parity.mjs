@@ -8,6 +8,8 @@
 //                   locked — замок экземпляра держат давно, а процесса агента не видно;
 //                   shared — живой сеанс общего режима Claude (без роутера), channelLost — его канал
 //                   Telegram молчит дольше выдержки;
+//                   running — агенты такие посреди работы службы, а не при её запуске (без сна он поднимает
+//                   и спавших);
 //                   late — файлы, которые появляются, когда служба уже работает;
 //   files/        — файлы агента как есть (реестр в home/config.json, state.json моста, status.json
 //                   роутера, bridge.pid, очередь чата…); {{now-45s}} — время относительно «сейчас»,
@@ -81,12 +83,13 @@ function copyTree(from, to, context, take, base = "") {
  * (ответ ещё не пришёл), очередей и паузы нет. Свои отметки процессов лестница пишет в отдельный
  * каталог консоли: служба после неё должна застать набор как есть и опознать агента сама.
  */
-function ladderRows({ env, now, fleet, facts, processes }) {
+function ladderRows({ env, now, fleet, facts, processes, running }) {
   const { readDecisions, isWanted } = createDecisions({ wantedFile: join(env.AGENT_CONSOLE_HOME, "service.json"), now: () => now, watch: null, log: () => {} });
   const own = { ...env, AGENT_CONSOLE_HOME: join(dirname(env.AGENT_CONSOLE_HOME), "ladder-home") };
   const { pidOf } = createAgentProcesses({ env: own, processes, claimed: claimedPid, log: () => {}, now: () => now, stopMs: 0, pause: async () => {}, reap: () => null });
   const agents = fleet();
-  const decisions = planStartup(agents.filter((a) => !a.problem), readDecisions(), { running: (a) => pidOf(a) > 0 })?.decisions ?? readDecisions();
+  const startup = running ? null : planStartup(agents.filter((a) => !a.problem), readDecisions(), { running: (a) => pidOf(a) > 0, held: () => false });
+  const decisions = startup?.decisions ?? readDecisions();
   const rows = agents.map((agent) => {
     if (agent.problem) return { agent, pid: 0, state: rowState({ problem: agent.problem }).state };
     const pid = pidOf(agent);
@@ -190,12 +193,14 @@ for (const name of cases) {
         start: async (agent) => { raised.push(agent.key); return 0; },
       };
       let clock = now;
+      let started = !spec.running; // первый проход службы такого набора агентов ещё не видит
       const service = createService({
-        env, fleet, now: () => clock, log: () => {}, processes,
+        env, fleet: () => (started ? fleet() : []), now: () => clock, log: () => {}, processes,
         tokenReady: (agent) => facts(agent).token === true, blocked: (agent) => facts(agent).accessBlocked === true,
         probe: async () => 0, token: () => "123456:parity", memory: () => 0, background: () => false,
         timers: { ...realTimers, ensureDaemon: () => {} }, codeChanged: () => null, registry: () => null,
       });
+      if (!started) { service.supervise(); started = true; }
       if (spec.late) {
         // Заведённого, пока служба работает, она видит на следующем проходе, без перезапуска.
         const before = service.supervise().map((row) => row.agent.key);
@@ -205,7 +210,7 @@ for (const name of cases) {
         assert.ok(added.length > 0, "до появления файлов агента в строках не было");
       }
       // Лестница — до прохода службы: та пишет решения и просьбы сна, а лестнице нужен набор как есть.
-      const ladder = ladderRows({ env, now, fleet, facts, processes });
+      const ladder = ladderRows({ env, now, fleet, facts, processes, running: spec.running });
       let rows = service.supervise();
       if (processes.agentLocked) {
         // «Запущен вручную» — замок, который держат дольше выдержки, а не миг подъёма или уборки.

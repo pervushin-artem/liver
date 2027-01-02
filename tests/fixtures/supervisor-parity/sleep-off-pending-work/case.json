@@ -1,6 +1,7 @@
 {
   "_comment": "Сон выключен, агенты лежат «закрытыми»: того, у кого в очереди чата принятое сообщение, поднимают и так.",
   "sleepEnabled": false,
+  "running": true,
   "agents": {
     "claude:rp": {
       "token": true,
