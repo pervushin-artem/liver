@@ -1,10 +1,15 @@
 // Проверка обновлений и автообновление. Проверка с сетью — при
 // запуске панели и потом не чаще раза в сутки (не «несколько раз в день»), плюс кнопка
 // «Проверить». Автообновление — переключатель в настройках, ПО УМОЛЧАНИЮ ВЫКЛЮЧЕНО: тогда
-// любое обновление (мелкое 1.3052 → 1.3060 и новая версия 2.0000) владелец видит полосой и
-// ставит кнопкой. Включено — мелкие обновления (правки main в своём старшем номере) ставятся
-// сами тем же applyUpdate, что кнопка; что исправлено — в update-notice.json, панель после
-// перезапуска показывает это, пока владелец не закроет. Новая версия сама не ставится никогда.
+// обновление ставит только человек, кнопкой в шапке. Включено — всё новое ставится
+// само тем же applyUpdate, что кнопка; что нового — в update-notice.json, панель после
+// перезапуска показывает это, пока владелец не закроет. Исключение одно — переписанная история
+// main (rewritten): это не «новее», а другая история, номер может пойти назад, и чужая запись в
+// репозиторий выглядит так же. Её ставит только человек, прочитав об этом в окне обновления.
+//
+// Выключено — без нажатия заканчивается только уже начатое человеком: установка, которую прервала
+// сеть (finishInstall ниже). Обновление, которое оборвалось, само лишь возвращает прежнюю версию
+// (console-core/update-recover.mjs).
 // Не встало (свои правки кода, нет сети, самопроверка) — сутки не пробуется никакое (каждая
 // новая правка main — новая цель, по цели пауза не держалась бы), а полоса показывает причину,
 // пока стоящая версия старее той, что не встала.
@@ -46,8 +51,9 @@ export function createAutoUpdater({ env = process.env, check, install, busy = ()
 
   /**
    * Установка не дошла до последней правки (сеть пропала после раскладки): доделать — это часть
-   * установки, а не автообновление, поэтому без настройки. Только в своём старшем номере (новая
-   * версия — по-прежнему кнопкой). Нет сети — пометка остаётся, повтор через час; не встало по
+   * установки, а не автообновление, поэтому без настройки; цель — та же вершина main, что у
+   * установщика (install-finish.mjs). Пометку снимает install: установилось — начатое закончено.
+   * Нет сети — пометка остаётся, повтор через час; не встало по
    * другой причине (и проверка, которая отказала не из-за сети: метка, права на папку) — причина
    * в пометке и пауза сутки, как у автообновления.
    */
@@ -65,20 +71,16 @@ export function createAutoUpdater({ env = process.env, check, install, busy = ()
       return { failed: null, error: String(refused.message) };
     }
     if (!info || info.failed) return { skipped: "offline" };
+    if (!info.available) { clearInstallPending(env); return { finished: info.current }; }
     if (failedRecently()) return { skipped: "failed-recently" };
-    // Цель — последняя правка своего старшего номера; номер вершины не узнать или main
-    // переписан — сама вершина, как ставит и установщик (install-finish.mjs).
-    const target = info.patchTarget ?? (info.available && (info.rewritten || !info.latest) ? info.target : null);
-    if (!info.available || !target) { clearInstallPending(env); return { finished: info.current }; }
     if (busy()) return { skipped: "busy" };
     try {
-      await install(target);
-      clearInstallPending(env);
-      return { installed: target };
+      await install(info.target);
+      return { installed: info.target };
     } catch (error) {
       recordInstallFailure(env, error, new Date(now()));
-      log(`установка до ${info.patchVersion} не доделана: ${error?.message ?? error}`);
-      return { failed: target, error: String(error?.message ?? error) };
+      log(`установка до ${info.latest ?? info.target} не доделана: ${error?.message ?? error}`);
+      return { failed: info.target, error: String(error?.message ?? error) };
     }
   }
 
@@ -87,26 +89,29 @@ export function createAutoUpdater({ env = process.env, check, install, busy = ()
     const info = await check();
     if (installPending(env)) return finishInstall(info);
     if (!enabled()) return { skipped: "off" };
-    if (!info?.patchTarget) return { skipped: "none" };
+    if (!info?.available) return { skipped: "none" };
+    if (info.rewritten) return { skipped: "rewritten" };
     // Владелец как раз обновляет кнопкой — не мешаем и не считаем это неудачей.
     if (busy()) return { skipped: "busy" };
     const failed = readJsonOrDefault(failFile);
     if (failed && now() - Date.parse(failed.at) < RETRY_AFTER_MS) return { skipped: "failed-recently" };
     // Записка — до установки: после неё сервер перезапускается и сказать будет некому.
-    const notice = { from: info.current, to: info.patchVersion, notes: info.patchNotes ?? "", at: new Date(now()).toISOString() };
-    writeFileAtomic(noticeFile, `${JSON.stringify(notice, null, 2)}\n`);
+    const note = (to) => writeFileAtomic(noticeFile, `${JSON.stringify({ from: info.current, to, notes: info.notes ?? "", at: new Date(now()).toISOString() }, null, 2)}\n`);
+    note(info.latest);
     try {
-      await install(info.patchTarget);
+      const result = await install(info.target);
+      // Номер цели было не узнать заранее — теперь он известен: его назовёт поставленная версия.
+      if (!info.latest) note(result?.to ?? null);
       rmSync(failFile, { force: true });
-      return { installed: info.patchTarget };
+      return { installed: info.target };
     } catch (error) {
       rmSync(noticeFile, { force: true });
       const message = String(error?.message ?? error);
       // Ключ словаря — чтобы панель показала причину на своём языке (messageOf).
       const key = typeof error?.key === "string" ? { key: error.key, params: error.params ?? {} } : {};
-      writeFileAtomic(failFile, `${JSON.stringify({ target: info.patchTarget, version: info.patchVersion, error: message, ...key, at: new Date(now()).toISOString() }, null, 2)}\n`);
-      log(`автообновление до ${info.patchVersion} не встало: ${message}`);
-      return { failed: info.patchTarget, error: message };
+      writeFileAtomic(failFile, `${JSON.stringify({ target: info.target, version: info.latest, from: info.current, error: message, ...key, at: new Date(now()).toISOString() }, null, 2)}\n`);
+      log(`автообновление до ${info.latest ?? info.target} не встало: ${message}`);
+      return { failed: info.target, error: message };
     }
   }
 
@@ -124,7 +129,7 @@ export function createAutoUpdater({ env = process.env, check, install, busy = ()
     /** Установка не закончена — полоса в панели: {error?, key?, params?} или null. */
     installPending: () => installPendingState(env),
     stop() { if (timer) timers.clear(timer); timer = null; },
-    /** Что исправлено последним автообновлением — пока владелец не закрыл. Только уже стоящая версия. */
+    /** Что нового в последнем автообновлении — пока владелец не закрыл. Только уже стоящая версия. */
     notice(current) {
       const n = readJsonOrDefault(noticeFile);
       return n && n.to && current && compareVersions(n.to, current) === 0 ? { from: String(n.from ?? ""), to: String(n.to), notes: String(n.notes ?? ""), at: String(n.at ?? "") } : null;
@@ -132,11 +137,11 @@ export function createAutoUpdater({ env = process.env, check, install, busy = ()
     dismiss() { rmSync(noticeFile, { force: true }); },
     enabled,
     setEnabled(on) { writeFileAtomic(settingsFile, `${JSON.stringify({ auto: on === true }, null, 2)}\n`); return enabled(); },
-    /** Обновление, которое само не встало: { version, error, at, key?, params? } или null. */
+    /** Обновление, которое само не встало: { version — номер или null, target, from — что стояло, error, at, key?, params? } или null. */
     failure() {
       const f = readJsonOrDefault(failFile);
-      if (!f?.version) return null;
-      return { version: String(f.version), at: String(f.at ?? ""), error: String(f.error ?? ""), ...(typeof f.key === "string" ? { key: f.key, params: f.params ?? {} } : {}) };
+      if (!f?.target) return null;
+      return { version: f.version ? String(f.version) : null, target: String(f.target), from: String(f.from ?? ""), at: String(f.at ?? ""), error: String(f.error ?? ""), ...(typeof f.key === "string" ? { key: f.key, params: f.params ?? {} } : {}) };
     },
     exists: () => existsSync(noticeFile),
   };

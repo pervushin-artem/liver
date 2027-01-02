@@ -58,7 +58,7 @@ async function windowCard() {
     const failed = v.state === "failed";
     const option = (on, label) => h("button", { type: "button", "data-window-choice": on ? "new" : "old", "aria-pressed": v.on === on ? "true" : "false",
       disabled: on && failed && !v.on, onclick: v.on === on ? null : choose(on) }, t(label));
-    card.replaceChildren(...[
+    setChildren(card,
       h("h2", {}, t("settings.window.title")),
       h("div", { class: "seg", role: "group", "aria-label": t("settings.window.title") }, option(false, "settings.window.old"), option(true, "settings.window.new")),
       h("p", { class: "muted" }, t("settings.window.text")),
@@ -69,7 +69,7 @@ async function windowCard() {
         try { paint(await api("POST", "/api/window/check", {})); follow(); } catch (error) { toast(error.message, true); paint(v); }
       } }, t("settings.window.check"))) : null,
       failed && v.detail ? techDetails([[t("settings.window.detail"), v.detail]], t("common.details"), "settings:window") : null,
-    ].filter(Boolean));
+    );
   };
   // Ход проверки — разовыми опросами страницы (polls.js): в скрытом окне они ждут возврата.
   const follow = () => LiverPolls.later(1000, async () => {

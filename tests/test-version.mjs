@@ -13,7 +13,7 @@ import { runInNewContext } from "node:vm";
 import test from "node:test";
 
 import { translator } from "../console-core/i18n.mjs";
-import { compareVersions, encodeVersion, formatVersion, isSmallStep, nextVersion, parseVersion, SEMVER_TAG, versionFile } from "../console-core/version.mjs";
+import { compareVersions, encodeVersion, formatVersion, nextVersion, parseVersion, SEMVER_TAG, versionFile } from "../console-core/version.mjs";
 import { windowTitle } from "../desktop/tray-menu.mjs";
 import { appScripts } from "./helpers/page-scripts.mjs";
 import { checkRelease, lastRelease, nextRelease, patchesSinceRelease, releaseDue, writeVersion } from "../tools/next-version.mjs";
@@ -45,15 +45,6 @@ test("сравнение: прежние и новые метки впереме
   const mixed = ["v1.3002.0", "v1.0.0", "v1.3.0", "v2.0.0", "v1.2.1", "v1.3001.0", "v1.1.0", "v1.2.0", "v1.3010.0"];
   assert.deepEqual([...mixed].sort(compareVersions), ["v1.0.0", "v1.1.0", "v1.2.0", "v1.2.1", "v1.3.0", "v1.3001.0", "v1.3002.0", "v1.3010.0", "v2.0.0"]);
   assert.deepEqual([...mixed].sort(compareVersions).map(formatVersion), ["1.0000", "1.1000", "1.2000", "1.2001", "1.3000", "1.3001", "1.3002", "1.3010", "2.0000"]);
-});
-
-test("мелкий шаг: у новых меток — любой внутри старшего номера, у прежних — своя X.Y", () => {
-  assert.equal(isSmallStep("v1.3001.0", "1.3.0"), true, "первый выпуск x.yyyy после 1.3.0 — мелкий");
-  assert.equal(isSmallStep("v1.3005.0", "1.3001.0"), true);
-  assert.equal(isSmallStep("v2.0.0", "1.3005.0"), false, "смена старшего номера — новая версия");
-  assert.equal(isSmallStep("v1.0.2", "1.0.0"), true, "прежние: исправление своей X.Y");
-  assert.equal(isSmallStep("v1.1.0", "1.0.2"), false, "прежние: новая X.Y — версия");
-  assert.equal(isSmallStep("v2.0.1", "2.0.0"), true);
 });
 
 test("следующий номер: последняя метка + 0.0001; меньше 1000 — прежним видом, чтобы читалось так же", () => {
@@ -228,9 +219,8 @@ test("страница показывает версию той же форму�
     assert.equal(page(v), formatVersion(v), `формулы разошлись на ${v}`);
   }
   const ru = translator("ru"), en = translator("en");
-  assert.equal(ru("update.available_patch", { version: page("1.3001.0") }), "Обновление 1.3001");
-  assert.equal(en("update.available_patch", { version: page("1.3001.0") }), "Update 1.3001");
-  assert.equal(ru("update.available_release", { version: page("2.0.0") }), "Вышла версия 2.0000");
+  assert.equal(ru("update.available", { version: page("1.3001.0") }), "Доступна версия 1.3001");
+  assert.equal(en("update.available", { version: page("2.0.0") }), "Version 2.0000 is available");
   // Все показы версий в коде страницы (app-*.js, app.js) — через ver() (formatVersion), а не сырым номером.
   const app = appScripts().map((name) => readFileSync(join(ROOT, "web-panel", "public", name), "utf8")).join("\n");
   assert.doesNotMatch(app, /version: (update|n|result)\??\.[\w.]+\s*[,}]/, "версия показана без formatVersion");

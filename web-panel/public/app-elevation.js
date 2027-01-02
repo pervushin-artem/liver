@@ -48,7 +48,7 @@ async function elevationCard() {
       ? h("div", { class: "actions" }, h("button", { type: "button", "data-act": "elevation-restart", onclick: change(false) }, t("settings.elevation.restart")))
       : null;
   const warn = ["missing", "restart", "no_admin", "off_pending", "unknown"].includes(info.state);
-  card.append(
+  addChildren(card,
     h("h2", {}, t("settings.elevation.title")),
     h("p", {}, t("settings.elevation.text")),
     h("p", { class: "callout" }, t("settings.elevation.risk")),

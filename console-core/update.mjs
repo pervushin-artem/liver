@@ -24,11 +24,8 @@
 //   7. самопроверка нового кода отдельным процессом; прошла — запись удаляется, не прошла — откат
 //      на прежнюю правку (update-restore.mjs), обновление считается несостоявшимся.
 //
-// Мелкие обновления и версии (номера x.yyyy — console-core/version.mjs): мелкое обновление — шаг внутри своего старшего номера
-// (1.3052 → 1.3060), его панель ставит по настройке автообновления и потом говорит, что
-// нового; новая версия (смена старшего номера, 2.0000) — полоса «Вышла версия» и кнопка.
-// checkForUpdate отдаёт обе: patchTarget — последняя правка своего старшего номера, target —
-// вершину main. «Что нового» — строки правок с их номерами и слова меток выпусков.
+// Обновление одно — вершина main, какой бы ни была разница номеров (x.yyyy — console-core/version.mjs).
+// «Что нового» — строки правок с их номерами и слова меток выпусков.
 // Данные агентов (реестр, токены, доступ, роли, переписки) живут вне репозитория
 // (docs/КОНФИГУРАЦИЯ.md) — обновление кода их не касается. Копия настроек — на
 // случай, если новая версия переведёт их в новый формат, а владелец захочет назад.
@@ -50,7 +47,7 @@ import { closeUpdateRecord, leaveUpdateDir, libsDir, newUpdateId, noteProblem, o
 import { exportTree, lockIn, stageLibs, swapLibs } from "./update-libs.mjs";
 import { openProgram, recoverUpdate, waitFor } from "./update-recover.mjs";
 import { GIT_TO_DISK, changedPaths, restoreCommand, restorePrevious } from "./update-restore.mjs";
-import { compareVersions, encodeVersion, formatVersion, isSmallStep, parseVersion, SEMVER_TAG, versionFile } from "./version.mjs";
+import { compareVersions, encodeVersion, formatVersion, parseVersion, SEMVER_TAG, versionFile } from "./version.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 import { consoleHostSupported } from "./platform/consoles.mjs";
 import { nodeChildEnv, npmCommand } from "./platform/programs.mjs";
@@ -165,7 +162,7 @@ const isAncestor = (git, a, b) => git(["merge-base", "--is-ancestor", a, b]).the
  * Метки выпусков, которые есть в истории target и которых нет у HEAD. Фильтры --merged и
  * --no-merged вместе git до 2.29 не понимает (берёт последний), поэтому второй — проверкой предка.
  */
-async function tagsBetween(git, target, format = "%(refname:short)") {
+async function tagsBetween(git, target, format) {
   let lines;
   try { lines = (await git(["tag", "--list", "v*", "--merged", target, `--format=%(refname:short) ${format}`])).split(/\r?\n/).filter(Boolean); } catch { return []; }
   const out = [];
@@ -220,19 +217,16 @@ async function countBetween(git, target) {
 /**
  * Есть ли новая версия. fetch — false в тестах и при частом опросе. Обновления — правки ветки
  * main на GitHub (UPDATE_REF); её у копии нет — самая новая метка выпуска. Новое ли —
- * решает история git (цель не в прошлом этой копии), а не номера: номера — для показа и для
- * выбора «мелкое или новая версия». Возвращает {supported, current, latest, available, notes,
- * count, target, kind, rewritten, patchTarget, patchVersion, patchNotes, patchCount}: target —
- * правка (sha), на которую обновляться; kind — patch (мелкое, в своём старшем номере: кнопкой или
- * само) или release (новый старший номер, только кнопкой); при release patchTarget — последняя
- * правка своего старшего номера, если она новее стоящей. latest — null, если номер цели не
- * узнать (её история без меток): обновление всё равно есть, только кнопкой. rewritten — main на
- * GitHub переписали (сдвинули назад или заменили историю), а своих правок у копии нет
- * (noOwnCommits): обновление ставит его вершину поверх, только кнопкой. Не клон — supported:
+ * решает история git (цель не в прошлом этой копии), а не номера: номера — для показа. Возвращает
+ * {supported, current, latest, available, notes, count, target, rewritten}: target — правка (sha),
+ * на которую обновляться; latest — её номер или null, если его не узнать (история цели без меток):
+ * обновление всё равно есть. rewritten — main на GitHub переписали (сдвинули назад или заменили
+ * историю), а своих правок у копии нет (noOwnCommits): обновление ставит его вершину поверх, но
+ * автообновлением — никогда (web-panel/auto-update.mjs). Не клон — supported:
  * false и problem, если .git есть, но git его не читает. fetch не прошёл — бросает (fetchUpdates).
  */
 export async function checkForUpdate({ root = REPO_ROOT, git = defaultGit(root), fetch = true, proxyEnv = () => gitProxyEnv({ git }) } = {}) {
-  const none = { latest: null, available: false, notes: "", count: 0, target: null, kind: null, rewritten: false, patchTarget: null, patchVersion: null, patchNotes: "", patchCount: 0 };
+  const none = { latest: null, available: false, notes: "", count: 0, target: null, rewritten: false };
   const install = await gitInstallState(root, git);
   if (!install.ok) return { supported: false, current: currentVersion(root), ...none, ...(install.problem ? { problem: install.problem } : {}) };
   if (fetch) await fetchUpdates(git, await proxyEnv());
@@ -248,28 +242,11 @@ export async function checkForUpdate({ root = REPO_ROOT, git = defaultGit(root),
   if (target === (await commitOf("HEAD"))) return { supported: true, current, ...none, latest };
   const behind = await isAncestor(git, target, "HEAD");   // цель уже в истории копии
   const onTop = await isAncestor(git, "HEAD", target);     // цель продолжает историю копии
-  if (!onTop && await rewrittenUpdate(git, target)) {
-    const notes = behind ? "" : await notesBetween(git, target, latest);
-    return { supported: true, current, latest, available: true, notes, count: behind ? 0 : await countBetween(git, target), target, kind: "release", rewritten: true, patchTarget: null, patchVersion: null, patchNotes: "", patchCount: 0 };
-  }
+  const rewritten = !onTop && await rewrittenUpdate(git, target);
   // Цель уже в истории копии (стоит она или новее) — обновлять нечем, какие бы ни были номера.
-  if (behind) return { supported: true, current, ...none, latest };
-  // Номер цели не узнать — обновление есть, но только кнопкой (мелкое оно или нет, неизвестно).
-  const kind = latest && isSmallStep(latest, current) ? "patch" : "release";
-  let patchTarget = kind === "patch" ? target : null;
-  if (kind === "release" && latest) {
-    // Последняя правка своего старшего номера — та, что перед первой меткой нового.
-    const tags = (await tagsBetween(git, target)).filter((t) => !isSmallStep(t, current)).sort(compareVersions);
-    const before = tags[0] ? await commitOf(`${tags[0]}^`) : null;
-    const version = before ? await versionOfRef(git, before) : null;
-    if (version && isSmallStep(version, current) && !(await isAncestor(git, before, "HEAD")) && await isAncestor(git, "HEAD", before)) patchTarget = before;
-  }
-  const patchVersion = patchTarget ? await versionOfRef(git, patchTarget) : null;
-  const patchNotes = patchTarget ? await notesBetween(git, patchTarget, patchVersion) : "";
-  const patchCount = patchTarget ? await countBetween(git, patchTarget) : 0;
-  const notes = patchTarget === target ? patchNotes : await notesBetween(git, target, latest);
-  const count = patchTarget === target ? patchCount : await countBetween(git, target);
-  return { supported: true, current, latest, available: true, notes, count, target, kind, rewritten: false, patchTarget, patchVersion, patchNotes, patchCount };
+  if (behind && !rewritten) return { supported: true, current, ...none, latest };
+  // После сдвига main назад цель — в прошлом копии: нового в ней нет, HEAD..цель пуст.
+  return { supported: true, current, latest, available: true, notes: await notesBetween(git, target, latest), count: await countBetween(git, target), target, rewritten };
 }
 
 /** Цель — вершина ветки обновлений, а копия на ней не продолжается, но своих правок у неё нет. */

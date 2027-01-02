@@ -51,17 +51,6 @@ export function encodeVersion(major, value) {
 }
 
 /**
- * Мелкое ли обновление с current до tag. Новая метка — любой шаг внутри своего X; прежняя —
- * только своя X.Y (1.1.3 после 1.1.0 — да, 1.2.0 после 1.1.9 — нет).
- */
-export function isSmallStep(tag, current) {
-  const t = parseVersion(tag), c = parseVersion(current);
-  if (t.major !== c.major) return false;
-  if (t.newStyle) return true;
-  return !c.newStyle && t.minor === c.minor;
-}
-
-/**
  * Следующий номер выпуска: +0.0001 после номера правки after (код сейчас; сам выпуск — ещё одна
  * правка, code-version.mjs) или после самой новой метки из tags, что больше; major — следующий
  * старший номер (X+1.0000). Ни того ни другого — после 1.3000. Возвращает метку "v1.3053.0".

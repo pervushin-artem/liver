@@ -151,7 +151,7 @@ async function render() {
     else if (path.startsWith("/agent/")) content = await viewAgent(decodeURIComponent(path.slice(7)));
     else content = viewDashboard();
     if (seq !== renderSeq) return;
-    $view.replaceChildren(...content.flat().filter(Boolean));
+    setChildren($view, content);
     setPageClasses(path);
     if (path === "/") updateDashboard();
     memoryPoll.wake();

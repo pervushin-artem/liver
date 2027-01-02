@@ -315,9 +315,9 @@ test("откат возвращает и Electron прежней версии, �
 
 const noop = { selfCheck: async () => {} };
 
-// Каждая правка main — +0.0001 и приходит кнопкой «Обновление»;
+// Каждая правка main — +0.0001 и приходит обновлением;
 // установщики — только с меток выпусков, а номер выпуска продолжает тот же счёт.
-test("мелкие обновления — каждая правка main: номер +0.0001, «что нового» — строки с номерами", async () => {
+test("обновление — каждая правка main: номер +0.0001, «что нового» — строки с номерами", async () => {
   const f = fixture();
   try {
     f.release("1.3002.0", "Выпуск 1.3002");
@@ -326,10 +326,9 @@ test("мелкие обновления — каждая правка main: но
     f.commit("fix: видео");
     const head = f.commit("fix: голос");
     let info = await checkForUpdate({ root: f.install });
-    assert.deepEqual([info.current, info.latest, info.kind, info.target, info.patchTarget, info.patchVersion, info.count],
-      ["1.3002.0", "1.3004.0", "patch", head, head, "1.3004.0", 2]);
+    assert.deepEqual([info.current, info.latest, info.target, info.rewritten, info.count],
+      ["1.3002.0", "1.3004.0", head, false, 2]);
     assert.equal(info.notes, "1.3004 — fix: голос\n1.3003 — fix: видео");
-    assert.equal(info.patchNotes, info.notes);
     const result = await applyUpdate(info.target, { env: f.env, root: f.install, ...noop });
     assert.deepEqual([result.from, result.to, currentVersion(f.install)], ["1.3002.0", "1.3004.0", "1.3004.0"], "номер после обновления — новый");
     assert.equal(git(f.install, "symbolic-ref", "--short", "HEAD"), "main");
@@ -337,7 +336,7 @@ test("мелкие обновления — каждая правка main: но
     // Выпуск — правка, которая вписывает свой номер (1.3005), и метка на ней: счёт не сбивается.
     f.release("1.3005.0", "Что нового: быстрее");
     info = await checkForUpdate({ root: f.install });
-    assert.deepEqual([info.latest, info.kind, info.count], ["1.3005.0", "patch", 1]);
+    assert.deepEqual([info.latest, info.count], ["1.3005.0", 1]);
     assert.equal(info.notes, "1.3005 — 1.3005.0\nЧто нового: быстрее", "слова метки выпуска — под её строкой");
     f.commit("fix: окна");
     info = await checkForUpdate({ root: f.install });
@@ -345,28 +344,22 @@ test("мелкие обновления — каждая правка main: но
   } finally { f.cleanup(); }
 });
 
-test("новая версия (2.0000) — кнопкой; мелкое своего номера — последняя правка перед ней", async () => {
+test("смена старшего номера (2.0000) — такое же обновление: сразу до вершины main, «что нового» — с обоими номерами", async () => {
   const f = fixture();
   try {
     f.release("1.3002.0", "Выпуск 1.3002");
     await checkForUpdate({ root: f.install });
     await applyUpdate("v1.3002.0", { env: f.env, root: f.install, ...noop });
-    const last = f.commit("fix: последняя первой версии");
+    f.commit("fix: последняя первой версии");
     f.release("2.0.0", "Вторая версия");
     const top = f.commit("fix: вторая");
-    let info = await checkForUpdate({ root: f.install });
-    assert.deepEqual([info.latest, info.kind, info.target, info.patchTarget, info.patchVersion, info.patchCount],
-      ["2.0.1", "release", top, last, "1.3003.0", 1]);
-    assert.equal(info.patchNotes, "1.3003 — fix: последняя первой версии");
+    const info = await checkForUpdate({ root: f.install });
+    assert.deepEqual([info.latest, info.target, info.count], ["2.0.1", top, 3]);
     assert.match(info.notes, /^2\.0001 — fix: вторая\n2\.0000 — 2\.0\.0\nВторая версия\n1\.3003 — fix: последняя/);
-    await applyUpdate(info.patchTarget, { env: f.env, root: f.install, ...noop });
-    assert.equal(currentVersion(f.install), "1.3003.0");
-    info = await checkForUpdate({ root: f.install, fetch: false });
-    assert.deepEqual([info.kind, info.patchTarget], ["release", null], "мелких первой версии больше нет");
-    await assert.rejects(applyUpdate("v1.3002.0", { env: f.env, root: f.install, ...noop }),
-      (e) => e.key === "update.not_newer" && e.params.tag === "1.3002" && e.params.current === "1.3003");
     await applyUpdate(info.target, { env: f.env, root: f.install, ...noop });
     assert.equal(currentVersion(f.install), "2.0.1");
+    await assert.rejects(applyUpdate("v1.3002.0", { env: f.env, root: f.install, ...noop }),
+      (e) => e.key === "update.not_newer" && e.params.tag === "1.3002" && e.params.current === "2.0001");
   } finally { f.cleanup(); }
 });
 
@@ -626,7 +619,7 @@ test("main сдвинули назад: копия без своих право�
     git(f.work, "reset", "-q", "--hard", f.first);
     f.force();
     const info = await checkForUpdate({ root: f.install });
-    assert.deepEqual([info.available, info.rewritten, info.target, info.kind, info.patchTarget], [true, true, f.first, "release", null], "только кнопкой");
+    assert.deepEqual([info.available, info.rewritten, info.target, info.notes, info.count], [true, true, f.first, "", 0]);
     const result = await applyUpdate(info.target, stubs(f));
     assert.equal(git(f.install, "rev-parse", "HEAD"), f.first);
     assert.equal(git(f.install, "symbolic-ref", "--short", "HEAD"), "main");
@@ -665,14 +658,14 @@ test("main переписали заново: копия без своих пр�
   } finally { g.cleanup(); }
 });
 
-test("номер цели не узнать — обновление всё равно есть (кнопкой), а не «последняя версия»", async () => {
+test("номер цели не узнать — обновление всё равно есть, а не «последняя версия»", async () => {
   const f = fixture();
   try {
     const sha = f.commit("правка");
     // describe цели не отвечает (её история без меток): номера нет.
     const blind = brokenGit(f, (args) => { if (args[0] === "describe" && args.at(-1) !== "HEAD") throw new Error("No names found"); });
     const info = await checkForUpdate({ root: f.install, git: blind });
-    assert.deepEqual([info.available, info.latest, info.target, info.kind, info.patchTarget], [true, null, sha, "release", null]);
+    assert.deepEqual([info.available, info.latest, info.target, info.rewritten], [true, null, sha, false]);
     assert.match(info.notes, /^правка$/m, "строки правок без номеров");
     const result = await applyUpdate(sha, { ...stubs(f), git: blind });
     assert.equal(git(f.install, "rev-parse", "HEAD"), sha);

@@ -15,6 +15,7 @@ import { engineTableForPage } from "../console-core/engines.mjs";
 import { translator } from "../console-core/i18n.mjs";
 import { computeNext, scheduleFromInput, validateSchedule } from "../console-core/timers.mjs";
 import { nextRun, zonedParts } from "../console-core/cron-schedule.mjs";
+import { nativeEmptyChildren } from "./helpers/native-children.mjs";
 import { appScripts, pageScripts } from "./helpers/page-scripts.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -682,7 +683,7 @@ test("действия чата «сессии на чат»: одни на ст
   const app = read("web-panel/public/app-overview.js");
   assert.match(app, /function chatButtons\(agentKey, chat\) \{\s*return AgentDash\.chatActions\(chat\)\.map\(\(a\) => actionButton\(a\.id, agentKey, \{ value: chat\.key,/, "страница и таблица — из общего списка");
   const card = read("web-panel/public/card.js").replace(/\/\/.*$/gm, "");
-  assert.match(card, /chatActs\.replaceChildren\(\.\.\.chatButtons\(row\.entry\.key, item\)\)/, "карточка — те же кнопки и запросы");
+  assert.match(card, /setChildren\(chatActs, \.\.\.chatButtons\(row\.entry\.key, item\)\)/, "карточка — те же кнопки и запросы");
   assert.match(card, /const key = sel\.chat \|\| chat\?\.current \|\| "";/, "для показанного чата");
   assert.match(card, /fleet\?\.supervisor\.running/, "без службы кнопок нет, как на странице");
   assert.match(read("web-panel/public/chatview.js"), /onShow\?\.\(current\)/, "окно чатов сообщает показанный чат");
@@ -846,7 +847,7 @@ test("перезапуск: новый сервер не ответил за 45 
 test("страница: после POST /api/restart и обновления ждёт новый сервер, без него — ясная ошибка", () => {
   const app = read("web-panel/public/app-lifecycle.js");
   assert.match(app, /await api\("POST", "\/api\/restart"\);\s*toast\(t\("dash\.outdated_restarting"\)\);\s*watchRestart\(/);
-  assert.match(app, /watchRestart\(oldBoot\?\.boot \?\? null\)/, "и после обновления");
+  assert.match(app, /watchRestart\(oldBoot\?\.boot \?\? null, ver\(result\.to\)\)/, "и после обновления");
   assert.match(app, /if \(IN_LIVER_APP\) location\.assign\("\/liver-restarted"\); else location\.reload\(\);/, "новый сервер — вход заново, в программе — без защиты от частых входов");
   assert.match(app, /t\(IN_LIVER_APP \? "dash\.restart_failed" : "dash\.restart_failed_browser"/);
 });
@@ -1152,6 +1153,31 @@ test("страница: разметка — только через h(), ни �
     assert.equal(htmlSinks(bad).length, 1, bad);
   }
   assert.deepEqual(htmlSinks("if (old.outerHTML === next.outerHTML) return false;\n// el.innerHTML = x"), []);
+});
+
+test("страница: родной append, prepend и replaceChildren — только с детьми, которые не бывают пустыми; остальное — addChildren и setChildren", () => {
+  for (const file of pageScripts()) assert.deepEqual(nativeEmptyChildren(read(`web-panel/public/${file}`)), [], `${file}: пустой ребёнок напечатался бы словом null`);
+  // Негатив-контроль: каждая форма, где ребёнок бывает пустым, ловится; очевидные дети — нет.
+  for (const bad of ["el.append(null);", "el.append(a ? h('p') : null);", "el.append(h('p'), x && h('p'));", "el.append(...list);", "el.replaceChildren(make());", "el.prepend(undefined);",
+    "const fix = on ? h('p') : null;\ncard.append(h('h2'),\n  fix);", "let b = h('p');\nb = null;\nel.append(b);", "function f(note) { el.append(note); }", "el.append(...rows.map((x) => x.ok && h('p')));"]) {
+    assert.equal(nativeEmptyChildren(bad).length, 1, bad);
+  }
+  for (const good of ["el.append(h('p', {}, a ? b : null), icon('x'), 'text');", "el.replaceChildren();", "const d = h('p', {});\ndocument.body.append(d);", "el.append(...rows.map((x) => h('li', {}, x)));", "addChildren(el, null);"]) {
+    assert.deepEqual(nativeEmptyChildren(good), [], good);
+  }
+});
+
+test("страница: addChildren, setChildren и h пропускают пустое и раскрывают вложенные списки", () => {
+  const made = () => ({ kids: [], append(...c) { this.kids.push(...c); }, replaceChildren(...c) { this.kids = c; }, setAttribute() {}, addEventListener() {} });
+  const sandbox = { document: { getElementById: () => null, createElement: made } };
+  runInNewContext(`${read("web-panel/public/app-dom.js")}\nglobalThis.out = { h, addChildren, setChildren };`, sandbox);
+  const { h, addChildren, setChildren } = sandbox.out;
+  const el = made();
+  addChildren(el, "a", null, undefined, false, [0, [null, "b"]]);
+  assert.deepEqual([...el.kids], ["a", 0, "b"]);
+  setChildren(el, null, "c");
+  assert.deepEqual([...el.kids], ["c"]);
+  assert.deepEqual([...h("p", {}, null, ["d", false]).kids], ["d"]);
 });
 
 // «Посчитано N мин назад» на странице «Место» тикает на месте: часы страницы обновляют подпись

@@ -34,7 +34,7 @@ function openPauseDialog() {
   const program = h("input", { type: "text", class: "pause-input", maxlength: "64", placeholder: t("pause.web.program_placeholder") });
   const error = h("p", { class: "callout danger", hidden: true });
   const choices = h("div", { class: "choices" });
-  const paint = () => choices.replaceChildren(
+  const paint = () => setChildren(choices,
     choice({ selected: mode === "manual", title: t("pause.web.choose_manual"), onpick: () => { mode = "manual"; paint(); } }),
     choice({ selected: mode === "until", title: t("pause.web.choose_until"), extra: mode === "until" ? until : null, onpick: () => { mode = "until"; paint(); } }),
     choice({ selected: mode === "program", title: t("pause.web.choose_program"), extra: mode === "program" ? program : null, onpick: () => { mode = "program"; paint(); program.focus(); } }));

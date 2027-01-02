@@ -83,7 +83,7 @@ function openEnrollDialog() {
   const dialog = h("dialog", { class: "log-dialog enroll-dialog", "aria-labelledby": "enroll-title" });
   const draw = () => {
     if (state.guard?.enrolled) { dialog.close(); return; }
-    dialog.replaceChildren(
+    setChildren(dialog,
       h("div", { class: "log-head" }, h("h2", { id: "enroll-title" }, t("onboard.guard.title")),
         h("button", { class: "small", type: "button", onclick: () => dialog.close() }, t("common.close"))),
       h("p", { class: "muted" }, t("onboard.guard.text")),

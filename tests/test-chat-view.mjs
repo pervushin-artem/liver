@@ -313,7 +313,7 @@ function loadChatView(answers) {
   const h = (tag, attrs, ...children) => { const el = new El(tag, attrs ?? {}); el.append(...children); return el; };
   const store = new Map();
   const sandbox = {
-    h, t: (key) => key, clock: () => "", ago: () => "", statusBadge: () => "", chatTitle: (c) => c.key,
+    h, addChildren: (el, ...c) => el.append(...c), t: (key) => key, clock: () => "", ago: () => "", statusBadge: () => "", chatTitle: (c) => c.key,
     api: async (method, path) => answers(path),
     localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) },
     // Опрос страницы (polls.js) не тикает: тест зовёт выбор сам.

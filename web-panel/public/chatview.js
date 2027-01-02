@@ -65,7 +65,7 @@
     function paintEntries(entries, replace) {
       const atBottom = rows.scrollHeight - rows.scrollTop - rows.clientHeight < 40;
       if (replace) rows.replaceChildren();
-      rows.append(...entries.map(row));
+      addChildren(rows, ...entries.map(row));
       while (rows.childElementCount > MAX_ROWS) rows.firstElementChild.remove();
       if (replace || atBottom) rows.scrollTop = rows.scrollHeight;
     }

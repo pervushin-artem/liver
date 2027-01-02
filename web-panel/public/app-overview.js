@@ -410,8 +410,8 @@ function updateDashboard() {
   if (!plan.show) { onboardingEl = null; onboardingSig = ""; }
   if (state.outdated) {
     // Что именно перезапустится (сервер и фоновая служба) — в подсказке: человеку хватает «перезапустите Liver».
-    notes.push(cachedNote("outdated", () => h("div", { class: "callout banner", "data-note": "outdated" },
-      h("div", { class: "banner-text", title: t("dash.outdated_tooltip") }, h("strong", {}, t("dash.outdated_title")), h("span", {}, t("dash.outdated_text"))),
+    notes.push(cachedNote(`outdated:${state.outdated}`, () => h("div", { class: "callout banner", "data-note": "outdated" },
+      h("div", { class: "banner-text", title: t("dash.outdated_tooltip") }, h("strong", {}, t("dash.outdated_title", { version: state.outdated })), h("span", {}, t("dash.outdated_text"))),
       h("button", { class: "btn primary", type: "button", title: t("dash.outdated_tooltip"), onclick: async (e) => {
         const button = e.currentTarget;
         button.disabled = true;
@@ -425,10 +425,10 @@ function updateDashboard() {
   // Те же узлы не переставляются: иначе поле ввода в «Первых шагах» теряло бы фокус на каждом опросе.
   const notesEl = document.getElementById("dash-notes");
   const noteList = notes.filter(Boolean);
-  if (noteList.length !== notesEl.children.length || noteList.some((n, i) => notesEl.children[i] !== n)) notesEl.replaceChildren(...noteList);
-  document.getElementById("dash-counts").replaceChildren(countsBar(rows, attentionKeys), awakeToggle(rows));
+  if (noteList.length !== notesEl.children.length || noteList.some((n, i) => notesEl.children[i] !== n)) setChildren(notesEl, ...noteList);
+  setChildren(document.getElementById("dash-counts"), countsBar(rows, attentionKeys), awakeToggle(rows));
   fillMemoryTotal(document.getElementById("dash-mem"));
-  document.getElementById("dash-attn").replaceChildren(...[attentionStrip(items, rows)].filter(Boolean));
+  setChildren(document.getElementById("dash-attn"), attentionStrip(items, rows));
 
   const groups = dashGroups(rows);
   const sel = document.getElementById("dash-project");
@@ -453,7 +453,7 @@ function updateDashboard() {
     body.push(h("section", { class: `pgrp${collapsed ? " collapsed" : ""}`, role: "rowgroup", "aria-label": t("dash.group.aria", { name: group.name }) }, ...inner));
   }
   if (!body.length && rows.length) body.push(h("div", { class: "empty-row" }, t("dash.no_match")));
-  document.getElementById("dash-body").replaceChildren(...body);
+  setChildren(document.getElementById("dash-body"), ...body);
   // Карточка выбранного агента — по тому же снимку: состояние, плашка «нужно решение», чаты.
   window.LiverCard?.refresh();
 }

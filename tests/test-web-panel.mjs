@@ -220,7 +220,7 @@ test("файлы обновились без перезапуска: серве�
     writeFileSync(join(dir, "app.js"), "код 1");
     await withPanel(async ({ port }) => {
       const s = await login(port);
-      assert.equal((await s.get("/api/state")).json.outdated, false);
+      assert.equal((await s.get("/api/state")).json.outdated, null);
       writeFileSync(join(dir, "index.html"), "страница 2");
       writeFileSync(join(dir, "new.js"), "новый файл");
       rmSync(join(dir, "app.js"));
@@ -228,7 +228,7 @@ test("файлы обновились без перезапуска: серве�
       assert.equal((await s.get("/")).text, "страница 1");
       assert.equal((await s.get("/app.js")).text, "код 1");
       assert.equal((await s.get("/new.js")).status, 404);
-      assert.equal((await s.get("/api/state")).json.outdated, true);
+      assert.equal((await s.get("/api/state")).json.outdated, formatVersion(currentVersion()), "номер версии на диске");
     }, { publicDir: dir, codeChanged: () => changed });
   } finally { removeTestDir(dir); }
 });

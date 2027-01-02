@@ -27,6 +27,8 @@ const RETRY_MS = 5_000;
  * «Установлена новая версия Liver» (outdated); после перезапуска — новый.
  */
 export const RUNNING_VERSION = currentVersion(ROOT);
+/** Номер версии на диске — её панель включит после перезапуска. */
+export const diskVersion = () => currentVersion(ROOT);
 
 /** Файлы страницы в памяти: Map(имя → содержимое). */
 export function readAssets(dir) {

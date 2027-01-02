@@ -526,7 +526,7 @@
     const agentId = c.info.id, chat = sel.chat;
     feed = window.AgentActivity.create({ agentId, chat, onUpdate: () => { paintBar(); announce(); },
       onOpenChat: (key) => window.LiverCard?.openChat(agentId, key) });
-    feedBox.replaceChildren(feed.el);
+    setChildren(feedBox, feed.el);
     feed.poll();
   }
   /** Что показывает лента сейчас — карточке агента: { agent, chat, now, state, entries } или null. */
@@ -610,10 +610,10 @@
     // Без выбранного агента разворачивать нечего: кнопки нет.
     const toggle = host || !(c.info || c.special) ? null : h("button", { type: "button", class: "small term-toggle", "data-act": "toggle", "aria-expanded": pressed(opened), "aria-label": t(opened ? "drawer.collapse" : "drawer.expand"), onclick: () => setOpen(!opened) },
       icon("chevron", 14), h("span", { class: "term-toggle-label" }, t(opened ? "drawer.collapse" : "drawer.expand")));
-    bar.replaceChildren(...[
+    setChildren(bar,
       h("span", { class: `term-mark${c.info || c.special ? " on" : ""}`, "aria-hidden": "true" }), icon("terminal", 15), title,
       views, summary, h("span", { class: "grow" }), sizes, toggle,
-    ].filter(Boolean));
+    );
   }
 
   let footSig = "";
@@ -732,7 +732,7 @@
     hostShown = nextShown;
     if (next === host) { paint(); return; }
     host = next;
-    if (host) host.append(dock); else spot.after(dock);
+    if (host) addChildren(host, dock); else spot.after(dock);
     barSig = "";
     footSig = "";
     paint();

@@ -55,7 +55,7 @@
   // Действия чата над его разговором («сессия на чат»).
   const chatActs = h("div", { class: "ac-chat-acts", "data-sec": "chat-actions", hidden: true });
   let chatActsSig = "";
-  el.append(head, tabsEl, ...Object.values(panels));
+  addChildren(el, head, tabsEl, ...Object.values(panels));
   el.setAttribute("aria-labelledby", "ac-title");
 
   const rowOf = (id) => (typeof state === "object" && state && id ? dashRows().find((r) => r.registry && r.id === id) ?? null : null);
@@ -320,14 +320,14 @@
     const writing = chats.filter((c) => !(c.queue > 0)).sort((x, y) => String(y.lastActivity ?? "").localeCompare(String(x.lastActivity ?? "")));
     // Плашка решения уже говорит, что случилось (лимит, сбой): «Сейчас» её не повторяет.
     const nowRepeats = item && (!a?.text || a.kind === "limit" || a.kind === "error");
-    panels.overview.replaceChildren(...[
+    setChildren(panels.overview,
       item ? noticeBlock(item, row) : null,
       nowRepeats ? null : nowBlock(row),
       chatList(t("card.waiting"), waiting, row),
       chatList(t("card.writing"), writing, row),
       facts(row),
       probeBlock(row),
-    ].filter(Boolean));
+    );
   }
 
   // --- «Переписка» ---------------------------------------------------------------------------
@@ -357,10 +357,10 @@
       chatFor = key;
       if (view === "chats") {
         chat = window.ChatView.create({ agentId: row.id, selected: sel.chat, onSelect: (k) => window.LiverSelection?.select(row.id, { chat: k }), onShow: () => paintChatActs(), actions: chatActs });
-        panels.chat.replaceChildren(chat.el);
+        setChildren(panels.chat, chat.el);
       } else {
         chat = window.AgentActivity.create({ agentId: row.id, kinds: ["in", "out"], emptyKey: "card.messages_empty" });
-        panels.chat.replaceChildren(h("p", { class: "hint ac-chat-hint" }, t("card.messages_hint")), chat.el);
+        setChildren(panels.chat, h("p", { class: "hint ac-chat-hint" }, t("card.messages_hint")), chat.el);
       }
     }
     if (view === "chats") {
@@ -391,7 +391,7 @@
     chatActs.setAttribute("aria-label", t("card.chat_actions"));
     chatActs.setAttribute("role", "group");
     chatActs.dataset.chat = item.key;
-    chatActs.replaceChildren(...chatButtons(row.entry.key, item));
+    setChildren(chatActs, ...chatButtons(row.entry.key, item));
   }
 
   // --- «Таймеры» ------------------------------------------------------------------------------
@@ -416,11 +416,11 @@
     const redraw = () => loadTimers(rowOf(row.id) ?? row, true);
     const list = timers?.timers ?? [];
     const alive = timers?.daemon?.alive !== false;
-    panels.timers.replaceChildren(...[
+    setChildren(panels.timers,
       timers && !alive ? daemonDownNote("timer.daemon_down_card") : null,
       list.length ? timerList(list, { compact: true, daemonAlive: alive, redraw }) : h("p", { class: "hint" }, t("timer.none")),
       h("div", { class: "actions" }, newTimerButton(() => openTimerDialog({ agentId: row.id, onDone: redraw }), { small: true })),
-    ].filter(Boolean));
+    );
   }
 
   // --- «История» -------------------------------------------------------------------------
@@ -463,7 +463,7 @@
     if (!history?.loaded && !history?.error) { panels.history.replaceChildren(h("p", { class: "hint" }, t("card.history_loading"))); return; }
     const row = rowOf(history.agent);
     const list = history.entries;
-    panels.history.replaceChildren(...[
+    setChildren(panels.history,
       h("p", { class: "hint ac-hist-hint" }, t("card.history_hint")),
       history.error ? h("div", { class: "callout danger" }, history.error) : null,
       list.length ? h("ol", { class: "ac-hist-list" }, list.map((e) => h("li", { class: `ac-hist${e.tone ? ` ${e.tone}` : ""}`, "data-kind": e.kind },
@@ -472,7 +472,7 @@
         : history.loaded ? h("p", { class: "hint" }, t("card.history_empty")) : null,
       history.more && row ? h("div", { class: "actions" }, h("button", { type: "button", class: "small", "data-act": "history-more",
         onclick: (ev) => { ev.currentTarget.disabled = true; loadHistory(row, { more: true }); } }, t("card.history_more"))) : null,
-    ].filter(Boolean));
+    );
   }
 
   /** Перерисовать по свежему снимку (опрос статуса и реестра — app-state.js, app.js). */

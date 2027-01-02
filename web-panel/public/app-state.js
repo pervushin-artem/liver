@@ -94,7 +94,7 @@ function meter(label, window) {
  */
 function renderUsage() {
   const el = document.getElementById("usage");
-  el.replaceChildren(...usageBoxes());
+  setChildren(el, ...usageBoxes());
   el.hidden = el.childElementCount === 0;
 }
 
@@ -113,8 +113,8 @@ function usageBoxes() {
       box.append(h("button", { type: "button", class: "small primary connect", disabled: acc.loginPending, onclick: () => connectAccount(kind, () => { if ((location.hash.slice(1) || "/").startsWith("/new-agent")) render(); }) },
         acc.loginPending ? t("account.waiting_login") : t("account.connect")));
     } else if (acc.usage && (acc.usage.five_hour || acc.usage.seven_day)) {
-      box.append(...[meter(t("usage.five_hours"), acc.usage.five_hour), meter(t("usage.week"), acc.usage.seven_day),
-        acc.usage.stale ? h("span", { class: "dim", title: t("usage.stale_title") }, t("usage.snapshot_ago", { count: acc.usage.age_minutes })) : null].filter(Boolean));
+      addChildren(box, meter(t("usage.five_hours"), acc.usage.five_hour), meter(t("usage.week"), acc.usage.seven_day),
+        acc.usage.stale ? h("span", { class: "dim", title: t("usage.stale_title") }, t("usage.snapshot_ago", { count: acc.usage.age_minutes })) : null);
     } else {
       const plan = acc.plan ? planName(acc.plan) : "";
       box.append(h("span", { class: "dim", title: t("usage.no_limit_yet") }, plan ? t("account.header_plan", { plan }) : t("account.connected")));
@@ -134,7 +134,7 @@ function renderSupervisorInfo() {
   const sup = fleet?.supervisor;
   if (!sup || sup.running) { el.replaceChildren(); el.hidden = true; return; }
   el.hidden = false;
-  el.replaceChildren(h("span", { class: "lbl" }, t("sup.label")),
+  setChildren(el, h("span", { class: "lbl" }, t("sup.label")),
     sup.starting ? h("span", { class: "dim" }, t("sup.going_up")) : sup.moving ? h("span", { class: "dim" }, t("sup.moving")) : h("span", { class: "bad" }, t("sup.down")));
 }
 

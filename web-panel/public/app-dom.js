@@ -17,10 +17,20 @@ function h(tag, attrs = {}, ...children) {
     else if (key === "checked" || key === "selected") el[key] = Boolean(value);
     else el.setAttribute(key, value === true ? "" : value);
   }
-  for (const child of children.flat(Infinity)) {
-    if (child === null || child === undefined || child === false) continue;
-    el.append(child instanceof Node ? child : document.createTextNode(String(child)));
-  }
+  return addChildren(el, children);
+}
+
+// Родной append напечатал бы null и false словами. Ребёнок бывает пустым — только через эти две
+// (tests/test-web-dash.mjs); списки детей, в том числе вложенные, раскрываются.
+const present = (children) => children.flat(Infinity).filter((child) => child !== null && child !== undefined && child !== false);
+/** Добавить детей; пустое пропускается. */
+function addChildren(el, ...children) {
+  el.append(...present(children));
+  return el;
+}
+/** Заменить всех детей; пустое пропускается. */
+function setChildren(el, ...children) {
+  el.replaceChildren(...present(children));
   return el;
 }
 
@@ -62,9 +72,9 @@ function icon(name, size = 16) {
   const svg = document.createElementNS(NS, "svg");
   for (const [k, v] of Object.entries({ width: size, height: size, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "stroke-width": 1.5, "stroke-linecap": "round", "aria-hidden": "true" })) svg.setAttribute(k, v);
   for (const [tag, attrs] of ICONS[name] ?? []) {
-    const el = document.createElementNS(NS, tag);
-    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
-    svg.append(el);
+    const shape = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) shape.setAttribute(k, v);
+    svg.append(shape);
   }
   return svg;
 }

@@ -31,7 +31,7 @@ function scenario(lang, width) {
   const T = {
     colModel: tr("dash.col.model"), hideSleeping: tr("dash.awake_only"), attention: tr("dash.filter_attention"),
     noBot: tr("dash.warn.no_token"), connectBot: tr("dash.connect_bot"), protect: tr("dash.no_2fa_button"),
-    showQr: tr("onboard.guard.show_qr"), forDevs: tr("common.for_developers"), outdated: tr("dash.outdated_restart"),
+    showQr: tr("onboard.guard.show_qr"), forDevs: tr("common.for_developers"), outdated: tr("dash.outdated_restart"), available: tr("update.available", { version: "2.0003" }),
     nowBelow: tr("card.now_below"), details: tr("common.details"), wizardText: tr("wizard.engine.text"),
     plan: tr("account.header_plan", { plan: "Max" }), wake: "wake", fromReserve: tr("agent.live.from_reserve"),
   };
@@ -87,6 +87,7 @@ function scenario(lang, width) {
       const outdated = document.querySelector('[data-note="outdated"]');
       if (!outdated) fail("нет плашки новой версии");
       else {
+        if (!state.outdated || !outdated.querySelector("strong").textContent.includes(state.outdated)) fail("плашка не называет номер новой версии: " + outdated.textContent);
         const btn = outdated.querySelector("button");
         if (!btn || btn.textContent !== T.outdated) fail("кнопка плашки: " + (btn && btn.textContent));
         else if (!${sheet} && btn.getBoundingClientRect().left < outdated.getBoundingClientRect().left + outdated.getBoundingClientRect().width / 2) fail("кнопка плашки не справа");
@@ -120,14 +121,25 @@ function scenario(lang, width) {
       await shot("enroll");
       enroll.close();
       // Окна обновления и остановки: ни «null», ни «undefined».
-      update = { available: true, kind: "patch", latest: "1.3002.0", current: "1.3001.0", tag: "v1.3002.0", notes: "", autoFailed: null, autoNotice: null };
+      update = { available: true, latest: "2.0.3", current: "1.3001.0", target: "abcdef0123456789", notes: "", autoFailed: null, autoNotice: null };
+      renderUpdate();
+      noOverflow("шапка с обновлением");
+      const offer = document.querySelector("#update .update-cta");
+      if (offer?.textContent !== T.available) fail("кнопка обновления не называет последнюю версию: " + offer?.textContent);
       openUpdateDialog();
       let d = document.querySelector("dialog.update-dialog[open]");
-      if (!d) fail("окно обновления не открылось"); else { raw("окно обновления", d.innerText); await shot("update"); d.close(); }
+      if (!d) fail("окно обновления не открылось"); else { if (!d.querySelector("h2").textContent.includes("2.0003")) fail("окно обновления не называет последнюю версию"); raw("окно обновления", d.innerText); await shot("update"); d.close(); }
       update.autoFailed = { version: "1.3002.0", error: "сеть" };
       openUpdateDialog();
       d = document.querySelector("dialog.update-dialog[open]");
       if (d) { raw("окно обновления со сбоем", d.innerText); d.close(); }
+      // Номера не узнать — в шапке и в окне начало правки.
+      update = { ...update, latest: null, autoFailed: { version: null, target: update.target, error: "сеть" } };
+      renderUpdate();
+      openUpdateDialog();
+      d = document.querySelector("dialog.update-dialog[open]");
+      if (!d?.querySelector(".callout.danger:not([hidden])")?.textContent.includes("abcdef0") || !document.querySelector("#update .update-cta").textContent.includes("abcdef0")) fail("версия без номера не названа: " + d?.innerText);
+      if (d) { raw("окно обновления без номера", d.innerText); d.close(); }
       update.autoNotice = { from: "1.3001.0", to: "1.3002.0", notes: null };
       openNoticeDialog();
       d = document.querySelector("dialog.update-dialog[open]");
@@ -136,6 +148,7 @@ function scenario(lang, width) {
       d = document.querySelector("dialog.stop-dialog[open]");
       if (!d) fail("окно «Остановить» не открылось"); else { raw("окно «Остановить»", d.innerText); d.close(); }
       update = null;
+      renderUpdate();
       // «Подключить бота» ведёт к карточке бота на странице агента.
       connect.click();
       if (!await until(() => location.hash === "#/agent/mail?focus=agent-token" && document.getElementById("agent-token"))) fail("«Подключить бота» не открыл карточку бота: " + location.hash);

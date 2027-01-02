@@ -214,7 +214,7 @@ async function viewTimers() {
     if (state.timersError) notes.push(h("div", { class: "callout danger" }, state.timersError));
     if (!data.daemon.alive) notes.push(daemonDownNote("timer.daemon_down_page"));
     if (!data.timers.length) {
-      body.replaceChildren(...notes, h("div", { class: "card empty tmr-empty" }, h("p", {}, t("timer.empty")), newTimerButton(() => openTimerDialog({ onDone: draw }))));
+      setChildren(body, ...notes, h("div", { class: "card empty tmr-empty" }, h("p", {}, t("timer.empty")), newTimerButton(() => openTimerDialog({ onDone: draw }))));
       return;
     }
     const seg = h("div", { class: "seg tmr-filter", role: "group", "aria-label": t("timer.filter.label") },
@@ -228,7 +228,7 @@ async function viewTimers() {
     const list = shown.length ? h("div", { class: "card tmr-card" }, timerList(shown, { showAgent: true, daemonAlive: data.daemon.alive, redraw: draw }))
       : h("div", { class: "card empty" }, h("p", {}, t("timer.empty_filtered")),
         h("button", { type: "button", onclick: () => { timerFilter.group = "all"; timerFilter.agent = ""; draw(); } }, t("timer.show_all")));
-    body.replaceChildren(...notes, h("div", { class: "tmr-bar" }, seg, picker), list);
+    setChildren(body, ...notes, h("div", { class: "tmr-bar" }, seg, picker), list);
   };
   await draw();
   return [h("div", { class: "page-head tmr-head-row" }, h("h1", {}, t("nav.timers")),
@@ -244,11 +244,11 @@ function timersCard(agent) {
     try { data = await api("GET", `/api/agents/${encodeURIComponent(agent.id)}/timers`); }
     catch (error) { card.replaceChildren(h("h2", {}, t("nav.timers")), h("div", { class: "callout danger" }, error.message)); return; }
     card.replaceChildren(h("h2", {}, t("nav.timers")), h("p", { class: "hint" }, t("timer.card_hint")));
-    if (!data.daemon.alive) card.append(daemonDownNote("timer.daemon_down_card"));
+    if (!data.daemon.alive) addChildren(card, daemonDownNote("timer.daemon_down_card"));
     if (engineCaps(agent.engine)?.timerInbox && agent.alive && !data.listener?.alive && data.timers.length) {
       card.append(h("div", { class: "callout" }, t("timer.no_listener")));
     }
-    if (data.timers.length) card.append(timerList(data.timers, { daemonAlive: data.daemon.alive, redraw: draw }));
+    if (data.timers.length) addChildren(card, timerList(data.timers, { daemonAlive: data.daemon.alive, redraw: draw }));
     else card.append(h("p", { class: "hint" }, t("timer.none")));
     card.append(h("div", { class: "actions" }, newTimerButton(() => openTimerDialog({ agentId: agent.id, onDone: draw }), { small: true }),
       // Супервизор обработает таймеры агента сейчас, а не на очередном обходе (до 30 с):

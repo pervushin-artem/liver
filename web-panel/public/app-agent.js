@@ -35,7 +35,7 @@ async function openLog(key, title) {
       body.scrollTop = body.scrollHeight;
     } catch (error) { body.replaceChildren(h("p", { class: "callout danger" }, error.message)); }
   };
-  dialog.append(
+  addChildren(dialog,
     h("div", { class: "log-head" }, h("strong", {}, t("log.title", { name: title })),
       h("span", { class: "actions" }, h("button", { class: "small", type: "button", onclick: load }, t("common.refresh")),
         h("button", { class: "small", type: "button", onclick: () => dialog.close() }, t("common.close")))),
@@ -239,14 +239,14 @@ function codexIsolationCard(agent) {
   }
   const check = agent.bridge?.isolation;
   if (check) {
-    card.append(check.ok
+    addChildren(card, check.ok
       ? h("p", { class: "hint" }, t("isolation.check_ok", { count: check.checked }))
       : h("div", { class: "callout danger" }, h("strong", {}, t("isolation.check_failed")), t("isolation.check_failed_text"),
         // Чинится новым запуском; технические подробности — свёрнуты.
         fleet?.supervisor.running ? h("div", { class: "actions" }, actionButton(isAlive(fleetAgent(agent.key)) ? "restart" : "start", agent.key, { primary: true })) : null,
         h("details", {}, h("summary", {}, t("isolation.check_details")), h("p", { class: "mono" }, check.problems.join("; ")))));
   }
-  card.append(...codexIsolationFields(agent), h("div", { class: "actions" }, h("button", {}, t("isolation.save"))));
+  addChildren(card, ...codexIsolationFields(agent), h("div", { class: "actions" }, h("button", {}, t("isolation.save"))));
   return card;
 }
 
@@ -322,7 +322,7 @@ function engineSwitchCard(agent) {
   function draw() {
     const targets = AgentDash.engineSwitchTargets(agent.engine, { localModels: state.localModels, deepseek: state.deepseek });
     const open = targets.filter((x) => x.available);
-    card.replaceChildren(...[
+    setChildren(card,
       h("h2", {}, t("agent.engine.title")),
       h("p", { class: "hint" }, t("agent.engine.hint", { engine: engineTitle(agent.engine) })),
       h("p", { class: "hint", "data-engine": "carry" }, t("agent.engine.carry", { messages: state.handoverMessages ?? 30 })),
@@ -336,7 +336,7 @@ function engineSwitchCard(agent) {
         pick.busy ? t("agent.engine.busy") : t("agent.engine.button")),
         // Серая кнопка без пояснения непонятна: пока ничего не выбрано — сказать, что выбрать.
         pick.engine ? null : h("span", { class: "hint", "data-engine": "pick-first" }, t("agent.engine.pick_problem"))),
-    ].filter(Boolean));
+    );
   }
   draw();
   return card;
@@ -487,12 +487,12 @@ function agentTokenCard(agent) {
     api("GET", `/api/agents/${encodeURIComponent(agent.id)}/bot`).then((bot) => {
       if (bot?.ok && bot.username) {
         const link = h("a", { href: `https://t.me/${encodeURIComponent(bot.username)}`, target: "_blank", rel: "noopener" }, `@${bot.username}`);
-        who.replaceChildren(...tNodes("agent.token.bot_is", { bot: link }));
+        setChildren(who, ...tNodes("agent.token.bot_is", { bot: link }));
       } else if (bot?.ok === false && bot.error) {
         who.replaceChildren(h("span", { class: "warn" }, bot.error));
       }
     }).catch(() => {});
-  } else form.append(...fields);
+  } else addChildren(form, ...fields);
   return form;
 }
 
@@ -593,7 +593,7 @@ function accessCard(agent) {
     // Политики лички — те, что движок умеет (у Codex нет спаривания).
     const policyLabels = { allowlist: t("access.policy.allowlist"), pairing: t("access.policy.pairing"), disabled: t("access.policy.disabled") };
     const policies = (caps?.dmPolicies ?? []).map((p) => [p, policyLabels[p] ?? p]);
-    card.append(field(t("access.dm"), h("select", { onchange: (e) => call("PUT", "/dm-policy", { policy: e.target.value }) },
+    addChildren(card, field(t("access.dm"), h("select", { onchange: (e) => call("PUT", "/dm-policy", { policy: e.target.value }) },
       policies.map(([v, label]) => h("option", { value: v, selected: v === access.dmPolicy }, label))),
       caps?.pairing ? null : t("access.dm_codex_hint")));
 

@@ -38,7 +38,7 @@ function viewNewAgent(params) {
   // Параметр одноразовый: иначе любая перерисовка (вход в аккаунт, возврат) сбросила бы черновик.
   if (restart) history.replaceState(null, "", "#/new-agent");
   const root = h("div", { class: "wz" });
-  const draw = () => root.replaceChildren(...wizardScreen(draw));
+  const draw = () => setChildren(root, ...wizardScreen(draw));
   draw();
   if (!accounts) refreshAccounts().then(() => { if (wizard?.step === "engine") draw(); }).catch(() => {});
   return [root];

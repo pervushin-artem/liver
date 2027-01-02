@@ -5,9 +5,11 @@
 // Нужен Electron из desktop/node_modules (npm ci в desktop); его нет — тест пропускается.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { translator } from "../console-core/i18n.mjs";
+import { SHELL_REASONS } from "../console-core/window-shell.mjs";
 import { SHOTS, inApp, problems, skip } from "./helpers/web-ux.mjs";
 
 const EDGE_ROUTES = ["/", "/?agent=planner", "/agent/planner"];
@@ -376,3 +378,46 @@ for (const lang of ["ru", "en"]) for (const width of [1440, 1000, 760]) {
     assert.deepEqual(problems(pages), [], "ошибки на странице");
   });
 }
+
+// Пустой ребёнок узла, напечатанный словом («null»), виден только в том состоянии карточки, где он пуст:
+// перебираются все состояния прав администратора (каталог — слова словаря) и окна Liver. Раскрытие не важно — смотрим
+// каждый текстовый узел страницы.
+const ELEVATION_WORDS = Object.keys(JSON.parse(readFileSync(new URL("../locales/ru/elevation.json", import.meta.url), "utf8")));
+const wordsAfter = (prefix) => ELEVATION_WORDS.filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length));
+const ELEVATION_VIEWS = [
+  ...wordsAfter("settings.elevation.state_").flatMap((state) => [true, false].map((wanted) => ({ supported: true, state, wanted, autostart: false, doing: null }))),
+  ...wordsAfter("settings.elevation.doing_").map((doing) => ({ supported: true, state: "off", wanted: false, autostart: false, doing })),
+];
+const windowView = (more) => ({ state: "ready", working: false, on: true, canReopen: true, ...more });
+const WINDOW_VIEWS = [
+  ...["ready", "unchecked", "absent"].flatMap((state) => [true, false].map((on) => windowView({ state, on }))), windowView({ state: "absent", working: true }),
+  ...SHELL_REASONS.flatMap((reason, i) => [windowView({ state: "failed", reason, detail: "", command: null, on: i % 2 === 0 }), windowView({ state: "failed", reason, detail: "exit 1", command: "sudo apt install x", on: i % 2 === 1 })]),
+];
+for (const [lang, width] of [["ru", 1440], ["en", 700]]) test(`${lang}, ${width} px: «Настройки» — ни в одном состоянии прав администратора и окна нет «null», «undefined», «[object Object]»`, { skip, timeout: 180_000 }, async () => {
+  assert.ok(ELEVATION_VIEWS.length > 14 && WINDOW_VIEWS.length > 20, "состояния нашлись");
+  const afterRoute = `(async () => {
+    const elevation = ${JSON.stringify(ELEVATION_VIEWS)}, windows = ${JSON.stringify(WINDOW_VIEWS)};
+    const fail = (what) => window.__e2e.push(what);
+    const raw = () => {
+      const walk = document.createTreeWalker(document.querySelector("main"), NodeFilter.SHOW_TEXT);
+      const bad = [];
+      while (walk.nextNode()) if (/\\b(null|undefined)\\b|\\[object /.test(walk.currentNode.data)) bad.push(walk.currentNode.parentElement.closest("[data-card]")?.dataset.card + ": " + walk.currentNode.data.slice(0, 80));
+      return bad;
+    };
+    const realApi = api;
+    for (let i = 0; i < Math.max(elevation.length, windows.length); i++) {
+      const now = { "/api/elevation": elevation[i % elevation.length], "/api/window": windows[i % windows.length] };
+      api = async (method, path, body) => (method === "GET" && now[path] ? now[path] : realApi(method, path, body));
+      await render();
+      const where = JSON.stringify(now);
+      if (!document.querySelector('[data-card="elevation"] [data-elevation="' + now["/api/elevation"].state + '"]') || !document.querySelector('[data-card="window"]')) { fail("карточка не нарисована: " + where); break; }
+      for (const text of raw()) fail(text + " — " + where);
+    }
+    // Негатив-контроль: напечатанное родным append находится.
+    document.querySelector('[data-card="elevation"]').append(null);
+    if (raw().length !== 1) fail("проверка не видит «null»");
+    api = realApi;
+    await render();
+  })()`;
+  assert.deepEqual(problems(await inApp(["/settings"], { lang, width, height: width > 720 ? 900 : 844, afterRoute })), []);
+});

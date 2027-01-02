@@ -1,7 +1,8 @@
 // Обновление веб-панели (console-core/update.mjs): что известно о новой версии, установка
 // кнопкой и автообновлением под одним замком, перезапуск сервера отдельным процессом.
 
-import { compareVersions, currentVersion } from "../console-core/update.mjs";
+import { clearInstallPending } from "../console-core/install-finish.mjs";
+import { currentVersion } from "../console-core/update.mjs";
 import { dismissProblems, readProblems } from "../console-core/update-journal.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
 import { messageOf, panelTranslator } from "../console-core/i18n.mjs";
@@ -97,19 +98,22 @@ export function createUpdate({ env, clock, tr }, { updater, restartAfterUpdate, 
       // Не встало — доставка частей повторяется, как прежде (если была запущена при старте).
       catch (error) { updating = false; for (const part of partJobs()) part.resume(); throw error; }
       forgetKnown();
+      // Обновление встало, пусть и кнопкой, — начатая установка закончена. С оставшейся пометкой
+      // следующее обновление поставилось бы само и при выключенном автообновлении.
+      clearInstallPending(env);
       // Версия уже стоит; не начался перезапуск — сервер остаётся на прежней, страница скажет почему.
       try { await restartOnce(); } catch (error) { return { ...result, restarting: false, restartError: messageOf(error, panelTranslator(env)) }; }
       return { ...result, restarting: true };
     } finally { updating = false; }
   }
-  // Исправления своей версии — сами (auto-update.mjs); запускает цикл только настоящий сервер.
+  // Автообновление (auto-update.mjs); запускает цикл только настоящий сервер.
   const autoUpdater = createAutoUpdater({ env, now: clock, check: () => updateView(true), install: installUpdate, busy: () => updating, log: (line) => console.error(line) });
-  /** Что показать владельцу: записка о поставленном исправлении и не вставшее исправление. */
+  /** Что показать владельцу: что обновилось само и что само не встало. */
   function withAuto(value) {
-    // Не встало — показываем, пока автообновление включено и стоит версия старее той, что не встала.
+    // Не встало — показываем, пока автообновление включено, обновление есть и стоит та же версия.
     const failure = autoUpdater.enabled() ? autoUpdater.failure() : null;
-    const stuck = failure && value?.patchTarget && compareVersions(value.current, failure.version) < 0
-      ? { version: failure.version, error: messageOf(failure.key ? failure : { message: failure.error }, panelTranslator(env)) }
+    const stuck = failure && value?.available && value.current === failure.from
+      ? { version: failure.version, target: failure.target, error: messageOf(failure.key ? failure : { message: failure.error }, panelTranslator(env)) }
       : null;
     // Установка не закончена: причина, если не встало не из-за сети (иначе полоса про интернет).
     const pending = autoUpdater.installPending();

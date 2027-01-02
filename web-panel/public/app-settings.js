@@ -19,7 +19,7 @@ function projectCard(p) {
     catch (error) { toast(error.message, true); render(); }
   } }, [["shared-user", t("project.isolation_shared")], ["separate-user", t("project.isolation_separate")]].map(([v, label]) => h("option", { value: v, selected: v === p.isolation }, label)));
   const tech = techDetails([[t("project.id"), p.id], [t("project.workdir"), p.workDir]], t("common.details"), `project:${p.id}`);
-  tech.append(field(t("project.isolation"), marker, t("project.isolation_hint")));
+  addChildren(tech, field(t("project.isolation"), marker, t("project.isolation_hint")));
   return h("div", { class: "card project-card", "data-project": p.id },
     h("div", { class: "pj-card-head" }, h("h2", {}, p.name),
       h("span", { class: "muted" }, p.agentCount ? t("dash.agents_count", { count: p.agentCount }) : t("project.no_agents")),
@@ -83,7 +83,7 @@ async function voiceCard() {
       e.currentTarget.disabled = true;
       try { paint(await api("POST", "/api/voice/cuda", { on: device.cuda.on })); follow(); } catch (error) { toast(error.message, true); paint(v); }
     } }, t(device.cuda.button, { size: device.cuda.size })) : null;
-    card.replaceChildren(...[
+    setChildren(card,
       h("h2", {}, t("voice.title")),
       h("p", { class: "muted" }, t("voice.text")),
       view.text ? h("p", {}, t(...view.text)) : null,
@@ -92,7 +92,7 @@ async function voiceCard() {
       view.progress ? h("p", { class: "callout", role: "status" }, t(`voice.step.${job.step}`, { percent })) : null,
       view.failed ? h("p", { class: "callout danger" }, t("voice.failed", { error: job.error }), job.auto ? ` ${t("voice.retry_auto")}` : "") : null,
       view.done ? h("p", { class: "callout", role: "status" }, t("voice.done")) : null,
-      install || remove ? h("div", { class: "actions" }, install, remove) : null].filter(Boolean));
+      install || remove ? h("div", { class: "actions" }, install, remove) : null);
   };
   // Ход установки — разовыми опросами страницы (polls.js): в скрытом окне они ждут возврата.
   const follow = () => {
@@ -123,8 +123,8 @@ function deepseekCard() {
   };
   const paint = (v) => {
     const parts = [h("h2", {}, t("deepseek.title")), h("p", { class: "muted" }, t("deepseek.text"))];
-    if (!v) { card.replaceChildren(...parts, h("p", { role: "status" }, t("deepseek.loading"))); return; }
-    if (v.failed) { card.replaceChildren(...parts, h("p", { class: "callout danger", role: "alert" }, v.failed)); return; }
+    if (!v) { setChildren(card, ...parts, h("p", { role: "status" }, t("deepseek.loading"))); return; }
+    if (v.failed) { setChildren(card, ...parts, h("p", { class: "callout danger", role: "alert" }, v.failed)); return; }
     const model = v.catalog.models.find((m) => m.id === v.model) ?? v.catalog.models[0];
     const price = model?.pricePer1M?.offPeak;
     // Цена за миллион токенов — под «Сколько стоит»: на виду — «обычно центы в день» (deepseek.text).
@@ -179,7 +179,7 @@ function deepseekCard() {
       if (confirm(t("deepseek.remove_confirm", { count: v.agents }))) call("POST", "/api/deepseek/remove", {}, e.currentTarget);
     } }, t("deepseek.remove")));
     if (buttons.length) parts.push(h("div", { class: "actions" }, ...buttons));
-    card.replaceChildren(...parts);
+    setChildren(card, ...parts);
   };
   paint(null);
   api("GET", "/api/deepseek").then(paint).catch((error) => paint({ failed: error.message }));
@@ -268,7 +268,7 @@ async function viewSettings() {
   const shell = await windowCard();
   if (shell) cards.push(shell);
 
-  // Обновления: версия, «Проверить сейчас», автообновление исправлений (по умолчанию выключено).
+  // Обновления: версия, «Проверить сейчас», автообновление (по умолчанию выключено).
   {
     const autoOn = update?.auto === true;
     const check = h("button", { type: "button", onclick: async (e) => {
@@ -277,7 +277,7 @@ async function viewSettings() {
       // GitHub ответил, но git отказал (offline: false) — его причина, а не «нет связи».
       if (!update || update.failed) toast(update?.failed && update.offline === false && update.error ? update.error : t("settings.update.failed"), true);
       else if (!update.supported) toast(update.problem ? t("update.git_broken", { error: update.problem }) : t("update.not_git"), true);
-      else toast(update.available ? (update.kind === "patch" ? t("update.available_patch", { version: latestName() }) : t("update.available_release", { version: latestName() })) : t("settings.update.none"));
+      else toast(update.available ? availableText() : t("settings.update.none"));
       render();
     } }, t("settings.update.check"));
     const setAuto = (on) => async (e) => {
@@ -285,7 +285,7 @@ async function viewSettings() {
       try { await api("PUT", "/api/update/auto", { auto: on }); await refreshUpdate(); toast(t(on ? "settings.update.auto_on_done" : "settings.update.auto_off_done")); } catch (error) { toast(error.message, true); }
       render();
     };
-    cards.push(h("div", { class: "card" },
+    cards.push(h("div", { class: "card", "data-card": "update" },
       h("div", { class: "set-row" },
         h("div", {}, h("h2", {}, t("settings.update.title")), h("p", { class: "muted" }, t("settings.update.text", { version: update?.current ? ver(update.current) : "?" }))),
         check),
@@ -293,8 +293,7 @@ async function viewSettings() {
         h("h3", {}, t("settings.update.auto")),
         h("div", { class: "seg", role: "group", "aria-label": t("settings.update.auto") },
           h("button", { type: "button", "aria-pressed": autoOn ? "false" : "true", onclick: autoOn ? setAuto(false) : null }, t("settings.update.auto_off")),
-          h("button", { type: "button", "aria-pressed": autoOn ? "true" : "false", onclick: autoOn ? null : setAuto(true) }, t("settings.update.auto_on"))),
-        h("p", { class: "muted" }, t("settings.update.auto_text"))])));
+          h("button", { type: "button", "aria-pressed": autoOn ? "true" : "false", onclick: autoOn ? null : setAuto(true) }, t("settings.update.auto_on")))])));
   }
 
   cards.push(await voiceCard());
@@ -358,7 +357,7 @@ function privacyWhoCard() {
     h("span", { class: "who-name", title: a.id }, a.purpose || a.id),
     h("span", { class: a.access?.ok === false ? "who-text danger-text" : "who-text muted" }, accessSummaryText(a.access)),
     h("a", { class: "btn small", href: `#/agent/${encodeURIComponent(a.id)}?focus=access` }, t("privacy.who.change"))))));
-  card.append(h("div", { class: "callout" }, h("strong", {}, t("privacy.telegram.injection_title")), t("privacy.telegram.injection")),
+  addChildren(card, h("div", { class: "callout" }, h("strong", {}, t("privacy.telegram.injection_title")), t("privacy.telegram.injection")),
     techDetails(state.agents.map((a) => [a.purpose || a.id, a.id]), t("common.details"), "privacy:who"));
   // Под тем же «Подробнее» — id агентов с копированием и как устроен доступ в группах.
   card.lastChild.append(h("p", {}, t("access.full_rights_text")), h("p", {}, t("privacy.telegram.groups")));

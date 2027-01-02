@@ -47,10 +47,10 @@
       const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
       rows.querySelector(".act-now")?.remove();
       if (replace) rows.replaceChildren();
-      rows.append(...fresh.map(row));
+      addChildren(rows, ...fresh.map(row));
       while (rows.childElementCount > MAX_ROWS) rows.firstElementChild.remove();
       const current = kinds ? null : nowRow();
-      if (current) rows.append(current);
+      if (current) addChildren(rows, current);
       note.textContent = state === "unavailable" ? t("activity.unavailable")
         : state === "error" ? note.textContent
           : !entries.length && (kinds || !now?.text) ? t(emptyKey) : "";

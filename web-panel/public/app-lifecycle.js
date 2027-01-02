@@ -31,12 +31,13 @@ async function restartPanel() {
   const before = await healthAnswer().catch(() => null);
   await api("POST", "/api/restart");
   toast(t("dash.outdated_restarting"));
-  watchRestart(before?.boot ?? null);
+  watchRestart(before?.boot ?? null, state?.outdated);
 }
 // Ожидание нового сервера — не опрос страницы (polls.js), а разовое, до 45 с после нажатия:
 // и в скрытом окне оно доводит вход до конца, иначе окно вернулось бы без сервера.
 let restartWatch = null;
-function watchRestart(oldBoot) {
+/** version — новая версия, которую включает перезапуск; перезапускают и без неё. */
+function watchRestart(oldBoot, version = null) {
   restartWatch ??= LiverUnfinished.during(globalThis.AgentDash.waitForRestart({
     oldBoot, probe: healthAnswer, sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   }).then((result) => {
@@ -48,13 +49,13 @@ function watchRestart(oldBoot) {
       if (IN_LIVER_APP) location.assign("/liver-restarted"); else location.reload();
       return;
     }
-    showRestartFailed();
+    showRestartFailed(version);
   }));
 }
-function showRestartFailed() {
+function showRestartFailed(version) {
   const seconds = Math.round(globalThis.AgentDash.RESTART_WAIT_MS / 1000);
   const dialog = h("dialog", { class: "log-dialog update-dialog", role: "alertdialog" },
-    h("h2", {}, t("dash.outdated_title")),
+    h("h2", {}, version ? t("dash.outdated_title", { version }) : t("dash.restart_failed_title")),
     h("p", { class: "callout danger" }, t(IN_LIVER_APP ? "dash.restart_failed" : "dash.restart_failed_browser", { seconds })),
     h("div", { class: "update-actions" }, h("button", { type: "button", class: "primary", onclick: () => dialog.close() }, t("common.close"))));
   dialog.addEventListener("close", () => dialog.remove());
@@ -63,9 +64,9 @@ function showRestartFailed() {
 }
 
 // --- Обновление панели ----------------------------------------------------------
-// Вышла новая версия или исправление (1.1.3) — в шапке заметная кнопка. По ней — что нового и «Обновить»: сервер ставит версию
-// (console-core/update.mjs) и перезапускает панель. Включённое в настройках автообновление
-// ставит исправления само — тогда в шапке «Обновлено до X», по ней — что исправлено.
+// Вышло новое — в шапке заметная кнопка с номером последней версии. По ней — что нового и «Обновить»:
+// сервер ставит версию (console-core/update.mjs) и перезапускает панель. Включённое в настройках
+// автообновление ставит её само — тогда в шапке «Обновлено до X», по ней — что нового.
 let update = null;
 
 async function refreshUpdate(force = false) {
@@ -76,8 +77,12 @@ async function refreshUpdate(force = false) {
 
 /** Версия словами человека: "1.3001.0" → "1.3001" (dash.js, docs/ЭКСПЛУАТАЦИЯ.md). */
 const ver = (v) => globalThis.AgentDash.formatVersion(v);
-/** Что предлагается: номер, а если его не узнать (история цели без меток) — начало sha правки. */
-const latestName = () => (update?.latest ? ver(update.latest) : String(update?.target ?? "").slice(0, 7));
+/** Номер версии, а если его не узнать (история цели без меток) — начало sha правки. */
+const versionName = (version, target) => (version ? ver(version) : String(target ?? "").slice(0, 7));
+/** Последняя версия — та, что предлагается. */
+const latestName = () => versionName(update?.latest, update?.target);
+/** «Доступна версия …» — одними словами в шапке и в ответе на «Проверить сейчас». */
+const availableText = () => t("update.available", { version: latestName() });
 
 function renderUpdate() {
   const el = document.getElementById("update");
@@ -90,13 +95,12 @@ function renderUpdate() {
   if (update?.problems?.length) el.append(h("button", { type: "button", class: "update-cta", onclick: openProblemsDialog }, t("update.problem")));
   if (update?.autoNotice) el.append(h("button", { type: "button", class: "update-cta done", onclick: openNoticeDialog }, t("update.auto_done", { version: ver(update.autoNotice.to) })));
   if (update?.available) {
-    const label = update.kind === "patch" ? t("update.available_patch", { version: latestName() }) : t("update.available_release", { version: latestName() });
-    el.append(h("button", { type: "button", class: "update-cta", onclick: openUpdateDialog }, label));
+    el.append(h("button", { type: "button", class: "update-cta", onclick: openUpdateDialog }, availableText()));
   }
   el.hidden = !el.childElementCount;
 }
 
-/** Что исправило автообновление. */
+/** Что нового после автообновления. */
 function openNoticeDialog() {
   const n = update.autoNotice;
   noticeDialog([
@@ -117,7 +121,7 @@ function noticeDialog(body) {
     try { await api("POST", "/api/update/notice/dismiss", {}); } catch { /* закроем и так */ }
     update.autoNotice = null; update.problems = []; renderUpdate(); dialog.close();
   } }, t("update.ok"));
-  dialog.append(...body,
+  addChildren(dialog, ...body,
     h("div", { class: "update-actions" }, ok));
   dialog.addEventListener("close", () => dialog.remove());
   document.body.append(dialog);
@@ -139,25 +143,24 @@ function openUpdateDialog() {
         return;
       }
       dialog.replaceChildren(h("h2", {}, t("update.title", { version: ver(result.to) })), h("p", {}, t("update.done", { version: ver(result.to) })));
-      watchRestart(oldBoot?.boot ?? null);
+      watchRestart(oldBoot?.boot ?? null, ver(result.to));
     } catch (e) {
       error.textContent = e.message; error.hidden = false;
       go.disabled = false; cancel.disabled = false; go.textContent = t("update.confirm", { version: latestName() });
     }
   });
-  // DOM append(null) вписал бы текст «null»: пустое — мимо.
-  dialog.append(...[
+  addChildren(dialog,
     h("h2", {}, t("update.title", { version: latestName() })),
     h("p", { class: "muted" }, t("update.current", { version: ver(update.current) })),
     h("h3", {}, t("update.whats_new")),
     update.count ? h("p", { class: "muted" }, t("update.count", { count: update.count })) : null,
     h("pre", { class: "update-notes" }, update.notes || t("update.no_notes")),
     update.rewritten ? h("p", { class: "callout" }, t("update.rewritten_note")) : null,
-    update.autoFailed ? h("p", { class: "callout danger" }, t("update.auto_failed", { version: ver(update.autoFailed.version), error: update.autoFailed.error })) : null,
+    update.autoFailed ? h("p", { class: "callout danger" }, t("update.auto_failed", { version: versionName(update.autoFailed.version, update.autoFailed.target), error: update.autoFailed.error })) : null,
     h("p", { class: "callout" }, t("update.safe")),
     h("p", { class: "hint" }, t("update.restart_note")),
     error,
-    h("div", { class: "update-actions" }, cancel, go)].filter(Boolean));
+    h("div", { class: "update-actions" }, cancel, go));
   dialog.addEventListener("close", () => dialog.remove());
   document.body.append(dialog);
   dialog.showModal();
@@ -175,7 +178,7 @@ function openStopDialog() {
   const choices = h("div", { class: "choices" });
   const running = Boolean(fleet?.supervisor.running);
   if (!running) mode = "all";
-  const paint = () => choices.replaceChildren(
+  const paint = () => setChildren(choices,
     choice({ selected: mode === "agents", disabled: !running, title: t("stop.agents"), note: t(running ? "stop.agents_note" : "stop.agents_no_service"), onpick: () => { if (running) { mode = "agents"; paint(); } } }),
     choice({ selected: mode === "all", title: t("stop.all"), note: t("stop.all_note"), onpick: () => { mode = "all"; paint(); } }));
   paint();
@@ -197,7 +200,7 @@ function openStopDialog() {
       go.disabled = false; cancel.disabled = false; go.textContent = t("stop.confirm");
     }
   });
-  dialog.append(h("h2", {}, t("stop.title")), h("p", { class: "muted" }, t("stop.lead")), choices, error, h("div", { class: "update-actions" }, cancel, go));
+  addChildren(dialog, h("h2", {}, t("stop.title")), h("p", { class: "muted" }, t("stop.lead")), choices, error, h("div", { class: "update-actions" }, cancel, go));
   dialog.addEventListener("close", () => dialog.remove());
   document.body.append(dialog);
   dialog.showModal();

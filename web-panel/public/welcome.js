@@ -15,22 +15,12 @@
     return new Promise((resolve) => {
       let current = languages.some((l) => l.id === initial) ? initial : languages[0]?.id;
       let t = (key) => key;
-      const el = (tag, attrs = {}, ...children) => {
-        const node = document.createElement(tag);
-        for (const [k, v] of Object.entries(attrs)) {
-          if (k === "class") node.className = v;
-          else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
-          else node.setAttribute(k, v);
-        }
-        node.append(...children);
-        return node;
-      };
-      const title = el("h1", { id: "welcome-title" });
-      const lead = el("p", { class: "lead" });
-      const list = el("div", { class: "choices", role: "radiogroup", "aria-labelledby": "welcome-title" });
-      const go = el("button", { type: "button", class: "primary big" });
-      const box = el("div", { class: "welcome-card" }, el("div", { class: "wordmark", "aria-hidden": "true" }, "LIVER", el("i", {}, "_")), title, lead, list, go);
-      const overlay = el("div", { class: "welcome", role: "dialog", "aria-modal": "true", "aria-labelledby": "welcome-title" }, box);
+      const title = h("h1", { id: "welcome-title" });
+      const lead = h("p", { class: "lead" });
+      const list = h("div", { class: "choices", role: "radiogroup", "aria-labelledby": "welcome-title" });
+      const go = h("button", { type: "button", class: "primary big" });
+      const box = h("div", { class: "welcome-card" }, h("div", { class: "wordmark", "aria-hidden": "true" }, "LIVER", h("i", {}, "_")), title, lead, list, go);
+      const overlay = h("div", { class: "welcome", role: "dialog", "aria-modal": "true", "aria-labelledby": "welcome-title" }, box);
 
       function close(value) {
         overlay.remove();
@@ -44,11 +34,11 @@
         lead.textContent = t("welcome.lead");
         go.textContent = t("welcome.continue");
         // Та же карточка-радио, что в мастере «Новый агент» (.choice в style.css).
-        list.replaceChildren(...languages.map((l) => el("div", {
+        list.replaceChildren(...languages.map((l) => h("div", {
           class: `choice${l.id === current ? " on" : ""}`, role: "radio", "aria-checked": l.id === current ? "true" : "false", tabindex: "0", lang: l.id,
           onclick: () => select(l.id),
           onkeydown: (e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); select(l.id); } },
-        }, el("span", { class: "choice-dot", "aria-hidden": "true" }), el("span", { class: "choice-body" }, el("b", {}, l.name)))));
+        }, h("span", { class: "choice-dot", "aria-hidden": "true" }), h("span", { class: "choice-body" }, h("b", {}, l.name)))));
         overlay.setAttribute("lang", current);
       }
       async function select(id) {

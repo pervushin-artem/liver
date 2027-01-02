@@ -27,7 +27,7 @@ import { readShadow } from "../console-core/shadow-report.mjs";
 import { readDaemon, timerEnded } from "../console-core/timers.mjs";
 import { moveHold, startTimeInBackground } from "../console-core/panel-stop-mark.mjs";
 import { leaseStale, readLeaseFile } from "../console-core/computer-lease.mjs";
-import { RUNNING_VERSION } from "./build-stamp.mjs";
+import { RUNNING_VERSION, diskVersion } from "./build-stamp.mjs";
 import { HttpError } from "./server-errors.mjs";
 import { accessSummary } from "./server-guard.mjs";
 import { timerViews } from "./server-timers.mjs";
@@ -209,7 +209,8 @@ export function createStateViews({ env, tr, platform, path, loadOrEmpty }, {
       })),
       timersDaemon: readDaemon(env),
       timersError,
-      outdated: codeChanged(),
+      // Номер той версии, что включит перезапуск, или null — на диске та же, что работает.
+      outdated: codeChanged() ? formatVersion(diskVersion()) : null,
     };
   }
 

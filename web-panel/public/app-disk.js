@@ -44,7 +44,7 @@ function layoutCard(layout) {
   let offline = false;
   let starting = false;
   let shown = layout;
-  const render = (view) => { shown = view; card.replaceChildren(...layoutCardBody(view, start)); };
+  const render = (view) => { shown = view; setChildren(card, ...layoutCardBody(view, start)); };
   // Следить за переездом: шаги — по мере записи; сервер вернулся с итогом — перечитать.
   // Оба опроса — опросы страницы (polls.js): в скрытом окне не спрашивают, false — конец.
   const follow = (view) => {
@@ -117,7 +117,7 @@ function layoutCardBody(view, start) {
   const head = h("h2", {}, t("disk.layout.title"));
   if (view.moving) {
     return [head, h("p", { class: "callout", role: "status", "data-layout": "progress" }, h("strong", {}, t("disk.layout.running")), " ", layoutStepText(view.progress)),
-      view.offline ? h("p", { class: "hint" }, t("disk.layout.offline")) : null].filter(Boolean);
+      view.offline ? h("p", { class: "hint" }, t("disk.layout.offline")) : null];
   }
   const error = view.failure ? h("p", { class: "callout danger", "data-layout": "failure" }, layoutFailureText(view.failure)) : null;
   const text = h("p", {}, t("disk.layout.text", { count: view.agents }));
@@ -125,7 +125,7 @@ function layoutCardBody(view, start) {
   if (!busy.length) {
     const go = h("button", { type: "button", class: "primary", "data-act": "layout-go" }, t("disk.layout.go"));
     go.addEventListener("click", () => { if (confirm(t("disk.layout.confirm"))) start({ wait: 0 }, [go]); });
-    return [head, error, text, h("div", { class: "actions" }, go)].filter(Boolean);
+    return [head, error, text, h("div", { class: "actions" }, go)];
   }
   const names = busy.map((a) => a.name).join(", ");
   const wait = h("button", { type: "button", class: "primary", "data-act": "layout-wait" }, t("disk.layout.wait", { minutes: LAYOUT_WAIT_MINUTES }));
@@ -135,7 +135,7 @@ function layoutCardBody(view, start) {
   return [head, error, text,
     h("div", { class: "callout", "data-layout": "busy" }, h("strong", {}, t("disk.layout.busy_title", { count: busy.length })), " ", names),
     h("p", { class: "hint" }, t("disk.layout.busy_hint", { minutes: LAYOUT_WAIT_MINUTES })),
-    h("div", { class: "actions" }, wait, now)].filter(Boolean);
+    h("div", { class: "actions" }, wait, now)];
 }
 
 // Главное — сколько занимает каждый агент; id агента — в подсказке, проект — названием, пути
@@ -158,7 +158,7 @@ async function viewDisk(refresh = false) {
     const seq = renderSeq;
     try {
       const content = await viewDisk(true);
-      if (seq === renderSeq && routePathOf() === "/disk") $view.replaceChildren(...content.flat().filter(Boolean));
+      if (seq === renderSeq && routePathOf() === "/disk") setChildren($view, content);
     } catch (error) { toast(error.message, true); button.disabled = false; button.textContent = t("disk.refresh"); }
   } }, t("disk.refresh"));
   const counted = new Date(data.computedAt);
@@ -171,7 +171,7 @@ async function viewDisk(refresh = false) {
   return [h("div", { class: "page-head" }, h("h1", {}, t("disk.title")), button),
     h("p", { class: "lead" }, t("disk.lead", { total: bytesText(total) }), countedNow ? " " : null,
       countedNow ? liveText(h("span", { class: "muted", "data-live": "disk-counted", title: counted.toLocaleString(uiLocale()) }), (at) => AgentDash.countedText(data.computedAt, at)) : null),
-    ...[layoutCard(layout)].filter(Boolean),
+    layoutCard(layout),
     h("div", { class: "card" }, h("h2", {}, t("disk.agents")), agents,
       rows.length ? techDetails(data.agents.map((a) => [a.purpose || a.name, a.name]), t("disk.ids"), "disk:ids") : null),
     h("div", { class: "card", "data-card": "folders" }, h("h2", {}, t("disk.folders")),

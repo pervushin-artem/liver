@@ -107,9 +107,9 @@ async function localModelsCard() {
 
   const paint = (v) => {
     const head = [h("h2", {}, t("local.title")), h("p", { class: "muted" }, t("local.text"))];
-    if (!v) { card.replaceChildren(...head, h("p", { class: "lm-loading", role: "status" }, t("local.loading"))); return; }
+    if (!v) { setChildren(card, ...head, h("p", { class: "lm-loading", role: "status" }, t("local.loading"))); return; }
     if (v.failed) {
-      card.replaceChildren(...head, h("p", { class: "callout danger", role: "alert" }, v.failed),
+      setChildren(card, ...head, h("p", { class: "callout danger", role: "alert" }, v.failed),
         h("div", { class: "actions" }, h("button", { type: "button", onclick: () => { paint(null); load(); } }, t("common.refresh"))));
       return;
     }
@@ -267,7 +267,7 @@ async function localModelsCard() {
             : h("button", { type: "button", class: "small", "data-act": "use-external", disabled: running, onclick: use(m) }, t("local.external.use"))))),
         v.external.some((m) => !m.catalogId) ? h("p", { class: "wz-warn" }, t("local.external.own_warn")) : null));
     }
-    card.replaceChildren(...parts.filter(Boolean));
+    setChildren(card, parts);
   };
 
   // Следующий вопрос — разовым опросом страницы (polls.js): в скрытом окне он ждёт возврата.
