@@ -20,7 +20,7 @@ LiverUnfinished.page("wizard", () => Boolean(wizard && !wizard.created && JSON.s
 function newWizard(params) {
   const firstProject = params.get("project") || state.projects[0]?.id || "";
   const draft = {
-    engine: params.get("engine") === "codex" ? "codex" : "", purpose: "", role: "",
+    engine: "", purpose: "", role: "",
     project: firstProject, newProject: state.projects.length === 0, newProjectName: "",
     token: "", tokenCheck: null, users: state.guard?.ownerUserId ?? "", model: "", prompt: "", id: "", codex: {},
   };
@@ -33,7 +33,7 @@ function wizardCtx() {
 }
 
 function viewNewAgent(params) {
-  const restart = params.has("fresh") || params.has("project") || params.has("engine");
+  const restart = params.has("fresh") || params.has("project");
   if (!wizard || restart || wizard.created) wizard = newWizard(params);
   // Параметр одноразовый: иначе любая перерисовка (вход в аккаунт, возврат) сбросила бы черновик.
   if (restart) history.replaceState(null, "", "#/new-agent");
