@@ -50,6 +50,8 @@ en.Exists=Liver is already installed: %1%n%nIt updates itself from inside the pr
 ru.Exists=Liver уже установлен: %1%n%nОбновляется он сам, кнопкой в программе.
 en.NoFolder=The folder %1 was not created. Allow it when Windows asks, or go back and choose another folder.
 ru.NoFolder=Папка %1 не создана. Разрешите это в окне Windows или вернитесь назад и выберите другую папку.
+en.FolderFailed=The folder %1 could not be created (code %2). Go back and choose another one: on a drive of this computer and not inside the Windows folder.
+ru.FolderFailed=Папку %1 создать не удалось (код %2). Вернитесь назад и выберите другую: на диске этого компьютера и не внутри папки Windows.
 en.Finishing=Preparing Liver...
 ru.Finishing=Подготовка Liver...
 en.Failed=Liver was copied but could not be prepared:%n%n%1
@@ -181,8 +183,12 @@ begin
     exit;
   end;
   ExtractTemporaryFile('Liver.exe');
-  if not Exec(ExpandConstant('{tmp}\Liver.exe'), '--make-folder "' + Dir + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) or not DirExists(Dir) then
-    Result := FmtMessage(CustomMessage('NoFolder'), [Dir]);
+  { Коды — shell\src\platform\admin.rs; 1223 — человек ответил «Нет» в окне UAC. }
+  if not Exec(ExpandConstant('{tmp}\Liver.exe'), '--make-folder "' + Dir + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) or not DirExists(Dir) then begin
+    Log('Liver.exe --make-folder: ' + IntToStr(Code) + ', ' + SysErrorMessage(Code));
+    if Code = 1223 then Result := FmtMessage(CustomMessage('NoFolder'), [Dir])
+    else Result := FmtMessage(CustomMessage('FolderFailed'), [Dir, IntToStr(Code)]);
+  end;
 end;
 
 { Движок страниц окна: есть в Windows — не трогаем. Не встал — не сбой установки: Liver откроется прежним

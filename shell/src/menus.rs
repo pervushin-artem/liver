@@ -14,11 +14,11 @@ pub fn menu(items: &[Item]) -> Result<Menu, String> {
 }
 
 /// Строка меню программы.
-pub fn bar(columns: &[MenuColumn]) -> Result<Menu, String> {
+pub fn bar<'a>(columns: impl IntoIterator<Item = &'a MenuColumn>) -> Result<Menu, String> {
     let bar = Menu::new();
     for column in columns {
         let submenu = Submenu::new(&column.label, true);
-        for item in &column.items {
+        for item in column.items.iter() {
             submenu
                 .append(&*entry(item))
                 .map_err(|error| error.to_string())?;

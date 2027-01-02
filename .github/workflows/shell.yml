@@ -35,6 +35,8 @@ on:
       - "tests/test-shell-page.mjs"
       - "tests/test-shell-tasks.mjs"
       - "tests/test-shell-folder.mjs"
+      - "tests/test-shell-released.mjs"
+      - "desktop/tray-menu.mjs"
       - "desktop/icon.ico"
       - "tests/fixtures/shell/**"
 
@@ -121,7 +123,7 @@ jobs:
             program="$PWD/dist/unpacked/Liver.app/Contents/MacOS/liver-shell"
           fi
           test -f "$program"
-          LIVER_TEST_SHELL="$program" tools/with-screen.sh node --import ./tests/helpers/sandbox.mjs --test --test-concurrency=1 --test-timeout=400000 tests/test-shell-window.mjs tests/test-shell-page.mjs tests/test-shell-tasks.mjs tests/test-shell-folder.mjs
+          LIVER_TEST_SHELL="$program" tools/with-screen.sh node --import ./tests/helpers/sandbox.mjs --test --test-concurrency=1 --test-timeout=400000 tests/test-shell-window.mjs tests/test-shell-page.mjs tests/test-shell-tasks.mjs tests/test-shell-folder.mjs tests/test-shell-released.mjs
       - name: The archive is still the one that was built
         env:
           BUILT: ${{ steps.build.outputs.sha256 }}

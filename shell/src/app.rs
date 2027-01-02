@@ -764,7 +764,7 @@ impl App {
             // Прежняя строка меню исчезает после того, как встала новая.
             log(
                 "menu bar",
-                menus::bar(columns).map(|bar| {
+                menus::bar(columns.iter().chain(&self.ui.window_menu)).map(|bar| {
                     platform::set_app_menu(&bar);
                     self.menu_bar = Some(bar);
                 }),
