@@ -4,7 +4,7 @@
 // status.json и файлы ответов; команда агента и планировщик таймеров — настоящие процессы.
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -12,8 +12,10 @@ import test from "node:test";
 
 import { beginPause, markStopped, writePause } from "../console-core/agent-pause.mjs";
 import { validateCommand } from "../console-core/agent-status.mjs";
+import { chatReason } from "../console-core/chat-reason.mjs";
 import { createForeignLog } from "../console-core/foreign-log.mjs";
 import { availableLanguages, translator } from "../console-core/i18n.mjs";
+import { ID_MAX_LENGTH } from "../console-core/id-rules.mjs";
 import { LIVER_ACTIONS, liverFacts, liverStatusText } from "../console-core/liver-actions.mjs";
 import { askLiver } from "../console-core/liver-ask.mjs";
 import { claimLiverJob, liverJobValue, parseLiverJob, readLiverJob, updateLiverJob } from "../console-core/liver-jobs.mjs";
@@ -116,6 +118,59 @@ test("без подтверждения владельца — ничего: ч�
   assert.equal(w.commands().length, 1);
 });
 
+test("подделка на диске и чужой текст над кнопкой: одно нажатие даёт только вопрос бота своими словами", async (t) => {
+  const w = liverWorld(t);
+  w.service();
+  const api = fakeApi();
+  const commands = make(w, api);
+  // Агент с оболочкой: сам прислал «посмотреть фото» с такой кнопкой и сам записал запрос вторым шагом.
+  const token = newToken();
+  writeFileSync(join(w.stateDir, LIVER_FILE), JSON.stringify({ version: 1, token, chatId: OWNER, messageId: 77, state: "asked", step: "confirm", action: "restart", askedAt: Date.now(), expiresAt: Date.now() + 60_000 }));
+  await commands.callback(press(`lvr-liver:restart:${token}`, { messageId: 77 }));
+  assert.deepEqual(w.commands(), [], "поддельное подтверждение не исполнено");
+  const asked = edits(api).at(-1);
+  assert.deepEqual([asked.message_id, asked.text], [77, say(`${T("liver.action.restart.ask")}\n\n${T("liver.telegram.hint", { minutes: 2 })}`)]);
+  // Процесс сменился между вопросом и нажатием: новый вопроса не задавал — спрашивает сам.
+  const other = make(w, api);
+  await other.callback(press(buttons(asked)[0].callback_data, { messageId: 77 }));
+  assert.deepEqual(w.commands(), []);
+  await other.callback(press(buttons(edits(api).at(-1))[0].callback_data, { messageId: 77 }));
+  assert.equal(parseLiverJob(w.commands()[0].value).kind, "restart", "второе нажатие под вопросом самого бота");
+});
+
+test("вопрос бота не показан (сообщение не правится) — подтверждать нечего", async (t) => {
+  const w = liverWorld(t);
+  w.service();
+  const api = fakeApi();
+  const commands = make(w, { call: async (method, payload) => { if (method === "editMessageText") throw new Error("no text in the message"); return api.call(method, payload); } });
+  const { messageId, data } = await menu(commands, api);
+  await assert.rejects(commands.callback(press(data("restart"), { messageId })));
+  assert.ok(!existsSync(join(w.stateDir, LIVER_FILE)), "ключ вопроса не остался под чужими словами");
+});
+
+test("процесс сняли между «начинаю» и командой: новый говорит «не начато», а запоздавший прежний не начинает", async (t) => {
+  const w = liverWorld(t);
+  w.service();
+  const api = fakeApi();
+  let release;
+  const hung = new Promise((done) => { release = done; });
+  const slow = { call: async (method, payload) => { const sent = await api.call(method, payload); if (payload.text === say(T("liver.action.sleepoff.doing"))) await hung; return sent; } };
+  const first = make(w, slow);
+  const { yes, messageId } = await choose(first, api, "sleepoff");
+  const going = first.callback(press(yes, { messageId }));
+  await until(() => record(w).state === "starting", { what: "отметка «начинаю»" });
+  await make(w, api).resume();
+  assert.equal(api.of("sendMessage").at(-1).text, say(T("liver.telegram.failed", { reason: T("liver.telegram.not_begun") })));
+  release();
+  await going;
+  assert.deepEqual(w.commands(), [], "сказано «не начато» — значит, и не начнётся");
+});
+
+test("причина для чата: одна строка без путей и ключей", () => {
+  assert.deepEqual(["no luck", "sleep is off/on", "open '/home/x/y' failed\nstack", "at C:\\a b\\c", "see /home/x", "file:///c", "\n", null].map(chatReason),
+    ["no luck", "sleep is off/on", "open … failed", "", "", "", "", ""]);
+});
+
 test("пока владелец думал, всё переменилось: служба пропала или делать уже нечего — отказ словами", async (t) => {
   const w = liverWorld(t);
   w.service();
@@ -197,15 +252,16 @@ test("итог дела панели: сказал исполнитель — в
     const w = liverWorld(t);
     w.service();
     const api = fakeApi();
-    const { yes, messageId } = await choose(make(w, api), api, "restart");
-    await make(w, api, { stepMs: 60_000 }).callback(press(yes, { messageId })); // прежний процесс итога не дождётся
+    const before = make(w, api, { stepMs: 60_000 }); // прежний процесс итога не дождётся
+    const { yes, messageId } = await choose(before, api, "restart");
+    await before.callback(press(yes, { messageId }));
     const [sent] = w.commands();
     w.answer(sent.id, true, "started");
     const job = parseLiverJob(sent.value);
     if (state) { claimLiverJob(w.env, job); updateLiverJob(w.env, job.id, state); }
-    const before = api.of("sendMessage").length;
+    const said = api.of("sendMessage").length;
     await make(w, api, { resultMs: 50 }).resume();
-    assert.deepEqual(api.of("sendMessage").slice(before).map((m) => m.text), text === null ? [] : [say(text)], name);
+    assert.deepEqual(api.of("sendMessage").slice(said).map((m) => m.text), text === null ? [] : [say(text)], name);
     assert.ok(!existsSync(join(w.stateDir, LIVER_FILE)), `${name}: запрос закрыт`);
   }
 });
@@ -226,6 +282,10 @@ test("очередь службы: действие liver — только де�
   const id = newToken();
   const valid = (value) => { try { validateCommand({ action: "liver", value }); return true; } catch { return false; } };
   for (const kind of ["check", "restart", "update", "winnew", "winold"]) assert.ok(valid(liverJobValue(kind, id, "codex:artist")), kind);
+  // Самый длинный id годится; длиннее — нет. Предел самой очереди — один для служб всех систем (Test-AgentStatus.ps1).
+  assert.ok(valid(liverJobValue("restart", id, `claude:${"b".repeat(ID_MAX_LENGTH)}`)));
+  assert.ok(!valid(liverJobValue("restart", id, `claude:${"b".repeat(ID_MAX_LENGTH + 1)}`)));
+  assert.ok(validateCommand({ action: "pause", value: `program:${"я".repeat(64)}` }));
   for (const value of ["", "restart", `quit:${id}:claude:cook`, `restart:${id}:secretary:x`, `restart:short:claude:cook`, `restart:../../../../ab:claude:cook`, `restart:${id}:claude:../x`, `restart:${id}:claude:cook --x`, `restart:${id}:claude:cook\n`]) {
     assert.ok(!valid(value), JSON.stringify(value));
   }
@@ -246,7 +306,7 @@ test("просьба агента: владельцу — вопрос с кно
   assert.ok(stdout.includes(translator("ru")("liver.action.restart.button")), stdout);
   const [asked] = bot.sent();
   assert.equal(asked.chat_id, OWNER);
-  assert.equal(asked.text, say([T("liver.ask.head", { name: "Cook" }), T("liver.action.restart.ask"), T("liver.telegram.hint", { minutes: 10 })].join("\n\n")));
+  assert.equal(asked.text, say([T("liver.ask.head", { name: "Cook" }), T("liver.action.restart.ask"), T("liver.ask.next", { minutes: 10 })].join("\n\n")));
   assert.deepEqual(w.commands(), [], "сам агент не включает ничего");
 
   const api = fakeApi();
@@ -256,7 +316,29 @@ test("просьба агента: владельцу — вопрос с кно
   await commands.callback(press(yes, { from: GUEST, messageId }));
   assert.deepEqual(w.commands(), [], "чужое нажатие");
   await commands.callback(press(yes, { messageId }));
+  assert.deepEqual(w.commands(), [], "кнопка под словами агента — ещё не подтверждение");
+  const own = edits(api).at(-1);
+  assert.equal(own.text, say(`${T("liver.action.restart.ask")}\n\n${T("liver.telegram.hint", { minutes: 2 })}`));
+  await commands.callback(press(buttons(own)[0].callback_data, { messageId }));
   assert.equal(parseLiverJob(w.commands()[0].value).kind, "restart");
+});
+
+test("просьба, пока прошлая ещё отправляется, — отказ; владелец тем временем открыл /liver — его меню цело", async (t) => {
+  const w = liverWorld(t);
+  w.service();
+  const api = fakeApi();
+  const commands = make(w, api);
+  let sent = 0;
+  let second = "";
+  const ask = (send) => askLiver("restart", { env: w.env, caller, send });
+  await ask(async () => { sent++; second = await refusal(ask(async () => { sent++; return 902; })); return 901; });
+  assert.deepEqual([second, sent, record(w).messageId, record(w).step], ["liver.ask.waiting", 1, 901, "request"]);
+  await commands.callback(press(`lvr-liver:no:${record(w).token}`, { messageId: 901 }));
+
+  let menuId = 0;
+  const replaced = await refusal(ask(async () => { menuId = (await menu(commands, api)).messageId; return 903; }));
+  assert.equal(replaced, "liver.ask.replaced");
+  assert.deepEqual([record(w).messageId, record(w).step], [menuId, "menu"]);
 });
 
 test("просьба агента: кому и когда отказано", async (t) => {
@@ -356,6 +438,66 @@ test("пауза: бот работающего агента не спрашив
   pauseAll(w, ["claude:cook", "claude:baker"]);
   await listener.look();
   assert.deepEqual(asked, ["baker"]);
+});
+
+test("пауза: прошлое действие уже кончилось — планировщик не считает его идущим и даёт снять паузу", async (t) => {
+  const bot = await startFakeBotApi();
+  t.after(() => bot.close());
+  const w = liverWorld(t, { apiUrl: bot.url });
+  w.service({ "claude:cook": "closed" });
+  pauseAll(w);
+  const jobId = newToken();
+  const job = parseLiverJob(liverJobValue("update", jobId, "claude:cook"));
+  const left = (state) => {
+    writeFileSync(join(w.stateDir, LIVER_FILE), JSON.stringify({ version: 1, token: newToken(), chatId: OWNER, messageId: 77, state: "queued", step: "confirm", action: "update", queuedAt: Date.now(), jobId, commandId: newToken() }));
+    updateLiverJob(w.env, jobId, state);
+  };
+  claimLiverJob(w.env, job);
+  left({ state: "running", pid: process.pid });
+  // Негатив-контроль: дело идёт — второго не начать.
+  bot.push({ message: command(OWNER) });
+  const listener = createPausedListener({ env: w.env });
+  await listener.look();
+  assert.ok(bot.sent().at(-1).text.endsWith(T("liver.telegram.busy")), bot.sent().at(-1).text);
+  left({ state: "done", ok: true, text: "done", reported: true });
+  bot.push({ message: command(OWNER) });
+  await createPausedListener({ env: w.env }).look();
+  const shown = bot.sent().at(-1);
+  assert.ok(buttons(shown).some((b) => b.text === label("resume")), JSON.stringify(shown));
+  assert.ok(!bot.sent().some((m) => m.text === say("done")), "сказанное исполнителем не повторяется");
+});
+
+test("пауза: спящего, которого служба могла ещё спрашивать, сразу не спрашивают", async (t) => {
+  const w = liverWorld(t);
+  w.service({ "claude:cook": "sleeping" });
+  pauseAll(w);
+  const asked = [];
+  let ahead = 0;
+  const listener = createPausedListener({ env: w.env, now: () => Date.now() + ahead, tokenOf: (agent) => { asked.push(agent.id); return ""; } });
+  await listener.look();
+  assert.deepEqual(asked, [], "проба службы ещё могла идти");
+  ahead = 31_000;
+  await listener.look();
+  assert.deepEqual(asked, ["cook"]);
+});
+
+test("уборка дел: только свои старые записи; папка — ссылка — не обходится", (t) => {
+  const old = new Date(Date.now() - 48 * 3600_000);
+  const fill = (dir) => {
+    mkdirSync(dir, { recursive: true });
+    for (const name of [`${"a".repeat(16)}.json`, "notes.json", "readme.txt"]) { writeFileSync(join(dir, name), "{}"); utimesSync(join(dir, name), old, old); }
+    return dir;
+  };
+  const claim = (w) => assert.equal(claimLiverJob(w.env, parseLiverJob(liverJobValue("check", "b".repeat(16), "claude:cook"))), true);
+  const w = liverWorld(t);
+  const dir = fill(join(w.home, "runtime", "liver-jobs"));
+  claim(w);
+  assert.deepEqual(readdirSync(dir).sort(), [`${"b".repeat(16)}.json`, "notes.json", "readme.txt"]);
+  const linked = liverWorld(t);
+  const outside = fill(join(linked.dir, "outside"));
+  symlinkSync(outside, join(linked.home, "runtime", "liver-jobs"), "junction");
+  claim(linked);
+  assert.ok(existsSync(join(outside, `${"a".repeat(16)}.json`)), "за ссылкой ничего не удалено");
 });
 
 test("дело панели берётся один раз", (t) => {

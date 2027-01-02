@@ -156,13 +156,16 @@ export function createPanelCommands({
     await run.press(choice, record, answer);
   }
 
-  /** Новый процесс: итог отданного прежним и сроки открытых кнопок; ради одних сроков команда не грузится. */
-  async function resume() {
-    await Promise.all([...stores].map(async ([name, store]) => {
+  /**
+   * Новый процесс: итог отданного прежним и сроки открытых кнопок; ради одних сроков команда не грузится.
+   * only — только эти команды (планировщик на паузе отвечает лишь за /liver).
+   */
+  async function resume({ only = NAMES } = {}) {
+    await Promise.all([...stores].filter(([name]) => only.includes(name)).map(async ([name, store]) => {
       if (name === "restart") { await restart.resume(); return; }
       const record = store.read();
       if (!record || await store.resumeAsked(record)) return;
-      const run = record.state === "queued" ? await handler(name) : null;
+      const run = ["starting", "queued"].includes(record.state) ? await handler(name) : null;
       if (run?.resume) await run.resume(record);
       else store.take(record.token); // вид неизвестен — убрать
     }));

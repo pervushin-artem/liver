@@ -175,6 +175,16 @@ try {
     Assert-Equal 'мусор — ошибка, а не падение' $read[4].Error 'команда не разобрана'
     Assert-Equal 'забранные команды удалены, временный файл не тронут' ((@([IO.Directory]::GetFiles($commands) | ForEach-Object { [IO.Path]::GetFileName($_) }) | Sort-Object) -join ',') 'aaaaaaaa06.json.tmp-1,bad name!.json'
 
+    # Предел значения — один на обе стороны очереди; самое длинное дело панели — с id агента в 64 знака.
+    $longest = 'restart:' + ('a' * 16) + ':claude:' + ('b' * 64)
+    & $write 'bbbbbbbb01.json' ('{"action":"liver","value":"' + $longest + '","issuedAt":"' + $iso + '"}')
+    & $write 'bbbbbbbb02.json' ('{"action":"pause","value":"program:' + ('c' * 64) + '","issuedAt":"' + $iso + '"}')
+    & $write 'bbbbbbbb03.json' ('{"action":"pause","value":"' + ('d' * ($script:panelActions.ValueMaxLength + 1)) + '","issuedAt":"' + $iso + '"}')
+    $long = @(Read-PanelCommands $commands $script:panelActions.Ids $now)
+    Assert-Equal 'дело панели с id в 64 знака — принято' ($long[0].Error + $long[0].Value) $longest
+    Assert-Equal 'программа паузы в 64 знака — принята' $long[1].Error ''
+    Assert-Equal 'длиннее предела — отказ' $long[2].Error 'слишком длинное значение'
+
     $results = Join-Path $temp 'results'
     Write-PanelCommandResult $results 'aaaaaaaa01' $true 'Запускаю a…'
     $result = [IO.File]::ReadAllText((Join-Path $results 'aaaaaaaa01.json')) | ConvertFrom-Json

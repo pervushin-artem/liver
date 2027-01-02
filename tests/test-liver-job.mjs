@@ -15,6 +15,7 @@ import { tryFileLock } from "../console-core/file-lock.mjs";
 import { readNewWindow, translator } from "../console-core/i18n.mjs";
 import { liverJobValue, parseLiverJob, readLiverJob } from "../console-core/liver-jobs.mjs";
 import { OwnerMessageError } from "../console-core/owner-message.mjs";
+import { beginPause, markStopped, writePause } from "../console-core/agent-pause.mjs";
 import { clearStopMark } from "../console-core/panel-stop-mark.mjs";
 import { serviceText } from "../console-core/service-text.mjs";
 import { ensureSupervisor } from "../console-core/supervisor.mjs";
@@ -38,6 +39,10 @@ const T = translator("en");
 const SECRET = "s".repeat(43);
 const jobOf = (kind) => parseLiverJob(liverJobValue(kind, newToken(), "claude:cook"));
 const failed = (kind, reason) => T(`liver.job.${kind}.failed`, { reason });
+const DETAILS = T("liver.job.details", { file: restartLogName });
+const KEPT = T("liver.job.agents_kept");
+/** Чужая ошибка: причина и куда смотреть. */
+const foreign = (reason) => `${reason}. ${DETAILS}`;
 
 const freePort = () => new Promise((done, fail) => {
   const probe = createServer().once("error", fail).listen(0, "127.0.0.1", () => { const { port } = probe.address(); probe.close(() => done(port)); });
@@ -77,20 +82,44 @@ test("перезапуск: «готово» — только когда сме�
   const w = liverWorld(t);
   const good = await run(w, "restart");
   assert.deepEqual(good.asked, [["POST", "/api/restart", { window: false }]]);
-  assert.deepEqual(good.said, [["cook", serviceText(T("liver.job.restart.done", { version: "1.0" }), T)]]);
+  assert.deepEqual(good.said, [["cook", serviceText(`${T("liver.job.restart.done", { version: "1.0" })} ${KEPT}`, T)]]);
   assert.deepEqual([good.state.state, good.state.ok, good.state.reported], ["done", true, true]);
 
   const noService = await run(w, "restart", { stuck: ["service"] });
-  assert.deepEqual(noService.texts, [serviceText(failed("restart", T("liver.job.no_service", { minutes: 0 })), T)]);
-  // Причина — последняя ошибка журнала этого перезапуска; прежние — не про него.
+  assert.deepEqual(noService.texts, [serviceText(failed("restart", `${T("liver.job.no_service", { minutes: 0 })} ${DETAILS}`), T)]);
+  // Причина — по журналу этого перезапуска, своими словами; прежние ошибки — не про него.
   const line = (at, text) => `${new Date(at).toISOString()} [1] ${text}\n`;
-  writeFileSync(join(w.home, restartLogName), line(Date.now() - 60_000, "error: old trouble") + line(Date.now() + 60_000, "error: server start: EADDRINUSE") + line(Date.now() + 60_000, "service: left running"));
+  writeFileSync(join(w.home, restartLogName), line(Date.now() - 60_000, "error: server start: ENOSPC") + line(Date.now() + 60_000, "error: server start: Error: listen EADDRINUSE 127.0.0.1:1 at C:\\Users\\runneradmin\\app\\server.mjs") + line(Date.now() + 60_000, "service: left running"));
   const noServer = await run(w, "restart", { stuck: ["server", "service"] });
-  assert.deepEqual(noServer.texts, [serviceText(failed("restart", `${T("liver.job.no_server", { minutes: 0 })} (server start: EADDRINUSE)`), T)]);
+  assert.deepEqual(noServer.texts, [serviceText(failed("restart", `${T("liver.job.no_server", { minutes: 0 })} ${T("liver.job.cause", { cause: T("liver.job.cause.port") })} ${DETAILS}`), T)]);
   assert.equal(noServer.state.ok, false);
 
   const refused = await run(w, "restart", { answers: { "/api/restart": new Error("did not start") } });
-  assert.deepEqual(refused.texts, [serviceText(failed("restart", "did not start"), T)]);
+  assert.deepEqual(refused.texts, [serviceText(failed("restart", foreign("did not start")), T)]);
+});
+
+test("чужая ошибка: в чат — ни пути, ни стека, целиком — в restart.log", async (t) => {
+  const w = liverWorld(t);
+  const log = () => readFileSync(join(w.home, restartLogName), "utf8");
+  for (const [message, reason] of [
+    ["EACCES: permission denied, open 'C:\\Users\\runneradmin\\data.json'", T("liver.job.cause.access")],
+    ["cannot load C:\\Users\\me two\\x.mjs", T("liver.job.internal")],
+    ["broken: /home/runneradmin/app/x.mjs", T("liver.job.internal")],
+    ["detected dubious ownership in repository at 'C:/Users/runneradmin/app'", "detected dubious ownership in repository at …"],
+    ["first line\n    at start (/home/runneradmin/app/x.mjs:1:1)", "first line"],
+  ]) {
+    const { texts } = await run(w, "restart", { answers: { "/api/restart": new Error(message) } });
+    assert.deepEqual(texts, [serviceText(failed("restart", foreign(reason)), T)]);
+    assert.ok(!texts[0].includes("runneradmin"), texts[0]);
+    assert.ok(log().includes(message), "в журнале — как есть");
+  }
+});
+
+test("на паузе о работе агентов не говорят: они стоят и дальше", async (t) => {
+  const w = liverWorld(t);
+  writePause(markStopped(beginPause(null, []), () => false), w.env);
+  const { texts } = await run(w, "restart");
+  assert.deepEqual(texts, [serviceText(`${T("liver.job.restart.done", { version: "1.0" })} ${T("liver.job.agents_paused")}`, T)]);
 });
 
 test("обновление: нет новой версии, поставлена, не поставлена, поставлена без перезапуска — разными словами", async (t) => {
@@ -101,13 +130,15 @@ test("обновление: нет новой версии, поставлена
   assert.deepEqual([none.texts, none.asked.length, none.state.ok], [texts(T("liver.job.update.none", { version: "1.0" })), 1, true]);
   const done = await update({ "/api/update": { restarting: true } });
   assert.deepEqual(done.asked.at(-1), ["POST", "/api/update", { target: "abc", window: false }]);
-  assert.deepEqual(done.texts, texts(T("liver.job.update.done", { from: "1.0", to: "1.1" })));
-  assert.deepEqual((await update({ "/api/update/check": { error: "no network" } })).texts, texts(failed("update", "no network")));
+  assert.deepEqual(done.texts, texts(`${T("liver.job.update.done", { from: "1.0", to: "1.1" })} ${KEPT}`));
+  assert.deepEqual((await update({ "/api/update/check": { error: "no network" } })).texts, texts(failed("update", foreign("no network"))));
   assert.deepEqual((await update({ "/api/update/check": { supported: false } })).texts, texts(failed("update", T("liver.job.unsupported"))));
-  assert.deepEqual((await update({ "/api/update": new Error("disk full") })).texts, texts(failed("update", "disk full")));
+  const unreadable = T("liver.job.git_unreadable", { error: "dubious ownership at …" });
+  assert.deepEqual((await update({ "/api/update/check": { supported: false, problem: "dubious ownership at '/home/runneradmin/app'" } })).texts, texts(failed("update", `${unreadable} ${DETAILS}`)), "почему git не читается — не теряется");
+  assert.deepEqual((await update({ "/api/update": new Error("disk full") })).texts, texts(failed("update", foreign("disk full"))));
   const stuck = (reason) => texts(failed("update", T("liver.job.update.stuck", { version: "1.1", reason })));
-  assert.deepEqual((await update({ "/api/update": { restarting: false, restartError: "no helper" } })).texts, stuck("no helper"));
-  assert.deepEqual((await update({ "/api/update": { restarting: true } }, { stuck: ["server"] })).texts, stuck(T("liver.job.no_server", { minutes: 0 })));
+  assert.deepEqual((await update({ "/api/update": { restarting: false, restartError: "no helper" } })).texts, stuck(foreign("no helper")));
+  assert.deepEqual((await update({ "/api/update": { restarting: true } }, { stuck: ["server"] })).texts, stuck(`${T("liver.job.no_server", { minutes: 0 })} ${DETAILS}`));
 });
 
 test("окно: новое — только готовое; выбранное открывается заново, если Liver открыт", async (t) => {
@@ -128,7 +159,9 @@ test("проверка новой версии ничего не меняет и
   const found = await run(w, "check", { update: async () => ({ supported: true, available: true, latest: "9.9.9" }) });
   assert.deepEqual([found.asked, found.said, found.state.data.update], [[], [], { available: true, latest: "9.9.9" }]);
   const offline = await run(w, "check", { update: async () => { throw new Error("no network"); } });
-  assert.deepEqual(offline.state.data.update, { reason: "no network" });
+  assert.deepEqual(offline.state.data.update, { reason: foreign("no network") });
+  const broken = await run(w, "check", { update: async () => ({ supported: false, problem: "bad index" }) });
+  assert.deepEqual(broken.state.data.update, { reason: `${T("liver.job.git_unreadable", { error: "bad index" })} ${DETAILS}` });
 });
 
 test("дело одно за раз, и каждое — один раз: повтор того же номера ничего не делает", async (t) => {
@@ -202,7 +235,7 @@ test("перезапуск целиком: сервер не запущен, о�
     assert.equal(await panelBoot({ env: w.env }), "", "сервер не запущен");
     enqueueCommand(w.env, { action: "liver", value: liverJobValue("restart", newToken(), "claude:cook") });
     const said = await until(() => bot.sent()[0], { timeoutMs: 140_000, what: () => `итог\n${log("service.log")}\n${log(restartLogName)}` });
-    assert.equal(said.text, serviceText(T("liver.job.restart.done", { version: formatVersion(currentVersion()) }), T), log(restartLogName));
+    assert.equal(said.text, serviceText(`${T("liver.job.restart.done", { version: formatVersion(currentVersion()) })} ${KEPT}`, T), log(restartLogName));
     assert.ok(await panelBoot({ env: w.env }), "сервер отвечает");
     assert.ok(service() && service() !== started[0], "служба — новым процессом");
   } finally {

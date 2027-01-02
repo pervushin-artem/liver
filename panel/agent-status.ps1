@@ -54,6 +54,7 @@ function Read-PanelActionCatalog {
         Actions        = @($raw.actions)
         ByKey          = $byKey
         NavigationKeys = @($raw.navigationKeys | ForEach-Object { [string]$_ })
+        ValueMaxLength = [int]$raw.valueMaxLength
     }
 }
 
@@ -299,6 +300,7 @@ function Write-AgentStatusSnapshot([string]$Path, $Snapshot) {
 # того, как оператор передумал, хуже, чем никакая.
 function Read-PanelCommands([string]$Dir, [string[]]$KnownActions, [datetime]$Now, [int]$MaxAgeSeconds = 120) {
     $commands = @()
+    $valueMax = $script:panelActions.ValueMaxLength
     if (-not [IO.Directory]::Exists($Dir)) { return $commands }
     foreach ($file in @([IO.Directory]::GetFiles($Dir, '*.json') | Sort-Object)) {
         $id = [IO.Path]::GetFileNameWithoutExtension($file)
@@ -314,7 +316,7 @@ function Read-PanelCommands([string]$Dir, [string[]]$KnownActions, [datetime]$No
         $issued = [datetime]::MinValue
         if ($KnownActions -notcontains $command.Action) { $command.Error = Get-PanelText 'ps.action.unknown' @{ action = $command.Action } }
         elseif ($command.Target -and $command.Target -notmatch '^(claude|codex|secretary):[^\\/:*?"<>|]{1,80}$') { $command.Error = Get-PanelText 'ps.command.bad_target' }
-        elseif ($command.Value.Length -gt 64) { $command.Error = Get-PanelText 'ps.command.value_too_long' }
+        elseif ($command.Value.Length -gt $valueMax) { $command.Error = Get-PanelText 'ps.command.value_too_long' }
         elseif (-not [datetime]::TryParse([string]$raw.issuedAt, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$issued)) { $command.Error = Get-PanelText 'ps.command.no_time' }
         elseif ([Math]::Abs(($Now.ToUniversalTime() - $issued.ToUniversalTime()).TotalSeconds) -gt $MaxAgeSeconds) { $command.Error = Get-PanelText 'ps.command.expired' }
         $commands += $command

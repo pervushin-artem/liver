@@ -5,7 +5,13 @@
 //
 // Очередь остаётся за агентом: getUpdates БЕЗ offset ничего не подтверждает (как проба спящего,
 // service/sleep.mjs). Поэтому после паузы агент получит и эту /liver; второй раз на неё не отвечают
-// (telegram-liver.mjs, firstTime). Бот работающего агента не трогается: его канал отобрал бы такой опрос.
+// (telegram-liver.mjs, firstTime).
+//
+// Одного бота двое не опрашивают (Telegram ответил бы 409). Работающего агента здесь не спрашивают: его канал
+// отобрал бы такой опрос. Спящих на паузе не спрашивает служба: rowState (service/supervise-plan.mjs) и
+// супервизор Windows (Test-FleetPaused в panel/launch-all.ps1) до пробы не доходят, а проба, начатая перед
+// самой паузой, успевает кончиться за SETTLE_MS. Паузу сняли посреди взгляда — наложиться может один короткий
+// запрос: очередь он не меняет, агент свой опрос повторяет, а проба службы считает неясность поводом будить.
 import { readFleetStatus } from "./agent-status.mjs";
 import { chatLogRoot } from "./chat-log.mjs";
 import { knownEngine } from "./engines.mjs";
@@ -19,8 +25,11 @@ import { resolveAgent } from "./timers.mjs";
 const FLOOD_MS = SUPERVISOR_POLICY.sleep.floodBackoffSeconds * 1000;
 const PEEK_TIMEOUT_MS = 10_000;
 const PEEK_LIMIT = 100;
-/** Состояния, в которых процесса агента точно нет. */
-const STOPPED = new Set(["closed", "sleeping", "sleep-probe-failed"]);
+/** Состояния, в которых процесса агента точно нет; спящих до паузы спрашивала служба. */
+const PROBED = ["sleeping", "sleep-probe-failed"];
+const STOPPED = new Set(["closed", ...PROBED]);
+/** Проба спящего — два запроса подряд, у каждого свой срок (service/sleep.mjs). */
+const SETTLE_MS = 2 * SUPERVISOR_POLICY.sleep.probeTimeoutSeconds * 1000;
 
 const isLiver = (update) => (update.callback_query
   ? String(update.callback_query.data ?? "").startsWith(`${CALLBACK_PREFIX}liver:`)
@@ -41,6 +50,8 @@ export function createPausedListener({ env = process.env, log = () => {}, now = 
         stateDir: chatLogRoot(agent.engine, agent.stateDir), call: (method, payload) => tg.call(method, payload), env, agent, log: (line) => log(`${key}: ${line}`),
       });
       bots.set(key, { tg, commands, seen: new Set(), nextAt: 0 });
+      // Начатое самим агентом до паузы: досказать итог. Ждать его здесь не надо.
+      void commands.resume({ only: ["liver"] }).catch((error) => log(`${key}: итог прошлого действия: ${error.message}`));
     }
     return bots.get(key);
   }
@@ -62,10 +73,12 @@ export function createPausedListener({ env = process.env, log = () => {}, now = 
 
   return {
     async look() {
-      if (!isPaused(readPause(env))) { bots.clear(); return; }
+      const pause = readPause(env);
+      if (!isPaused(pause)) { bots.clear(); return; }
+      const settled = !(now() - Date.parse(pause.since) < SETTLE_MS);
       const fleet = readFleetStatus(env);
       if (!fleet.running) return; // снимок стар: кто работает, не известно
-      await Promise.all(fleet.agents.filter((agent) => knownEngine(agent.kind) && STOPPED.has(agent.state))
+      await Promise.all(fleet.agents.filter((agent) => knownEngine(agent.kind) && STOPPED.has(agent.state) && (settled || !PROBED.includes(agent.state)))
         .map((agent) => peek(agent.key).catch((error) => log(`пауза: /liver у ${agent.key} не проверена: ${error.message}`))));
     },
   };

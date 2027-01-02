@@ -5,7 +5,8 @@
 //
 // Агент Claude зовёт команду таймеров панели (timers-cli.mjs: liver <действие>), Codex — инструмент моста
 // AgentMessage с адресом «liver:». Кнопку обслуживает тот же обработчик, что /liver (telegram-liver.mjs):
-// запрос ложится в его файл, и открыт у агента всегда один.
+// запрос ложится в его файл, и открыт у агента всегда один. Нажатие здесь ещё не подтверждение: бот переспросит
+// своими словами (там же, confirming).
 import { join } from "node:path";
 
 import { weakCaller } from "./caller.mjs";
@@ -63,25 +64,36 @@ export async function askLiver(actionId, { env = process.env, caller = callerFro
   if (!target.chat || target.chat !== commandOwnerOf(agent, env)) throw new TextError("liver.ask.no_owner");
   const store = createButtonStore({ file: join(chatLogRoot(agent.engine, agent.stateDir), LIVER_FILE), now, log: () => {}, onExpire: () => {} });
 
-  // Счёт и запись — одним делом: просьбы, посланные разом, предел не обойдут. Считается и неотправленная.
-  withFileLock(join(consoleHome(env), "runtime", `liver-ask-${agent.id}.lock`), () => {
+  // Проверка, счёт и запись — одним делом: просьбы, посланные разом, предел не обойдут и друг друга не затрут.
+  // Считается и неотправленная. Номер сообщения дописывается потом, если запрос всё ещё наш.
+  const token = newToken();
+  const draft = { version: 1, token, chatId: target.chat, messageId: 0, state: "asked", step: "request", action: action.id, askedAt: now(), expiresAt: now() + ASK_MS };
+  const locked = (fn) => withFileLock(join(consoleHome(env), "runtime", `liver-ask-${agent.id}.lock`), fn, { busy: () => new TextError("liver.ask.waiting") });
+  locked(() => {
     const open = store.read();
-    if (liverBusy(open, now())) throw new TextError("liver.telegram.busy");
+    if (liverBusy(env, open, now())) throw new TextError("liver.telegram.busy");
     if (open?.state === "asked" && now() < open.expiresAt) throw new TextError("liver.ask.waiting");
     if (askedSince(env, agent.id, now() - HOUR_MS) >= ASKS_PER_HOUR) throw new TextError("liver.ask.rate", { max: ASKS_PER_HOUR });
     appendLog(asksLog(env), `${JSON.stringify({ at: new Date(now()).toISOString(), agent: agent.id, action: action.id })}\n`);
-  }, { busy: () => new TextError("liver.ask.waiting") });
+    store.write(draft);
+  });
 
   const t = panelTranslator(env);
   const origin = foreignOrigin(agent.id, { env, now: new Date(now()) });
   const text = [
     t("liver.ask.head", { name: agent.purpose }), t(`liver.action.${action.id}.ask`),
     ...(hasForeign(origin) ? [t("liver.ask.foreign", { who: whoText(origin, t) || t("timer.origin.who_unknown") })] : []),
-    t("liver.telegram.hint", { minutes: ASK_MS / 60_000 }),
+    t("liver.ask.next", { minutes: ASK_MS / 60_000 }),
   ].join("\n\n");
-  const token = newToken();
-  const messageId = await send(target, serviceText(text, t), { env, silent: false, replyMarkup: confirmKeyboard(action, token, t) });
+  let messageId = null;
+  try { messageId = await send(target, serviceText(text, t), { env, silent: false, replyMarkup: confirmKeyboard(action, token, t) }); }
+  finally {
+    locked(() => {
+      const ours = store.take(token);
+      if (ours && messageId) store.write({ ...ours, messageId });
+      else if (messageId) throw new TextError("liver.ask.replaced");
+    });
+  }
   if (!messageId) throw new TextError("liver.ask.not_sent");
-  store.write({ version: 1, token, chatId: target.chat, messageId, state: "asked", step: "confirm", action: action.id, askedAt: now(), expiresAt: now() + ASK_MS });
   return translator("ru")("liver.ask.sent", { action: translator("ru")(`liver.action.${action.id}.button`) });
 }

@@ -30,6 +30,7 @@ export const AGENT_STATES = Object.freeze(readJsonRequired(join(here, "agent-sta
 const ACTION_CATALOG = readJsonRequired(join(here, "panel-actions.json"));
 /** Каталог действий пульта: [{ id, scope, label, consoleKeys }]. */
 export const PANEL_ACTIONS = Object.freeze(ACTION_CATALOG.actions.map((a) => Object.freeze({ ...a })));
+const VALUE_MAX_LENGTH = ACTION_CATALOG.valueMaxLength;
 // Виды строк флота: движки таблицы (engines.json) и секретарь.
 export const AGENT_KINDS = Object.freeze([...ENGINES, "secretary"]);
 
@@ -137,6 +138,7 @@ export function validateCommand({ action, target, value } = {}) {
     return { action, target: String(target), value: String(value) };
   }
   if (spec.scope !== "agent" && target) throw new TextError("registry.command.no_target");
+  if (String(value ?? "").length > VALUE_MAX_LENGTH) throw new TextError("ps.command.value_too_long");
   if (action === "model" && !CLAUDE_MODELS_RE.test(String(value ?? ""))) throw new TextError("registry.command.bad_model");
   if (action === "sleep" && !["on", "off", ""].includes(String(value ?? ""))) throw new TextError("registry.command.sleep_value");
   // quit со значением agents — «Остановить → Всё»: служба гасит агентов и выходит одним
