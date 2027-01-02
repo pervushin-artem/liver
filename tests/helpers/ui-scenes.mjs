@@ -247,7 +247,7 @@ const layout = { available: true, agents: 6, problems: [], moving: false, error:
 const layoutScene = (id, fields) => scene(`disk-move-${id}`, { hash: "/disk", card: '[data-card="layout"]', api: { "GET /api/layout": { ...layout, ...fields } } });
 layoutScene("offer", {});
 layoutScene("busy", { busy: [{ key: "claude:shop-support", name: "shop-support" }] });
-for (const at of ["launching", "waiting", "stopping", "moving", "starting", "restoring"]) layoutScene(`step-${at}`, { moving: true, progress: { step: at, names: "shop-support", until: "2027-01-01T12:00:00Z", done: 2, total: 6, waiting: "shop-support" } });
+for (const at of ["launching", "waiting", "stopping", "moving", "starting", "restoring"]) layoutScene(`step-${at}`, { moving: true, progress: { step: at, names: "shop-support", until: new Date(Date.now() + 600_000).toISOString(), done: 2, total: 6, waiting: "shop-support" } });
 for (const code of ["busy-timeout", "quit-no-answer", "quit-partial", "service-stayed", "service-unknown", "folder-busy", "agents-alive", "stranded", "other"]) layoutScene(`fail-${code}`, { failure: { code, params: { names: "shop-support", path: "C:\\Liver\\data\\projects\\shop", paths: "C:\\Liver\\data\\projects\\shop", minutes: 15, seconds: 90 }, error: "EBUSY" }, error: "EBUSY" });
 scene("privacy", { hash: "/privacy" });
 scene("privacy-details", { hash: "/privacy", act: openAll });
@@ -365,7 +365,7 @@ for (const reason of ["not-started", "starting", "moving"]) settings(`service-${
 settings("service-console", '[data-card="service"]', { "GET /api/status": (d) => { d.supervisor.mode = "console"; return d; } });
 settings("sleep-off", '[data-card="sleep"]', { "GET /api/status": (d) => ({ ...d, sleepEnabled: false }) });
 const shadow = { state: "running", passes: 86000, missed: 0, trusted: true, part: { passMs: 3, memoryMb: 48 }, faults: [], differences: [] };
-const shadowScene = (id, fields) => settings(`diagnostics-${id}`, '[data-card="diagnostics"]', { "GET /api/diagnostics": withValue({ ...shadow, ...fields }, (d, v, W) => ({ shadow: { ...v, since: W.ago(2000), writtenAt: W.ago(1), faults: v.faults.map((f) => ({ ...f, lastAt: W.ago(60) })), differences: v.differences.map((x) => ({ ...x, lastAt: W.ago(30) })) } })) });
+const shadowScene = (id, fields) => settings(`diagnostics-${id}`, '[data-card="diagnostics"]', { "GET /api/diagnostics": withValue({ ...shadow, ...fields }, (d, v, W) => ({ shadow: { ...v, since: W.ago(2000), writtenAt: W.ago(1), faults: v.faults.map((f) => ({ ...f, lastAt: W.ago(60) })), differences: v.differences.map((x) => ({ ...x, lastAt: W.ago(30) })) } })) }, { act: openAll });
 shadowScene("same", {});
 shadowScene("differs", { differences: [{ kind: "state", count: 3, open: 1, agent: "shop-support", supervisor: "idle", part: "working" }] });
 shadowScene("faulty", { missed: 4000, trusted: false, faults: [{ reason: "timeout", count: 4 }] });

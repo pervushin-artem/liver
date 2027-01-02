@@ -226,6 +226,8 @@ details summary:hover { color: var(--ink); }
 /* Врезка — текст с полосой слева, без рамки вокруг: рамка со скруглением — это вид
    поля ввода, и подпись «в рамке» человек принимает за поле. */
 .callout { border: 0; border-left: 3px solid var(--line-hover); border-radius: 0; padding: 2px 0 2px 14px; margin: 0 0 14px; color: var(--ink-2); background: transparent; max-width: 760px; }
+/* После строки без своего отступа (переключатель, подпись мелким) плашка не липнет к ней. */
+.seg + .callout, .hint + .callout, .set-row + .callout { margin-top: 12px; }
 .callout.danger { border-left-color: var(--accent); background: var(--accent-soft); padding: 10px 14px; border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
 .callout strong { display: block; margin-bottom: 2px; font-size: 13.5px; font-weight: 700; color: var(--ink); }
 .callout.danger strong { color: var(--accent); }

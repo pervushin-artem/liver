@@ -358,7 +358,7 @@
   "project.advanced": "Advanced: short name, folder and label",
   "project.create": "Create project",
   "project.created": "Project created.",
-  "project.empty_text": "A project is a folder agents work in, for example \"Home\" or \"Work\". Create your first project below.",
+  "project.empty_text": "For example, \"Home\" or \"Work\". Create your first project below.",
   "project.empty_title": "No projects yet",
   "project.id": "Short name",
   "project.id_hint": "Latin letters, for folders and links; generated from the name",
