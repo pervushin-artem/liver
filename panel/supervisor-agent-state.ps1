@@ -293,8 +293,7 @@ function Test-CodexAgentBusy([string]$AgentDir) {
 # Разлогин Codex: мост живой и «простаивает», но выполнить не может ничего — до входа
 # оператора каждая задача упрётся в отозванный токен. Признак ставит сам мост
 # (state.authFailure, см. codex-bridge/bridge.mjs); панель обязана показать это так же
-# громко, как у Claude, иначе оператор узнаёт о разлогине, только написав боту —
-# ровно как 12.08.2026.
+# громко, как у Claude, иначе оператор узнаёт о разлогине, только написав боту.
 # Мост сам проверяет изоляцию исполнением при старте и, не подтвердив, не
 # стартует (codex-bridge/bridge.mjs, checkIsolationOrStop); итог — state.isolation.
 function Test-CodexIsolationFailed([string]$AgentDir) {
@@ -353,10 +352,10 @@ function Get-CodexUsageLimit([string]$AgentDir) {
 #
 # Совпадения номера НЕДОСТАТОЧНО. Служба может умереть, не убрав за собой файл
 # (снятие, обрыв, сон машины), а Windows переиспользует номера процессов. Тогда
-# панель показала бы «на связи» на постороннем процессе. Найдено 03.09.2026.
-# Но и одного «номер = node.exe» мало: лаунчеры до 31.10.2026 писали в bridge.pid
-# СВОЙ номер (powershell), и живую службу панель считала закрытой — так поднялся
-# второй секретарь. Поэтому ищем саму службу: node.exe bridge.mjs <этот каталог>
+# панель показала бы «на связи» на постороннем процессе.
+# Но и одного «номер = node.exe» мало: лаунчеры старых версий пишут в bridge.pid
+# СВОЙ номер (powershell), и живую службу панель сочла бы закрытой и подняла бы
+# второго секретаря. Поэтому ищем саму службу: node.exe bridge.mjs <этот каталог>
 # (panel\agent-instance.ps1, Find-SecretaryBridgeProcess).
 function Get-SecretaryProcess([string]$AgentDir) {
     return (Find-SecretaryBridgeProcess (Get-ProcessSnapshot).ById $AgentDir)

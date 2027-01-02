@@ -75,8 +75,7 @@ function Test-TabNeedsWindow($Tab) {
 # ProcessStartInfo не умеет CREATE_NEW_CONSOLE, а дочерний консольный процесс при
 # UseShellExecute=$false НАСЛЕДУЕТ консоль родителя. Для панели это разрушительно:
 # агент рисует свой полноэкранный интерфейс поверх пульта, а строки пульта лезут в
-# диалог агента (инцидент 03.10.2026 — оператор увидел ровно это, открыл вторую
-# панель и получил вдобавок конфликт служб секретаря).
+# диалог агента.
 #
 # `cmd /c start` создаёт новое окно, и очистка окружения при этом сохраняется: cmd
 # получает её от ProcessStartInfo и передаёт потомку по наследству.
@@ -114,10 +113,9 @@ function Start-AgentWindow($Tab) {
     Start-ScrubbedConsoleProcess 'powershell.exe' $commandLine ([string]$Tab.Title) | Out-Null
 }
 
-# Секретарь — служба без интерфейса, поэтому идёт без окна. Раньше он открывался
-# вкладкой терминала, и сторож секретарей (secretary-watch.ps1) поднимал его снова
-# каждый раз, когда человек закрывал окно: окно «вылезало» само, даже при закрытой
-# панели (07.11.2026). Ход переписки пишет лаунчер в bridge.log каталога.
+# Секретарь — служба без интерфейса, поэтому идёт без окна. Окно, которое
+# человек закрыл, сторож секретарей (secretary-watch.ps1) поднимал бы снова и снова,
+# даже при закрытой панели. Ход переписки пишет лаунчер в bridge.log каталога.
 function Start-SecretaryHidden([string]$Dir) {
     $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $secretaryLauncher, '-AgentDir', $Dir, '-Background')
     return Start-ScrubbedProcess 'powershell.exe' ((@($arguments | ForEach-Object { ConvertTo-CommandLineArgument ([string]$_) })) -join ' ') -NoWindow

@@ -27,8 +27,8 @@ function Get-ClaudeModelTable {
 function Get-ClaudeModelChoices { return @((Get-ClaudeModelTable).models) }
 
 # id -> подпись, нынешние и прошлые модели. Подпись нужна на каждом проходе статуса по два
-# раза на агента. Конвейер Where-Object | Select-Object в долгоживущем супервизоре дорожал со
-# временем и к суткам работы съедал больше половины прохода (замер 10.12.2026) — поэтому
+# раза на агента. Конвейер Where-Object | Select-Object в долгоживущем супервизоре дорожает со
+# временем и к суткам работы съедает больше половины прохода (замер) — поэтому
 # словарь, собранный один раз. Ключи сравниваются точно, как в Node.
 function Get-ClaudeModelLabelMap {
     if (-not $script:claudeModelLabels) {

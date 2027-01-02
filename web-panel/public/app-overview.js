@@ -145,13 +145,13 @@ function agentRow(row, item) {
   },
   h("div", { class: "nm", role: "cell", title: `${row.name} — ${row.id}${row.role ? ` · ${row.role}` : ""}${warns.length ? `\n${warns.join("; ")}` : ""}` },
     // Что не так — в подсказке и кнопкой в «Действиях» (fixButton): обрезанное «не подк…» рядом
-    // с именем дублировало кнопку и съедало ширину имени (владелец, 28.12).
+    // с именем дублировало бы кнопку и съедало бы ширину имени.
     h("b", {}, row.name),
     // Память агента со всеми его процессами — обновляется на месте (applyMemory, app-state.js).
     h("span", { class: "mem", "data-mem-key": row.key, title: t("mem.row_title") }, agentMemoryText(row.key))),
   // Состояние и с какого времени оно держится — в одной ячейке («спит с 17:48»);
-  // отдельно — когда агенту последний раз писали или он отвечал. Раньше это была
-  // одна колонка «С · активность», и владелец не понял ни «с», ни цифры (23.11.2026).
+  // отдельно — когда агенту последний раз писали или он отвечал: в одной
+  // колонке «С · активность» непонятны ни «с», ни цифры.
   h("div", { class: "st-cell", role: "cell", title: sinceTitle(entry) },
     statusBadge(entry, { stale: !running }), since ? h("span", { class: "since" }, since) : null),
   h("div", { class: "when", role: "cell", title: entry?.lastActivity ? t("dash.last_message_title", { time: new Date(entry.lastActivity).toLocaleString(uiLocale()) }) : t("dash.no_conversation") },
@@ -213,7 +213,7 @@ function groupHead(group, visible, attentionKeys) {
       h("span", { class: "pj-ic" }, icon("folder")), h("span", { class: "pj-name" }, group.name), icon("chevron")),
     h("span", { class: "pj-pills meta" },
       h("span", { class: "pj-pill" }, countText),
-      // Нули не показываются: «0 в работе» и «0 таймеров» — шум (28.12.2026).
+      // Нули не показываются: «0 в работе» и «0 таймеров» — шум.
       working ? h("span", { class: "pj-pill on" }, t("dash.group.working", { count: working })) : null,
       timers ? h("span", { class: "pj-pill opt" }, t("dash.timers_count", { count: timers })) : null,
       attn ? h("span", { class: "pj-pill pj-att" }, t("dash.group.attention", { count: attn })) : null),

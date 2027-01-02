@@ -33,7 +33,7 @@ function translateStatic(scope = document) {
 
 /** Окно выбора языка: при первом запуске — обязательно, из шапки — с отменой. */
 async function chooseLanguage({ first = false } = {}) {
-  // Первый раз окно говорит по-английски — международный язык (решение владельца 28.11.2026).
+  // Первый раз окно говорит по-английски — международный язык.
   const initial = first ? "en" : i18n.lang;
   const picked = await globalThis.LiverWelcome.show({
     languages: i18n.languages, initial, cancelable: !first,

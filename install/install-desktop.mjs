@@ -2,7 +2,7 @@
 //   Windows — ярлык «Liver» на рабочем столе;
 //   Linux   — liver.desktop в меню приложений (~/.local/share/applications) и на рабочем столе;
 //   macOS   — программа ~/Applications/Liver.app (её видит Launchpad) и значок на рабочем столе.
-// Автозапуска с системой нет (решение владельца 03.12.2026).
+// Автозапуска с системой нет.
 // Liver.app сначала возвращает прежнюю версию, если прошлое обновление оборвалось
 // (console-core/update-journal.mjs); на Windows и Linux это делают запуск при входе в систему и сама
 // программа (desktop/start.mjs).

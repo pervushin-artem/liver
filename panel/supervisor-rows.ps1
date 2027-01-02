@@ -213,7 +213,7 @@ function Get-SecretaryStatusRow($Bot, [int]$AgentIndex) {
     $stateArgs = @()
     # Неживой секретарь без отметки «в резерве» (operator-stop.json) — упал: он не спит
     # никогда. Такого поднимает сторож (Invoke-SecretaryWatch), а сдавшийся сторож
-    # даёт «ПАДАЕТ». «Закрыт» у секретаря не бывает: так выглядел инцидент 01.11.2026.
+    # даёт «ПАДАЕТ». «Закрыт» у секретаря не бывает: упавший не должен выглядеть штатным.
     $state = $(if ($copies.Count -gt 1) { 'duplicate' }
         elseif ($process) { 'online' }
         elseif ($script:accessBlocked[('secretary:{0}' -f (Split-Path $bot.Dir -Leaf))]) { 'access-blocked' }

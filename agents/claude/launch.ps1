@@ -1,7 +1,6 @@
 ﻿# Запуск Telegram-агента Claude Code по реестру: agents\claude\launch.ps1 -AgentId <id>.
 #
-# Всё, что раньше было зашито в отдельный launch.ps1 каждого бота (рабочая
-# папка, роль, модель по умолчанию), теперь берётся из реестра
+# Рабочая папка, роль, модель по умолчанию берутся из реестра
 # %USERPROFILE%\.agent-console\config.json (docs/КОНФИГУРАЦИЯ.md).
 # Каталог состояния прежний — %USERPROFILE%\.claude\channels\<id>: там токен,
 # session.id и model.txt, и Telegram-плагин ищет их именно там.
@@ -189,7 +188,7 @@ $promptArgument = ConvertTo-NativeArgument $prompt
 $appendSystemPrompt = Get-AgentGuide -Engine claude -AgentId $AgentId -ProjectId $project.Id -ProjectDir $project.WorkDir `
     -DataDir $project.DataDir -TimerCommand (Get-AgentTimerCommand $repoRoot (Get-AgentConsoleHome))
 # Без снимка промпта продолженный разговор получает нынешние памятку и описания инструментов,
-# а не те, с которыми он когда-то начался (docs/ЧАТЫ.md, A15 и A19).
+# а не те, с которыми он начался (docs/ЧАТЫ.md, A15 и A19).
 $appendArgs = @('--append-system-prompt', (ConvertTo-NativeArgument $appendSystemPrompt), '--system-prompt-snapshot', 'off')
 # Браузер (галочка в панели): агент работает в Chrome владельца через расширение «Claude».
 # Без расширения флаг безвреден — инструментов браузера просто не будет.
@@ -311,7 +310,7 @@ if ($DryRun) {
     return
 }
 
-# stderr claude — в launch.log, как было у прежнего launcher'а аудитора: только
+# stderr claude — в launch.log: только
 # там остаётся причина, если сессия падает на старте. Перенаправлен ТОЛЬКО
 # stderr: stdout и stdin остаются консолью, TUI не страдает.
 # Две ловушки Windows PowerShell 5.1, обе проверены исполнением:
@@ -322,7 +321,7 @@ if ($DryRun) {
 $ErrorActionPreference = 'Continue'
 $PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'
 # Плагин не передаёт агенту, на какое сообщение ответил человек; панель дописывает это в
-# его server.ts (console-core/plugin-reply-patch.mjs). Не вышло — агент работает как раньше.
+# его server.ts (console-core/plugin-reply-patch.mjs). Не вышло — агент работает без неё.
 & node (Join-Path $repoRoot 'console-core\plugin-reply-patch.mjs') 2>&1 | ForEach-Object { "[$(Get-Date -Format s)] reply-patch: $_" } | Out-File -Encoding utf8 -Append $log
 # Голосовые плагин расшифровывает тем же скриптом, что роутер и мост Codex (вставка voice).
 $env:AGENT_CONSOLE_VOICE_SCRIPT = Join-Path $repoRoot 'codex-bridge\transcribe_voice.py'   # для вставки v3 и раньше

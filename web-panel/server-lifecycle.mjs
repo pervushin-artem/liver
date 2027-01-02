@@ -24,8 +24,7 @@ const LAUNCH_FILE = "\u041e\u0442\u043a\u0440\u044b\u0442\u044c \u043f\u0430\u04
  * killProcess, exitProcess, stopMarkDir — подмены createPanel.
  */
 export function createLifecycle({ env, tr, failed }, { runtime, terminals, killProcess, exitProcess, stopMarkDir, restartOnce }) {
-  // Остановить Liver из панели (владелец, 29.11.2026: «закрыл браузер — агенты всё равно
-  // отвечают; нужна кнопка остановки»). agents: true — ещё и всех агентов и планировщик
+  // Остановить Liver из панели: закрытый браузер агентов не останавливает. agents: true — ещё и всех агентов и планировщик
   // таймеров. Потом сервер выходит сам; запуск — снова ярлыком.
   // Чем запускать снова — у этого человека на этой машине. В программе Liver — её значок
   // (ярлык «Liver» на рабочем столе Windows, Liver.command на macOS, пункт меню Linux —

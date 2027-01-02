@@ -131,7 +131,7 @@ async function buildPayload() {
   // с сетью установленная копия считает себя последней, а не «без источника обновлений».
   git("update-ref", "refs/remotes/origin/main", sha);
   await buildRuntime();
-  // Установка — это установлено всё (владелец, 27.12.2026): распознавание голоса едет внутри.
+  // Установка — это установлено всё: распознавание голоса едет внутри.
   const { prepareSeed } = await import(pathToFileURL(join(APP, "console-core", "voice-runtime.mjs")).href);
   await prepareSeed({ into: join(RUNTIME, "voice-seed") });
 

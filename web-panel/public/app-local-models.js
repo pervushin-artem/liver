@@ -224,7 +224,7 @@ async function localModelsCard() {
       }
     }
 
-    // «Всё равно маленькую»: только за галочкой, с цифрами памяти (PLAN 5.9 — 4B выполнила внедрённую команду).
+    // «Всё равно маленькую»: только за галочкой, с цифрами памяти (4B выполняет внедрённую команду).
     if (!running && rec.available && small && stateOf(small.id)?.state !== "installed" && !current && !ext) {
       const offer = offerOf(small.id);
       const go = h("button", { type: "button", class: "danger", "data-act": "anyway", disabled: !risky, onclick: install(small, true) }, t("local.small.button", { model: small.name }));

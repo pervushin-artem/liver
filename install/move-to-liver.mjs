@@ -1,5 +1,5 @@
-// Переезд данных в папку Liver (просьба владельца 02.12.2026: «одна общая папка, внутри
-// код приложения и данные приложения», без скрытых кешей по профилю).
+// Переезд данных в папку Liver: одна общая папка, внутри
+// код приложения и данные приложения, без скрытых кешей по профилю.
 //
 // Было: %USERPROFILE%\.agent-console (реестр, 2FA, таймеры), .claude\channels\<id> и
 // .codex\channels\<id> (каталоги агентов), .secretary. Стало: %USERPROFILE%\Desktop\Liver\data\
@@ -445,8 +445,8 @@ export async function stopEverything(env, log, saved, { stopPanel = true, progre
   if (stopPanel) await stopWebPanel(env, log, { settleMs });
 }
 
-/** Веб-панель — на всех системах: на macOS и Linux она оставалась жить, и удаление или
- * переезд шли при работающей панели (16.12.2026, аудит систем). */
+/** Веб-панель — на всех системах: останься она жить, удаление или
+ * переезд шли бы при работающей панели. */
 export async function stopWebPanel(env, log, { settleMs = 3000, pids = listenerPids } = {}) {
   refuseLiveUnderTest(env, "остановка веб-панели");
   const { panelSettingsPath, readPanelSettings } = await import("../web-panel/settings.mjs");

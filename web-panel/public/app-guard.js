@@ -17,8 +17,8 @@ async function withCode(action, promptKey = "guard.code_prompt") {
 }
 
 // Код спрашивает своё окно, а не window.prompt: программа Liver (Electron) prompt не
-// поддерживает — он молча возвращал пустоту, и ни одно действие под кодом в программе не
-// выполнялось (найдено 04.12.2026). null — отказались.
+// поддерживает — он молча вернул бы пустоту, и ни одно действие под кодом в программе не
+// выполнилось бы. null — отказались.
 function askCode(text) {
   return new Promise((resolve) => {
     const dialog = h("dialog", { class: "log-dialog code-dialog" });
