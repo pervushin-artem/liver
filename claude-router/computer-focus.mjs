@@ -56,13 +56,13 @@ export function createFocus({ driver, held, tr, warn }) {
     async assertInputReaches(point = null, { atCursor = false, press = false, to = null } = {}) {
       const f = await foreground();
       if (!f) return;
+      const end = to && await inputTarget(to);
+      if (inputBlocked(f.self, end)) throw new Error(pointBlockedText(tr(), end));
       if (!inputBlocked(f.self, f.fg)) {
         // Мышь — окно под точкой (клик мог перевести фокус туда), клавиши — окно в фокусе.
         const place = point ?? (press ? await cursorNow() : null);
         const used = place ? await inputTarget(place) : f.fg;
-        for (const window of [used, to && await inputTarget(to)]) {
-          if (inputBlocked(f.self, window)) throw new Error(pointBlockedText(tr(), window));
-        }
+        if (inputBlocked(f.self, used)) throw new Error(pointBlockedText(tr(), used));
         if (rememberable(f.self, used)) lastWindow = String(used.id);
         return;
       }

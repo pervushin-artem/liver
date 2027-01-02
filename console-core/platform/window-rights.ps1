@@ -74,7 +74,8 @@ public static class LiverWindowRights {
   public static void Launch(string program, string arguments, string folder, int waitMs) {
     for (var clock = Stopwatch.StartNew(); ShellPid() == 0; Thread.Sleep(500)) if (clock.ElapsedMilliseconds > waitMs) throw new Exception("no desktop");
     // Проводник может работать под другой учётной записью: Liver открыли именем другого администратора.
-    Process.EnterDebugMode();
+    // Не дали — своему Проводнику это и не нужно, а о чужом скажет OpenProcess.
+    try { Process.EnterDebugMode(); } catch (Win32Exception) { }
     uint pid = ShellPid();
     if (Level(pid) >= HIGH_INTEGRITY) throw new Exception("the desktop runs as administrator too");
     IntPtr process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);

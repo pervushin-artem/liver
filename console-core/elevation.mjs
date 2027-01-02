@@ -56,7 +56,7 @@ const available = (env, platform) => elevationSupported(platform) && !elevationO
 // Подменённые пути данных задача не унесёт: она запускает программу с окружением входа
 // человека, и та встала бы на другие данные. С ними (окружение этого процесса) — только как есть.
 const PATH_OVERRIDES = ["AGENT_CONSOLE_HOME", "AGENT_CONSOLE_CLAUDE_CHANNELS", "AGENT_CONSOLE_CODEX_CHANNELS", "AGENT_CONSOLE_SECRETARY_HOME"];
-const overridden = (env) => PATH_OVERRIDES.some((name) => String(env?.[name] ?? "").trim());
+export const overridden = (env) => PATH_OVERRIDES.some((name) => String(env?.[name] ?? "").trim());
 
 /**
  * Что делать этой копии программы Liver (desktop/rights.mjs): "server" — поднять сервер и службу и выйти: её

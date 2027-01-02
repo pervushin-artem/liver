@@ -1522,6 +1522,10 @@ test("Windows UIPI: в фокусе обычное окно, под точкой
       ["computer_drag", { x: 10, y: 10, to_x: 700, to_y: 10 }], ["computer_hold", { button: "left" }], ["computer_hold", { button: "left", duration_ms: 1 }], ["computer_sequence", { actions: [{ action: "click" }] }],
     ]) await assert.rejects(computer.call(tool, args), refused, `${tool} ${JSON.stringify(args)}`);
     for (const op of ["click", "scroll", "drag", "down", "raise"]) assert.ok(!ops.some((o) => o.op === op), `${op} не отправлен`);
+    setFg(admin);
+    await assert.rejects(computer.call("computer_drag", { x: 10, y: 10, to_x: 700, to_y: 10 }), refused, "и когда в фокусе окно администратора");
+    assert.ok(!ops.some((o) => o.op === "raise" || o.op === "drag"));
+    setFg(word);
     await computer.call("computer_click", { x: 10, y: 10, screenshot: false });
     assert.ok(ops.some((o) => o.op === "click"), "в обычное окно рядом — идёт");
   } finally { computer.close(); }

@@ -310,10 +310,10 @@ test("запуск обычными правами: данные — перем�
 });
 
 test("окно с правами закрывается перед перезапуском: оболочку просят выйти, Electron — без значка; обычное не трогают", async () => {
-  const close = async ({ levels, shell = 0x2000, shells = [], contact = null, elevated = true, answers = true }) => {
+  const close = async ({ levels, shell = 0x2000, shells = [], contact = null, elevated = true, answers = true, env = {} }) => {
     const calls = [];
     const alive = new Set(levels.keys());
-    const closed = await closeElevatedWindow({ exitMs: 50, deps: {
+    const closed = await closeElevatedWindow({ env, exitMs: 50, deps: {
       elevated: () => elevated, pids: () => [...levels.keys()], shells: () => shells, levels: () => ({ shell, processes: levels }), contact: () => contact, alive: (pid) => alive.has(pid),
       dropIcons: (pids) => calls.push(["icons", pids]), kill: (pid) => { calls.push(["kill", pid]); alive.delete(pid); }, forget: (pids) => calls.push(["forget", pids]),
       quit: async ({ pid }) => { calls.push(["quit", pid]); if (answers) alive.delete(pid); },
@@ -327,6 +327,7 @@ test("окно с правами закрывается перед переза�
   assert.deepEqual(await close({ levels: electron, elevated: false }), none, "помощник без прав закрыть его не может");
   assert.deepEqual(await close({ levels: electron, shell: 0x3000 }), none, "UAC выключен: Проводник с теми же правами");
   assert.deepEqual(await close({ levels: electron, shell: -1 }), none, "рабочего стола нет — обычным его не открыть");
+  assert.deepEqual(await close({ levels: electron, env: { AGENT_CONSOLE_HOME: "D:\\other" } }), none, "подменённые пути: обычным его не открыть");
   const liver = { levels: new Map([[20, 0x3000]]), shells: [20], contact: { pid: 20, port: 1, secret: "s" } };
   assert.deepEqual(await close(liver), { closed: [20], calls: [["quit", 20], ["forget", [20]]] });
   assert.deepEqual((await close({ ...liver, answers: false })).calls, [["quit", 20], ["icons", [20]], ["kill", 20], ["forget", [20]]], "не ответила — завершается");

@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import net from "node:net";
 
 import { readJsonOrDefault } from "../console-core/fsutil.mjs";
-import { processElevated } from "../console-core/elevation.mjs";
+import { overridden, processElevated } from "../console-core/elevation.mjs";
 import { shellProfileDir } from "../console-core/platform/desktop.mjs";
 import { listShellPids } from "../console-core/platform/desktop-processes.mjs";
 import { pidAlive } from "../console-core/platform/processes.mjs";
@@ -35,9 +35,9 @@ const REAL = {
 };
 
 /** → номера закрытых процессов; пусто — закрывать нечего. Обычный процесс окну с правами приказать не может. */
-export async function closeElevatedWindow({ log = () => {}, exitMs = EXIT_MS, deps = {} } = {}) {
+export async function closeElevatedWindow({ env = process.env, log = () => {}, exitMs = EXIT_MS, deps = {} } = {}) {
   const d = { ...REAL, ...deps };
-  if (!d.elevated()) return [];
+  if (overridden(env) || !d.elevated()) return []; // с подменёнными путями данных окно обычным не открыть (startRole)
   const pids = d.pids();
   if (!pids.length) return [];
   const { shell, processes } = d.levels(pids);

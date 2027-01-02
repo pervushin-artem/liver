@@ -367,6 +367,17 @@ test("окно ещё с правами администратора — зак�
   });
 });
 
+test("окно с правами не закрылось из-за сбоя — Liver всё равно открывается", async () => {
+  await withHome(async ({ env, root }) => {
+    const { calls, deps } = rightsDeps({ readyFile: join(root, "r.json"), target: null });
+    const lines = [];
+    deps.closeElevatedWindow = async () => { throw new Error("boom"); };
+    assert.equal(await runRestart({ env, argv: ["node", "restart.mjs"], deps, log: (step) => lines.push(step) }), true);
+    assert.equal(names(calls).at(-1), "openDesktopApp");
+    assert.ok(lines.includes("error: app with administrator rights"));
+  });
+});
+
 test("права не меняются — служба останавливается после нового сервера; --no-browser — окно не трогается", async () => {
   await withHome(async ({ env, root }) => {
     const same = rightsDeps({ readyFile: join(root, "a.json"), target: null });

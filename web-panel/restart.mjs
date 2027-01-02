@@ -128,8 +128,10 @@ async function restartSteps({ env, argv, log, d, serverWaitMs, exitWaitMs }) {
   if (withWindow) {
     try {
       if (d.desktopAppInstalled()) {
-        const closed = await d.closeElevatedWindow?.({ log }) ?? [];
-        if (closed.length) log("app with administrator rights closed", closed.join(", "));
+        try {
+          const closed = await d.closeElevatedWindow?.({ env, log }) ?? [];
+          if (closed.length) log("app with administrator rights closed", closed.join(", "));
+        } catch (error) { log("error: app with administrator rights", detail(error)); } // окно открыть важнее
         d.openDesktopApp({ env });
         log("app opened");
       }
