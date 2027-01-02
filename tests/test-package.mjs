@@ -104,21 +104,15 @@ test("папка Liver закрыта одинаково, чем бы её ни 
   createWithAdmin("C:\\x\\Liver", { platform: "win32", run: (program, args) => { calls.push(args); return "S-1-5-21-1-2-3-1001"; } });
   const inner = Buffer.from(/'-EncodedCommand','([^']+)'/.exec(calls[1].at(-1))[1], "base64").toString("utf16le");
   const rights = (text) => [...text.matchAll(/\*(?:\$\{Sid\}|S-[\d-]+):\(OI\)\(CI\)F/g)].map(([r]) => r.replace(/\$\{Sid\}|S-1-5-21-[\d-]+/, "человек"));
-  const ps = read("install/package/prepare-folder.ps1");
-  assert.equal(rights(ps).length, 3);
-  assert.deepEqual(rights(ps), rights(inner));
-  assert.match(ps, /\/inheritance:r/);
+  assert.equal(rights(inner).length, 3);
+  assert.match(inner, /\/inheritance:r/);
+  // Установочный файл создаёт папку программой окна: права те же, а просит их «Liver.exe» (tests/test-shell-folder.mjs).
+  const [, entries] = /"D:P((?:\([^)]+\))+)"/.exec(read("shell/src/platform/folder.rs"));
+  assert.deepEqual(entries.match(/\(([^)]+)\)/g), ["(A;OICI;FA;;;{sid})", "(A;OICI;FA;;;SY)", "(A;OICI;FA;;;BA)"]);
   assert.match(read("install/package/place.sh"), /install -d -o "\$uid" -g "\$group" -m 700 "\$base"/);
   // Claude Code и плагин ставит сам пакет (как Windows), сбой сети установку не роняет.
   assert.match(read("install/package/place.sh"), /"\$base\/app\/console-core\/claude-setup\.mjs" --prepare \\\s*\|\| echo/);
 });
-
-test("Windows: папка создаётся настоящим сценарием и закрыта от других", { skip: process.platform === "win32" ? false : "только Windows" }, () => withDir((dir) => {
-  const base = join(dir, "It's Мой", "Liver");
-  execFileSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(ROOT, "install", "package", "prepare-folder.ps1"), "-Path", base], { windowsHide: true, env: { ...process.env, USERPROFILE: join(dir, "profile") } });
-  const out = execFileSync("powershell.exe", ["-NoProfile", "-Command", "$a = [IO.Directory]::GetAccessControl($env:BASE); $a.AreAccessRulesProtected; $a.Access.Count"], { windowsHide: true, encoding: "utf8", env: { ...process.env, BASE: base } });
-  assert.deepEqual(out.trim().split(/\r?\n/), ["True", "3"]);
-}));
 
 test("сборка: у каждой чужой программы адрес https и sha256 для всех систем; сценарии оболочки верны", () => {
   const parts = JSON.parse(read("tools/package-parts.json"));
@@ -143,25 +137,27 @@ test("сборка: у каждой чужой программы адрес htt
   // place.sh меняет рабочую папку: архив с относительным путём он бы не нашёл.
   assert.match(read("install/package/macos-postinstall.sh"), /"\$PWD\/payload\.tar\.gz"/);
   // Путь Electron записан и в профиле AppArmor: разойдутся — окно на Ubuntu не откроется.
-  assert.ok(read("install/package/linux/apparmor").includes(`profile liver ${electronBinary("/opt/Liver/app/desktop", "linux").replaceAll("\\", "/")} `));
+  assert.ok(read("install/package/linux/apparmor").includes(`profile liver ${electronBinary("/opt/Liver/app/desktop", "linux")} `));
 });
 
 // Установка из git на Ubuntu 23.10+: без профиля AppArmor окно
 // Liver не стартует — установщик выдаёт готовые команды с тем же профилем, что у .deb.
 test("Linux из git: ограничение AppArmor — команды профиля; нет ограничения или профиль есть — молчим", async () => {
-  const { apparmorProfile, linuxSandboxFix } = await import("../install/install-desktop.mjs");
-  const electron = "/home/u/liver/desktop/node_modules/electron/dist/electron";
-  const files = (map) => (path) => { if (!(path in map)) throw new Error("нет"); return map[path]; };
-  // Тот же профиль, что ставит пакет .deb, — со своим путём.
-  assert.equal(apparmorProfile("/opt/Liver/app/desktop/node_modules/electron/dist/electron"), read("install/package/linux/apparmor"));
-  assert.match(apparmorProfile("/home/u/my liver/electron"), /profile liver "\/home\/u\/my liver\/electron" flags/);
-  const fix = linuxSandboxFix({ electron, exists: () => true, read: files({ "/proc/sys/kernel/apparmor_restrict_unprivileged_userns": "1\n" }) });
+  const { apparmorProfile, sandboxFix } = await import("../console-core/platform/linux-sandbox.mjs");
+  const app = "/home/u/liver";
+  const fixWith = (map) => sandboxFix(app, { read: (path) => { if (!(path in map)) throw new Error("нет"); return map[path]; } });
+  const restricted = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns", placed = "/etc/apparmor.d/liver";
+  // Тот же профиль, что ставит пакет .deb, — со своим путём; в нём оба окна.
+  assert.equal(apparmorProfile("/opt/Liver/app"), read("install/package/linux/apparmor"));
+  assert.match(apparmorProfile("/home/u/my liver"), /profile liver-window "\/home\/u\/my liver\/runtime\/shell\/\*\/liver-shell" flags/);
+  const fix = fixWith({ [restricted]: "1\n" });
   assert.equal(fix[0], "sudo tee /etc/apparmor.d/liver >/dev/null <<'LIVER'");
-  assert.equal(fix.slice(1, -2).join("\n") + "\n", apparmorProfile(electron));
+  assert.equal(fix.slice(1, -2).join("\n") + "\n", apparmorProfile(app));
   assert.deepEqual(fix.slice(-2), ["LIVER", "sudo apparmor_parser -r /etc/apparmor.d/liver"]);
-  assert.equal(linuxSandboxFix({ electron, exists: () => true, read: files({ "/proc/sys/kernel/apparmor_restrict_unprivileged_userns": "0" }) }), null);
-  assert.equal(linuxSandboxFix({ electron, exists: () => true, read: files({}) }), null, "ядро без этой настройки");
-  assert.equal(linuxSandboxFix({ electron, exists: () => true, read: files({ "/proc/sys/kernel/apparmor_restrict_unprivileged_userns": "1", "/etc/apparmor.d/liver": apparmorProfile(electron) }) }), null);
+  assert.equal(fixWith({ [restricted]: "0" }), null);
+  assert.equal(fixWith({}), null, "ядро без этой настройки");
+  assert.equal(fixWith({ [restricted]: "1", [placed]: apparmorProfile(app) }), null);
+  assert.ok(fixWith({ [restricted]: "1", [placed]: apparmorProfile(app).split("profile liver-window")[0] }), "профиль прежнего пакета нового окна не знает");
 });
 
 // Установка требует интернета и доводит программу до последней правки main.
@@ -170,7 +166,7 @@ test("Linux из git: ограничение AppArmor — команды про�
 test("установка: без сети не начинается, в конце — до последней правки; не вышло — панель доделает", () => {
   const iss = read("install/package/windows.iss");
   const prepare = iss.slice(iss.indexOf("function PrepareToInstall"), iss.indexOf("procedure CurStepChanged"));
-  assert.ok(prepare.indexOf("check-online.ps1") >= 0 && prepare.indexOf("check-online.ps1") < prepare.indexOf("prepare-folder.ps1"), "сеть — до создания папки и раскладки");
+  assert.ok(prepare.indexOf("check-online.ps1") >= 0 && prepare.indexOf("check-online.ps1") < prepare.indexOf("--make-folder"), "сеть — до создания папки и раскладки");
   assert.match(prepare, /Result := CustomMessage\('NeedInternet'\);\s*exit;/);
   for (const lang of ["en", "ru"]) assert.match(iss, new RegExp(`^${lang}\\.(NeedInternet|Updating|FinishLater)=`, "m"));
   const post = iss.slice(iss.indexOf("procedure CurStepChanged"));
@@ -181,6 +177,7 @@ test("установка: без сети не начинается, в конц
   assert.match(online, /GetSystemWebProxy\(\)\.GetProxy/);
   assert.match(online, /EnvironmentVariables\['HTTPS_PROXY'\] = \$script:Proxy/);
   assert.match(online, /'--get-urlmatch', 'http\.proxy'/, "свой http.proxy у git — главнее");
+  assert.match(iss, /Source: "\{#Shell\}"; Flags: dontcopy/, "программа окна — и до раскладки: папку создаёт она");
   assert.match(iss, /Source: "\{#Payload\}\\app\\runtime\\git\\\*"; DestDir: "\{tmp\}\\git"; Flags: dontcopy recursesubdirs/);
   assert.match(prepare, /ExtractTemporaryFiles\('\{tmp\}\\git\\\*'\)/);
   assert.match(prepare, /Git := ' -Git "' \+ ExpandConstant\('\{tmp\}\\git\\cmd\\git\.exe'\) \+ '"';/);

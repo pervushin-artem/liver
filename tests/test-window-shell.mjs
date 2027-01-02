@@ -15,6 +15,7 @@ import { readNewWindow, writeNewWindow } from "../console-core/i18n.mjs";
 import { tryFileLock } from "../console-core/file-lock.mjs";
 import { systemTar } from "../console-core/platform/programs.mjs";
 import { WEBVIEW_SETUP, assertMicrosoftSigned, installWebview, parseWebviewVersion, sweepWebviewFolders, webviewByInstaller, webviewFolder, webviewVersion } from "../console-core/platform/webview2.mjs";
+import { trayShown } from "../console-core/platform/tray.mjs";
 import { recordsShell, screenKnown, shellProgramIn, webviewCommand } from "../console-core/platform/window-shell.mjs";
 import { packageParts, partTarget } from "../console-core/runtime-parts.mjs";
 import { SHELL_REASONS, checkShell, ensureWindowShell, noteWindowFailure, placedShell, placedTaskProgram, retryLater, windowShellStatus } from "../console-core/window-shell.mjs";
@@ -305,6 +306,7 @@ test("проверка программы: ответ, отказ и молча�
   assert.equal(await reasonOf(ask(says({ ...ok, protocol: 2 }))), "wrong");
   assert.deepEqual(await ask(says({ ok: false, reason: "no display: x" }, 1)), { state: "unchecked" });
   assert.equal(await reasonOf(ask(says({ ok: false, reason: "no web engine: x" }, 1))), "engine");
+  assert.equal(await reasonOf(ask(says({ ok: false, reason: "no page sandbox: x" }, 1))), "sandbox");
   assert.equal(await reasonOf(ask(says({ ok: false, reason: "the web engine or the screen does not respond" }, 1))), "silent");
   assert.equal(await reasonOf(ask(says({ ok: false, reason: "window: x" }, 1))), "failed");
   assert.equal(await reasonOf(ask("console.error('liver-shell: error while loading shared libraries: libwebkit2gtk-4.1.so.0'); process.exitCode = 127")), "library");
@@ -378,9 +380,39 @@ test("по системам: где программа в архиве, виде
   assert.ok(screenKnown("linux", { DISPLAY: ":0" }) && screenKnown("linux", { WAYLAND_DISPLAY: "wayland-0" }));
   assert.deepEqual(["win32", "darwin", "linux"].map((system) => webviewByInstaller(system)), [true, false, false]);
   assert.deepEqual(["win32", "darwin"].map((system) => webviewCommand(system)), [null, null]);
-  const [name] = /libwebkit2gtk-[\d.]+-\d+/.exec(webviewCommand("linux"));
+  const names = webviewCommand("linux").split(" ").slice(3);
   const control = readFileSync(new URL("../install/package/linux/control", import.meta.url), "utf8");
-  assert.ok(/^Recommends: (.+)$/m.exec(control)[1].split(/,\s*/).some((entry) => entry.startsWith(`${name} `)), "тот же пакет ставит .deb");
+  const packages = /^Recommends: (.+)$/m.exec(control)[1].split(/,\s*/).map((entry) => entry.split(" ")[0]);
+  assert.ok(names.length === 3 && names.every((name) => packages.includes(name)), "те же пакеты ставит .deb");
+});
+
+test("значок Liver: спрашивается у рабочего стола Linux; шины сеанса не видно — не узнали", async () => {
+  const shown = (run, platform = "linux") => trayShown({ platform, run });
+  assert.deepEqual([await shown(async () => "b true\n"), await shown(async () => "b false\n")], [true, false]);
+  assert.deepEqual([await shown(async () => { throw new Error("no bus"); }), await shown(async () => "")], [null, null]);
+  for (const platform of ["win32", "darwin"]) assert.equal(await shown(() => assert.fail("не спрашивать"), platform), true);
+});
+
+test("страница: нет места значку — записка на обзоре, пока её не прочли; прочли — больше не спрашивает", async () => {
+  const code = readFileSync(new URL("../web-panel/public/app-window.js", import.meta.url), "utf8");
+  const open = async (stored, shown, app = true) => {
+    const seen = { asked: 0, drawn: 0 };
+    const page = vm.createContext({ IN_LIVER_APP: app, localStorage: { getItem: (key) => stored[key] ?? null, setItem: (key, value) => { stored[key] = value; } },
+      api: async () => { seen.asked += 1; return { shown }; }, updateDashboard: () => { seen.drawn += 1; }, cachedNote: (_id, build) => build(), t: (key) => key, h: (tag, props, ...children) => ({ tag, props, children }) });
+    vm.runInContext(code, page);
+    await vm.runInContext("askTray()", page);
+    return { seen, note: () => vm.runInContext("trayNote()", page) };
+  };
+  const stored = {};
+  for (const shown of [true, null]) assert.equal((await open(stored, shown)).note(), null, "место есть или не узнали — молчит");
+  const { seen, note } = await open(stored, false);
+  assert.equal(seen.drawn, 1);
+  note().children[1].props.onclick();
+  assert.equal(note(), null);
+  const later = await open(stored, false);
+  assert.deepEqual([later.seen.asked, later.note()], [0, null]);
+  assert.equal((await open({}, false, false)).seen.asked, 0, "вкладке браузера значок ни к чему");
+  assert.ok(Object.keys(stored).every((key) => VIEW_KEY.test(key)), "другое окно об этом знает");
 });
 
 test("таблица: программа для пяти целей и того протокола, на котором говорит shell/host.mjs; у каждой причины есть слова", () => {
@@ -412,9 +444,9 @@ test("панель: выбор окна хранится, вид страниц�
   const home = mkdtempSync(join(tmpdir(), "liver-window-choice-"));
   try {
     const env = { AGENT_CONSOLE_HOME: home, DISPLAY: ":0" };
-    const world = { updating: false, reopened: 0 };
+    const world = { updating: false, reopened: 0, status: { state: "ready" }, fix: null };
     const { routes } = createWindowShell({ env, tr: (key) => key, platform: "linux", failed: () => {} },
-      { windowShell: { ensure: async () => ({}), status: () => ({ state: "ready" }) }, updating: () => world.updating, reopen: async () => { world.reopened += 1; } });
+      { windowShell: { ensure: async () => ({}), status: () => world.status }, updating: () => world.updating, reopen: async () => { world.reopened += 1; }, tray: async ({ platform }) => platform !== "linux", sandbox: () => world.fix });
     const call = (method, path, body) => routes.find(([m, re]) => m === method && re.test(path))[2](body);
     assert.deepEqual(call("GET", "/api/window"), { state: "ready", working: false, on: true, canReopen: true });
     assert.throws(() => call("PUT", "/api/window", { on: "yes" }), { status: 400 });
@@ -427,6 +459,11 @@ test("панель: выбор окна хранится, вид страниц�
     call("PUT", "/api/window", { on: false });
     assert.equal(call("GET", "/api/window").on, false, "назад — одним действием");
     assert.deepEqual(await call("POST", "/api/window/reopen"), { ok: true });
+    assert.deepEqual(await call("GET", "/api/window/tray"), { shown: false });
+    world.status = { state: "failed", reason: "sandbox", detail: "no page sandbox: bwrap" };
+    assert.equal(call("GET", "/api/window").command, webviewCommand("linux"), "системе не хватает программ песочницы");
+    world.fix = ["a", "b"];
+    assert.equal(call("GET", "/api/window").command, "a\nb", "системе не хватает профиля AppArmor");
     world.updating = true;
     await assert.rejects(call("POST", "/api/window/reopen"), { status: 409 });
     assert.equal(world.reopened, 1);

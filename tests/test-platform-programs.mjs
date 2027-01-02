@@ -81,7 +81,7 @@ test("открыть адрес — одна функция: без cmd, & в а
   }
   const root = join(dirname(fileURLToPath(import.meta.url)), "..");
   const tracked = execFileSync("git", ["-C", root, "ls-files", "-z", "*.mjs"], { encoding: "utf8", windowsHide: true }).split("\0").filter((file) => file && !file.startsWith("tests/"));
-  const own = tracked.filter((file) => /["'](xdg-open|\/usr\/bin\/open)["']|explorer(\.exe)?["']/i.test(readFileSync(join(root, file), "utf8")));
+  const own = tracked.filter((file) => /["'](xdg-open|\/usr\/bin\/open)["']|(?<!Internet )explorer(\.exe)?["']/i.test(readFileSync(join(root, file), "utf8")));
   assert.deepEqual(own, ["console-core/platform/open-url.mjs"], "второго способа открыть адрес нет");
 });
 

@@ -1,12 +1,12 @@
 ﻿; Установочный файл Windows (Inno Setup 6). Собирает tools/build-package.mjs:
-;   iscc /DVersion=1.3001.0 /DDisplayVersion=1.3001 /DPayload=<папка с app> /DWebview=<установщик WebView2> /DOutput=<куда> install\package\windows.iss
+;   iscc /DVersion=1.3001.0 /DDisplayVersion=1.3001 /DPayload=<папка с app> /DWebview=<установщик WebView2> /DShell=<Liver.exe из неё> /DOutput=<куда> install\package\windows.iss
 ; Version — номер для системы (три части, список программ Windows). Человек номера не видит:
 ; окно установки — просто «Liver», установка доводит программу до последней правки main
 ; (finish-install.mjs), номер этого файла ничего не значит. DisplayVersion — для журнала сборки.
 ; Работает без прав администратора: их один раз просит создание папки в Program Files
-; (prepare-folder.ps1), чтобы Liver потом обновлял себя сам. Второй раз — задача Планировщика
+; (Liver.exe --make-folder: окно UAC называет Liver), чтобы Liver потом обновлял себя сам. Второй раз — задача Планировщика
 ; заданий, которой Liver на Windows запускается с правами администратора (install\elevation.mjs
-; on; решение владельца 29.12.2026: агенты управляют «Диспетчером задач» и окнами
+; on: агенты управляют «Диспетчером задач» и окнами
 ; администратора). Галочка снята — Liver работает без этих прав, включаются они в «Настройках».
 
 #ifndef DisplayVersion
@@ -81,7 +81,8 @@ ru.DataKept=Ваши агенты, переписка и настройки ос
 Name: "admin"; Description: "{cm:Admin}"
 
 [Files]
-Source: "{#SourcePath}\prepare-folder.ps1"; Flags: dontcopy
+; Программа окна — ещё и до раскладки: папку Liver создаёт она (shell\src\platform\folder.rs).
+Source: "{#Shell}"; Flags: dontcopy
 Source: "{#SourcePath}\check-online.ps1"; Flags: dontcopy
 ; Свой git — ещё и во временную папку до раскладки: сеть проверяет тот же git, что потом
 ; обновляет (с прокси системы). Тот же исходный файл Inno Setup хранит один раз.
@@ -179,8 +180,8 @@ begin
     Result := CustomMessage('NeedInternet');
     exit;
   end;
-  ExtractTemporaryFile('prepare-folder.ps1');
-  if not Exec(PowerShell, '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\prepare-folder.ps1') + '" -Path "' + Dir + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) or not DirExists(Dir) then
+  ExtractTemporaryFile('Liver.exe');
+  if not Exec(ExpandConstant('{tmp}\Liver.exe'), '--make-folder "' + Dir + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) or not DirExists(Dir) then
     Result := FmtMessage(CustomMessage('NoFolder'), [Dir]);
 end;
 

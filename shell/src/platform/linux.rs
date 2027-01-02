@@ -1,6 +1,8 @@
 //! Linux: GTK 3 и WebKitGTK.
 
+use std::path::Path;
 use std::process::Command;
+use std::{fs, process};
 
 use gtk::prelude::*;
 use tao::event_loop::EventLoop;
@@ -15,19 +17,75 @@ use crate::page::{Hooks, PageEvent};
 
 /// Переменная WebKitGTK: страницу рисует процессор.
 const NO_GPU: &str = "WEBKIT_DISABLE_COMPOSITING_MODE";
+/// Переменная WebKitGTK: процесс страницы — в песочнице. Вызов set_sandbox_enabled годится только до первой страницы,
+/// а хранилище WebKit до неё wry не отдаёт.
+const SANDBOX: &str = "WEBKIT_FORCE_SANDBOX";
+/// Она же, но наоборот: выключает песочницу, что бы ни просила программа.
+const NO_SANDBOX: &str = "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS";
+/// Чем WebKitGTK строит песочницу: пути, с которыми его собирают дистрибутивы. Нет их — WebKitGTK роняет программу.
+const SANDBOX_TOOLS: [&str; 2] = ["/usr/bin/bwrap", "/usr/bin/xdg-dbus-proxy"];
+/// С этих слов начинается причина, по которой песочницы нет: их ждёт console-core/window-shell.mjs.
+const UNGUARDED: &str = "no page sandbox";
 
 /// Панель — текст и кнопки: рисовать их видеокартой незачем, а её библиотеки стоят в WebKitGTK
 /// больше памяти, чем сама страница. Настройкой страницы это поздно: окно уже их загрузило.
 pub fn prepare() {
     // SAFETY: зовётся первым делом в main, других потоков ещё нет.
-    unsafe { std::env::set_var(NO_GPU, "1") };
+    unsafe {
+        std::env::set_var(NO_GPU, "1");
+        std::env::set_var(SANDBOX, "1");
+        std::env::remove_var(NO_SANDBOX);
+    }
     // Имя, по которому рабочий стол (X11 и Wayland) находит liver.desktop: название и значок окна — оттуда.
     gtk::glib::set_prgname(Some("liver"));
 }
 
-/// Без экрана (вход по ssh) цикл событий уронил бы программу без объяснений.
+/// Без экрана (вход по ssh) цикл событий уронил бы программу без объяснений, без песочницы — WebKitGTK.
 pub fn connect() -> Result<(), String> {
-    gtk::init().map_err(|error| format!("no display: {error}"))
+    gtk::init().map_err(|error| format!("no display: {error}"))?;
+    sandbox_works().map_err(|error| format!("{UNGUARDED}: {error}"))
+}
+
+/// Пустит ли система в песочницу: Ubuntu 24.04 без профиля AppArmor не пускает, контейнер — тоже. Проверка — та же,
+/// что делает сам WebKitGTK в контейнере.
+fn sandbox_works() -> Result<(), String> {
+    if let Some(tool) = SANDBOX_TOOLS.iter().find(|tool| !Path::new(tool).exists()) {
+        return Err(format!("{tool} is missing"));
+    }
+    let output = Command::new(SANDBOX_TOOLS[0])
+        .args(["--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev"])
+        .args(["--unshare-all", "true"])
+        .output()
+        .map_err(|error| error.to_string())?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&output.stderr);
+    Err(format!("{}: {}", output.status, said.trim()))
+}
+
+/// В песочнице ли процесс открытой страницы: там он — потомок bwrap, а без неё — ребёнок самой программы.
+pub fn page_is_guarded() -> Result<(), String> {
+    let bare = children()
+        .map_err(|error| format!("{UNGUARDED}: cannot tell: {error}"))?
+        .iter()
+        .filter_map(|pid| fs::read_to_string(format!("/proc/{pid}/comm")).ok())
+        // Ядро хранит первые 15 знаков имени.
+        .any(|name| name.starts_with("WebKitWebProces"));
+    if bare {
+        return Err(format!("{UNGUARDED}: WebKitGTK did not use it"));
+    }
+    Ok(())
+}
+
+/// Дети этой программы: каждого помнит поток, который его запустил.
+fn children() -> std::io::Result<Vec<String>> {
+    let mut found = Vec::new();
+    for thread in fs::read_dir(format!("/proc/{}/task", process::id()))? {
+        let list = fs::read_to_string(thread?.path().join("children"))?;
+        found.extend(list.split_whitespace().map(str::to_owned));
+    }
+    Ok(found)
 }
 
 /// Невидимое окно здесь и так ничего не показывает.
@@ -35,7 +93,7 @@ pub fn stay_behind<T>(_event_loop: &mut EventLoop<T>) {}
 
 /// Через Node окружение дошло бы до сервера панели, а от него — до агентов и их программ.
 pub fn prepare_child(command: &mut Command) {
-    command.env_remove(NO_GPU);
+    command.env_remove(NO_GPU).env_remove(SANDBOX);
 }
 
 /// Держать здесь нечего.

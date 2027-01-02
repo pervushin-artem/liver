@@ -469,7 +469,6 @@ const POWERSHELL_WITHOUT_ENV = [
   { file: "tests/test-console-host.mjs", count: 1, why: LEGACY_TEST_LAUNCH },
   { file: "tests/test-install.mjs", count: 2, why: LEGACY_TEST_LAUNCH },
   { file: "tests/test-outbound-file-snapshot.mjs", count: 1, why: LEGACY_TEST_LAUNCH },
-  { file: "tests/test-package.mjs", count: 2, why: LEGACY_TEST_LAUNCH },
   { file: "tools/check-install.mjs", count: 1, why: "проверка установки на машине GitHub: идёт без репозитория рядом, импортировать windowsPowerShellEnv неоткуда; шаг — в powershell, не pwsh" },
   { file: "tools/check-package.mjs", count: 1, why: "проверка пакета на машине GitHub: идёт без репозитория рядом, импортировать windowsPowerShellEnv неоткуда" },
 ];
@@ -919,10 +918,6 @@ const DIARY_DATES = new Map(Object.entries({
   "tests/test-timer-words.mjs": 1,
   "tests/test-usage-limit.mjs": 1,
   "tests/test-web-dash.mjs": 1,
-  // Старые.
-  "desktop/main.mjs": 3,
-  "desktop/server-watch.mjs": 1,
-  "desktop/tray-menu.mjs": 3,
 }));
 
 /** Комментарии файла одним текстом. В JS — разбором: «//» в строке или шаблоне — не комментарий. */

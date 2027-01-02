@@ -2,14 +2,14 @@
 // собирает из них меню (Menu.buildFromTemplate) и решает, куда пускать переходы, а тесты
 // проверяют то же самое без Electron. Подписи — из словаря (t), на языке панели.
 //
-// Запуска вместе с системой в меню нет (решение владельца 03.12.2026: по умолчанию не
-// нужен, а кому нужен — настроит средствами системы).
+// Запуска вместе с системой в меню нет: по умолчанию он не нужен, а кому нужен — настроит
+// средствами системы.
 
 import { hasAppMenu } from "../console-core/platform/desktop.mjs";
 
 /**
- * Заголовок окна — всегда с версией, как у других программ: «Liver 1.3001» (просьба
- * владельца 27.12.2026). Страница панели уже называет версию своего сервера — так и
+ * Заголовок окна — всегда с версией, как у других программ: «Liver 1.3001».
+ * Страница панели уже называет версию своего сервера — так и
  * остаётся; свой заголовок страницы («Остановлено», заголовок панели) — с «· Liver 1.3001».
  */
 export function windowTitle(pageTitle, version) {
@@ -39,11 +39,13 @@ export function trayTemplate(actions, t) {
  * исполняет меню «Правка») и «Завершить» в Dock. На Windows и Linux меню нет — сочетания
  * клавиш там обрабатывает сама страница.
  */
-export function appMenuTemplate(platform = process.platform, { t, uninstall } = {}) {
+export function appMenuTemplate(platform, { t, uninstall }) {
   if (!hasAppMenu(platform)) return null;
-  if (!uninstall) return [{ role: "appMenu" }, { role: "editMenu" }];
+  // «Закрыть» (Cmd+W) убирает окно к значку, как и красная кнопка.
+  const window = { label: t("desktop.menu.window"), submenu: [{ role: "minimize", label: t("desktop.menu.minimize") }, { role: "close", label: t("desktop.menu.close") }] };
+  if (!uninstall) return [{ role: "appMenu" }, { role: "editMenu" }, window];
   // На Windows удаляют через «Приложения», на Linux — пакетом; у Mac такого места нет, а
-  // перетащенная в корзину программа оставляла агентов и автозапуск (16.12.2026, аудит систем).
+  // перетащенная в корзину программа оставляет агентов и автозапуск.
   return [{
     role: "appMenu",
     submenu: [
@@ -52,7 +54,7 @@ export function appMenuTemplate(platform = process.platform, { t, uninstall } = 
       { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" },
       { role: "quit" },
     ],
-  }, { role: "editMenu" }];
+  }, { role: "editMenu" }, window];
 }
 
 /**

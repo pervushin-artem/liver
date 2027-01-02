@@ -1,7 +1,7 @@
 #!/bin/sh
 set -e
 [ "$1" = configure ] || exit 0
-# Ubuntu 24.04+ запрещает программам песочницу, на которой держится окно Electron, если для
+# Ubuntu 24.04+ запрещает программам песочницу, на которой держатся оба окна Liver, если для
 # них нет профиля. Старый AppArmor такого профиля не знает, и запрета там тоже нет.
 if [ -d /sys/module/apparmor ] && command -v apparmor_parser >/dev/null; then
   apparmor_parser -r -T -W /etc/apparmor.d/liver 2>/dev/null || true

@@ -2,6 +2,28 @@
 // новое на этом компьютере, а если нет — почему, что с этим сделать и «Проверить снова».
 "use strict";
 
+/** Человек прочёл, что значка на его рабочем столе не будет. Переходит вместе с видом из окна в окно (window-view.js). */
+const TRAY_TOLD_KEY = "liver.tray_told";
+let trayMissing = false;
+/** Узнать, есть ли место значку: один раз за страницу и только пока человек не прочёл ответа. */
+async function askTray() {
+  try { if (!IN_LIVER_APP || localStorage.getItem(TRAY_TOLD_KEY)) return; } catch { return; } // не запомнить — говорили бы каждый раз
+  trayMissing = (await api("GET", "/api/window/tray")).shown === false;
+  if (trayMissing) updateDashboard();
+}
+
+/** Записка на обзоре: закрытое окно вернёт только новый запуск Liver. */
+function trayNote() {
+  if (!trayMissing) return null;
+  return cachedNote("no-tray", () => h("div", { class: "callout banner", "data-note": "no-tray" },
+    h("div", { class: "banner-text" }, h("strong", {}, t("window.no_tray_title")), h("span", {}, t("window.no_tray_text"))),
+    h("button", { type: "button", "data-act": "tray-told", onclick: () => {
+      trayMissing = false;
+      try { localStorage.setItem(TRAY_TOLD_KEY, "1"); } catch { /* хранилище закрыто — скажем снова */ }
+      updateDashboard();
+    } }, t("update.ok"))));
+}
+
 async function windowCard() {
   const first = await api("GET", "/api/window").catch(() => null); // не ответил — карточки нет
   if (!first || first.state === "unsupported") return null;
@@ -41,7 +63,7 @@ async function windowCard() {
       h("div", { class: "seg", role: "group", "aria-label": t("settings.window.title") }, option(false, "settings.window.old"), option(true, "settings.window.new")),
       h("p", { class: "muted" }, t("settings.window.text")),
       status(v),
-      failed && v.command ? h("p", {}, t("settings.window.command"), " ", h("code", { class: "mono" }, v.command), " ", copyButton(v.command)) : null,
+      failed && v.command ? h("p", {}, t("settings.window.command"), " ", h("code", { class: "mono command" }, v.command), " ", copyButton(v.command)) : null,
       failed ? h("div", { class: "actions" }, h("button", { type: "button", "data-act": "window-check", disabled: v.working, onclick: async (e) => {
         e.currentTarget.disabled = true;
         try { paint(await api("POST", "/api/window/check", {})); follow(); } catch (error) { toast(error.message, true); paint(v); }

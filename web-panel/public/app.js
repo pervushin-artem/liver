@@ -301,6 +301,7 @@ async function rereadWithoutPageLoad() {
     document.documentElement.dataset.liver = "panel";   // панель открылась (shell/src/bridge.js)
     refreshAccounts().catch(() => {});
     refreshUpdate();
+    askTray().catch(() => { /* не ответил — скажет следующее открытие */ });
     document.getElementById("stop-btn").addEventListener("click", openStopDialog);
     // Опросы — только в видимом окне (polls.js): скрытое окно не спрашивает ничего, вернулось —
     // сразу то, чей срок прошёл. Новую версию сервер ищет сам не чаще раза в 6 часов; страница

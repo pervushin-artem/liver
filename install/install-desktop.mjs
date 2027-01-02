@@ -21,9 +21,10 @@ import { fileURLToPath } from "node:url";
 
 import { desktopDir as userDesktop } from "../console-core/paths.mjs";
 import { bundledNode } from "../console-core/platform/bundled.mjs";
-import { electronBinary, electronNeedsAppArmor, launcherKind, macBundleInfo, runsExecutable } from "../console-core/platform/desktop.mjs";
+import { electronBinary, launcherKind, macBundleInfo, runsExecutable, windowNeedsAppArmor } from "../console-core/platform/desktop.mjs";
 import { desktopFolder, listElectronProcesses, listShellPids } from "../console-core/platform/desktop-processes.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs"; // и не искать программы в текущей папке
+import { sandboxFix } from "../console-core/platform/linux-sandbox.mjs";
 import { xdgUserDirs } from "../console-core/platform/paths.mjs";
 import { npmCommand } from "../console-core/platform/programs.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
@@ -120,28 +121,6 @@ function installBundle(plan) {
   } catch { /* рабочий стол macOS закрыт для установщика: программа есть в Launchpad */ }
 }
 
-/**
- * Ubuntu 23.10+ запрещает программам без профиля AppArmor пространства имён, и песочница
- * Electron не стартует: окно Liver, плашка агента и PDF молчат. Пакет .deb ставит профиль
- * сам (install/package/linux/apparmor), установке из git нужны права администратора —
- * вернуть готовые команды. null — ограничения нет или профиль уже есть.
- */
-export function linuxSandboxFix({ electron, read = (path) => readFileSync(path, "utf8"), exists = existsSync } = {}) {
-  let restricted = "0";
-  try { restricted = read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").trim(); } catch { return null; }
-  if (restricted !== "1") return null;
-  const profile = apparmorProfile(electron);
-  try { if (read("/etc/apparmor.d/liver").includes(profile.split("\n")[3])) return null; } catch { /* профиля нет */ }
-  if (!exists(electron)) return null;
-  return ["sudo tee /etc/apparmor.d/liver >/dev/null <<'LIVER'", ...profile.trimEnd().split("\n"), "LIVER", "sudo apparmor_parser -r /etc/apparmor.d/liver"];
-}
-
-/** Профиль AppArmor для Electron по этому пути — тот же, что в пакете .deb. */
-export function apparmorProfile(electron) {
-  const path = /[\s"]/.test(electron) ? `"${electron.replaceAll('"', '\\"')}"` : electron;
-  return `abi <abi/4.0>,\ninclude <tunables/global>\n\nprofile liver ${path} flags=(unconfined) {\n  userns,\n  include if exists <local/liver>\n}\n`;
-}
-
 export function install({ repo = REPO, platform = process.platform, log = console.log } = {}) {
   const t = panelTranslator();
   const appDir = join(repo, "desktop");
@@ -176,8 +155,8 @@ export function install({ repo = REPO, platform = process.platform, log = consol
     }
   }
   log(t("install.desktop.done", { path: plan.path }));
-  if (electronNeedsAppArmor(platform)) {
-    const fix = linuxSandboxFix({ electron: electronBinary(appDir, platform) });
+  if (windowNeedsAppArmor(platform)) {
+    const fix = sandboxFix(repo);
     if (fix) log(`${t("install.desktop.apparmor")}\n  ${fix.join("\n  ")}`);
   }
   return plan;

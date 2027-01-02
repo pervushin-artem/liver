@@ -2,16 +2,16 @@
 // меню, запущенная программа.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 
-import { appIconFile, electronBinary, electronNeedsAppArmor, hasAppMenu, headlessOzone, launcherKind, runsExecutable, shellBinary, shellProfileDir, taskbarIdentity } from "../console-core/platform/desktop.mjs";
+import { appIconFile, electronBinary, hasAppMenu, headlessOzone, launcherKind, runsExecutable, shellBinary, shellProfileDir, taskbarIdentity, windowNeedsAppArmor } from "../console-core/platform/desktop.mjs";
 import { electronBinary as installerElectron } from "../install/install-desktop.mjs";
 
 test("Electron и значок запуска — свои на каждой системе", () => {
-  const dist = join("app", "node_modules", "electron", "dist");
-  assert.equal(electronBinary("app", "win32"), join(dist, "electron.exe"));
-  assert.equal(electronBinary("app", "darwin"), join(dist, "Electron.app", "Contents", "MacOS", "Electron"));
-  assert.equal(electronBinary("app", "linux"), join(dist, "electron"));
+  const dist = "app/node_modules/electron/dist";
+  assert.equal(electronBinary("app", "win32"), "app\\node_modules\\electron\\dist\\electron.exe");
+  assert.equal(electronBinary("app", "darwin"), `${dist}/Electron.app/Contents/MacOS/Electron`);
+  assert.equal(electronBinary("app", "linux"), `${dist}/electron`, "путь — по правилам той системы, где программа, а не той, где считают");
   assert.equal(installerElectron, electronBinary, "установщик отдаёт ту же функцию");
   assert.equal(launcherKind("win32"), "shortcut");
   assert.equal(launcherKind("darwin"), "bundle");
@@ -21,9 +21,8 @@ test("Electron и значок запуска — свои на каждой с�
 });
 
 test("своя оболочка окна: программа и профиль — свои на каждой системе", () => {
-  const release = join("shell", "target", "release");
-  assert.equal(shellBinary("shell", "win32"), join(release, "liver-shell.exe"));
-  for (const platform of ["linux", "darwin"]) assert.equal(shellBinary("shell", platform), join(release, "liver-shell"));
+  assert.equal(shellBinary("shell", "win32"), "shell\\target\\release\\liver-shell.exe");
+  for (const platform of ["linux", "darwin"]) assert.equal(shellBinary("shell", platform), "shell/target/release/liver-shell");
   assert.equal(shellProfileDir({ platform: "win32", env: { LOCALAPPDATA: "D:\\Local" }, home: "C:\\h" }), "D:\\Local\\Liver\\window");
   assert.equal(shellProfileDir({ platform: "win32", env: {}, home: "C:\\h" }), "C:\\h\\AppData\\Local\\Liver\\window");
   assert.equal(shellProfileDir({ platform: "darwin", env: { XDG_DATA_HOME: "/x" }, home: "/h" }), "/h/Library/Application Support/Liver/window");
@@ -43,7 +42,7 @@ test("окно на панели задач Windows: имя своё у кажд
 
 test("меню программы — macOS; AppArmor и печать без экрана — Linux", () => {
   assert.deepEqual(["win32", "darwin", "linux"].map(hasAppMenu), [false, true, false]);
-  assert.deepEqual(["win32", "darwin", "linux"].map(electronNeedsAppArmor), [false, false, true]);
+  assert.deepEqual(["win32", "darwin", "linux"].map(windowNeedsAppArmor), [false, false, true]);
   assert.deepEqual(["win32", "darwin", "linux"].map(headlessOzone), [false, false, true]);
 });
 

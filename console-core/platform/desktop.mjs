@@ -6,19 +6,20 @@
 
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { join, posix, resolve, win32 } from "node:path";
+import { posix, resolve, win32 } from "node:path";
+
+/** Путь по правилам системы, где программа, а не той, где его считают. */
+const pathFor = (platform) => (platform === "win32" ? win32 : posix);
 
 /** Путь к исполняемому Electron внутри <appDir>/node_modules. */
 export function electronBinary(appDir, platform = process.platform) {
-  const dist = join(appDir, "node_modules", "electron", "dist");
-  if (platform === "win32") return join(dist, "electron.exe");
-  if (platform === "darwin") return join(dist, "Electron.app", "Contents", "MacOS", "Electron");
-  return join(dist, "electron");
+  const program = { win32: ["electron.exe"], darwin: ["Electron.app", "Contents", "MacOS", "Electron"] }[platform] ?? ["electron"];
+  return pathFor(platform).join(appDir, "node_modules", "electron", "dist", ...program);
 }
 
 /** Своя оболочка окна, собранная cargo в папке shell/ (docs/АРХИТЕКТУРА.md, «Своя оболочка окна»). */
 export function shellBinary(shellDir, platform = process.platform) {
-  return join(shellDir, "target", "release", platform === "win32" ? "liver-shell.exe" : "liver-shell");
+  return pathFor(platform).join(shellDir, "target", "release", platform === "win32" ? "liver-shell.exe" : "liver-shell");
 }
 
 const plistValue = (value) => (value === true ? "<true/>"
@@ -80,11 +81,8 @@ export function hasAppMenu(platform = process.platform) {
   return launcherKind(platform) === "bundle";
 }
 
-/**
- * Нужна ли Electron проверка ограничения AppArmor (Ubuntu 23.10+ запрещает пространства имён
- * программам без профиля, и песочница Electron не стартует): Linux.
- */
-export function electronNeedsAppArmor(platform = process.platform) {
+/** Нужна ли окну проверка ограничения AppArmor (linux-sandbox.mjs): Linux. */
+export function windowNeedsAppArmor(platform = process.platform) {
   return platform === "linux";
 }
 

@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 use tao::window::Window;
 
 /// Прав администратора у Liver здесь нет, и задач для них тоже.
-pub fn run_tasks(_args: impl Iterator<Item = OsString>) -> Option<i32> {
+pub fn run_job(_args: impl Iterator<Item = OsString>) -> Option<i32> {
     None
 }
 

@@ -8,6 +8,12 @@ use crate::reply::WindowSize;
 
 /// Сколько высоты экрана остаётся панели задач, строке меню и рамке окна.
 const SPARE_HEIGHT: f64 = 90.0;
+/// Сколько заголовка должно быть на экране, чтобы окно можно было взять мышью, — без масштаба. Ширины хватает и рядом с
+/// кнопками окна, высота — чуть больше половины заголовка.
+const GRIP_WIDTH: f64 = 220.0;
+const GRIP_HEIGHT: f64 = 18.0;
+/// Высота заголовка.
+const TITLE_HEIGHT: f64 = 32.0;
 
 #[derive(Debug, Clone, Copy)]
 struct Area {
@@ -16,22 +22,21 @@ struct Area {
 }
 
 impl Area {
-    fn meets(&self, other: &Self) -> bool {
-        let overlap = |from: i32, length: u32, other_from: i32, other_length: u32| {
-            i64::from(from) < i64::from(other_from) + i64::from(other_length)
-                && i64::from(other_from) < i64::from(from) + i64::from(length)
+    /// Можно ли на экране `screen` взяться за заголовок окна с этим местом.
+    fn can_be_grabbed(&self, screen: &Self, scale: f64) -> bool {
+        let common = |from: i32, length: f64, other_from: i32, other_length: u32| {
+            let (from, other_from) = (f64::from(from), f64::from(other_from));
+            (from + length).min(other_from + f64::from(other_length)) - from.max(other_from)
         };
-        overlap(
-            self.position.x,
-            self.size.width,
-            other.position.x,
-            other.size.width,
-        ) && overlap(
-            self.position.y,
-            self.size.height,
-            other.position.y,
-            other.size.height,
-        )
+        let (own, other) = (self.position, screen.position);
+        common(
+            own.x,
+            f64::from(self.size.width),
+            other.x,
+            screen.size.width,
+        ) >= GRIP_WIDTH * scale
+            && common(own.y, TITLE_HEIGHT * scale, other.y, screen.size.height)
+                >= GRIP_HEIGHT * scale
     }
 }
 
@@ -82,7 +87,7 @@ pub fn settle(window: &Window, wanted: &WindowSize) {
     window.set_outer_position(position);
 }
 
-/// Видно ли окно хоть на одном экране: пока оно лежало в трее, его экран могли отключить.
+/// Можно ли взяться за окно хоть на одном экране: пока оно лежало в трее, его экран могли отключить.
 pub fn is_reachable(window: &Window) -> bool {
     let Ok(position) = window.outer_position() else {
         return true;
@@ -92,7 +97,8 @@ pub fn is_reachable(window: &Window) -> bool {
         size: window.outer_size(),
     };
     let mut screens = window.available_monitors().peekable();
-    screens.peek().is_none() || screens.any(|screen| own.meets(&Area::from(&screen)))
+    screens.peek().is_none()
+        || screens.any(|screen| own.can_be_grabbed(&Area::from(&screen), screen.scale_factor()))
 }
 
 #[cfg(test)]
@@ -134,10 +140,24 @@ mod tests {
     }
 
     #[test]
-    fn a_window_of_a_gone_screen_is_not_reachable() {
+    fn a_window_is_reachable_by_its_title() {
         let screen = area(0, 0, 1920, 1080);
-        assert!(area(1900, 1000, 800, 600).meets(&screen));
-        assert!(!area(1920, 0, 800, 600).meets(&screen));
-        assert!(!area(-900, -700, 800, 600).meets(&screen));
+        let reachable = |x, y| area(x, y, 800, 600).can_be_grabbed(&screen, 1.0);
+        // Развёрнутое окно Windows на 8 точек больше экрана со всех сторон.
+        for (x, y) in [(0, 0), (-8, -8), (1700, 1060), (-580, 500)] {
+            assert!(reachable(x, y), "{x} {y}");
+        }
+        // Экрана нет; виден угол, одни кнопки, одно содержимое, край заголовка.
+        for (x, y) in [
+            (1920, 0),
+            (-900, -700),
+            (1919, 1079),
+            (-600, 0),
+            (100, -40),
+            (100, 1070),
+        ] {
+            assert!(!reachable(x, y), "{x} {y}");
+        }
+        assert!(!area(1700, 0, 800, 600).can_be_grabbed(&screen, 2.0));
     }
 }

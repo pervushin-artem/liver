@@ -53,9 +53,9 @@ const ARCHIVE = /^liver-shell-.+\.tar\.gz(?:\.part)?$/;
 /**
  * Почему окно не готово — коды; слова — settings.window.reason.* словаря. Нет сети (download,
  * engine_download), места или доступа к файлам (no_space, disk), файла в выпуске (absent) — может пройти само.
- * window — проверку прошла, а окно не открылось (desktop/handover.mjs).
+ * sandbox — система не даёт странице песочницу (Linux), а без неё окно не открывается. window — проверку прошла, а окно не открылось (desktop/handover.mjs).
  */
-export const SHELL_REASONS = Object.freeze(["download", "absent", "no_space", "disk", "engine_download", "wrong", "engine", "library", "silent", "start", "window", "failed"]);
+export const SHELL_REASONS = Object.freeze(["download", "absent", "no_space", "disk", "engine_download", "wrong", "engine", "library", "sandbox", "silent", "start", "window", "failed"]);
 const PASSING = new Set(["download", "absent", "no_space", "disk", "engine_download"]);
 /** Пройдёт само: повторить позже без человека. */
 export const retryLater = (result) => result.state === "busy" || PASSING.has(result.reason);
@@ -97,6 +97,7 @@ function judge({ code, stdout, stderr }, { version, protocol }) {
   const reason = String(reply?.reason ?? "");
   if (reason.startsWith("no display")) return { state: "unchecked" }; // экран назван, но его нет: судить не о чем
   if (reason.startsWith("no web engine")) throw new Unfit("engine", reason);
+  if (reason.startsWith("no page sandbox")) throw new Unfit("sandbox", reason);
   if (/does not respond|did not open in time/.test(reason)) throw new Unfit("silent", reason);
   if (reason) throw new Unfit("failed", reason);
   const said = stderr.trim();

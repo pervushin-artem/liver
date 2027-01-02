@@ -137,6 +137,8 @@ pub enum Role {
     Copy,
     Paste,
     SelectAll,
+    Minimize,
+    Close,
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -84,6 +84,7 @@ test("меню: значок, правая кнопка в четырёх вид
   assert.deepEqual(roles, [["selectAll"], ["copy", "-", "selectAll"], ["cut off", "copy off", "paste", "-", "selectAll"], ["cut", "copy", "paste", "-", "selectAll"]]);
   assert.ok(ui.appMenu[0].items.some((item) => item.id === "uninstall"));
   assert.ok(!shellUi({ t, uninstall: false, platform: "darwin" }).appMenu[0].items.some((item) => item.id === "uninstall"));
+  assert.deepEqual(ui.appMenu.at(-1), { label: "Window", items: [{ kind: "role", role: "minimize", label: "Minimize", enabled: true }, { kind: "role", role: "close", label: "Close Window", enabled: true }] });
   for (const platform of ["win32", "linux"]) assert.equal(shellUi({ t, uninstall: false, platform }).appMenu, null);
   const labels = [...ui.tray, ...ui.context.flat(), ...ui.appMenu.flatMap((column) => [column, ...column.items])].filter((item) => item.kind !== "separator").map((item) => item.label);
   for (const label of labels) assert.ok(label && !label.startsWith("desktop."), `нет текста: ${label}`);

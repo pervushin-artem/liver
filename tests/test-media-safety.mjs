@@ -9,7 +9,7 @@ import { createServer } from "node:http";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { join } from "node:path";
 
 import { makeFrameSheet } from "../console-core/motion-frames.mjs";
 import { PDF_CSP, electronPrinter, findBrowser, findPdfPrinter, printFailure, renderPdf, renderPdfInto } from "../claude-router/pdf-render.mjs";
@@ -68,7 +68,7 @@ test(`PDF (${printerName}): ни переход, ни вставка не обр
 test("PDF: без браузера печатает Electron программы Liver; нет и его — понятная ошибка", async () => {
   assert.deepEqual(findPdfPrinter({ electron: () => "/L/electron" }).kind, findBrowser() ? "browser" : "electron");
   assert.equal(findPdfPrinter({ browser: "/нет/такого", electron: () => "/L/electron" }), null, "явный браузер не подменяется");
-  assert.equal(electronPrinter({ desktop: "/d", platform: "darwin", exists: (p) => p.replaceAll("\\", "/").endsWith("Electron.app/Contents/MacOS/Electron") }), "/d/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron".replaceAll("/", sep));
+  assert.equal(electronPrinter({ desktop: "/d", platform: "darwin", exists: (p) => p.endsWith("Electron.app/Contents/MacOS/Electron") }), "/d/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron");
   await assert.rejects(renderPdf("<p>x</p>", "x.pdf", { printer: null }), /Edge, Chrome или Chromium/);
 });
 

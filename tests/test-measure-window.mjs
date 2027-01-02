@@ -9,12 +9,13 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { ownMemory, parseLinuxUsage, parsePsTime, parsePsUsage, parseTopMemory, parseWebKitServices, parseWindowsUsage, processUsage, treeOf } from "../console-core/platform/process-usage.mjs";
-import { SUMMARY_HEADER, idleUsage, measureEnv, parseArgs, sizeOf, summaryLine, summaryRow } from "../tools/measure-window.mjs";
+import { SUMMARY_HEADER, eachLine, idleUsage, measureEnv, parseArgs, sizeOf, summaryLine, summaryRow } from "../tools/measure-window.mjs";
 
 test("снимок Windows: номер, родитель, рабочий набор, процессор (сотни нс → мс); мусор — мимо", () => {
-  assert.deepEqual(parseWindowsUsage("4\t0\t1048576\t25000000\tSystem\t13400000000000\r\n812\t4\t\t\tx.exe\r\nчушь\n\t\t\t\n"), [
-    { pid: 4, ppid: 0, bytes: 1048576, cpuMs: 2500, name: "System", created: 13400000000000 },
-    { pid: 812, ppid: 4, bytes: null, cpuMs: null, name: "x.exe", created: null },
+  assert.deepEqual(parseWindowsUsage("4\t0\t1048576\t25000000\tSystem\t13400000000000\t\r\n7\t4\t1\t10000\tw.exe\t5\t--type=utility --utility-sub-type=network.mojom.NetworkService\n812\t4\t\t\tx.exe\r\nчушь\n\t\t\t\n"), [
+    { pid: 4, ppid: 0, bytes: 1048576, cpuMs: 2500, name: "System", created: 13400000000000, role: "" },
+    { pid: 7, ppid: 4, bytes: 1, cpuMs: 1, name: "w.exe", created: 5, role: "network.mojom.NetworkService" },
+    { pid: 812, ppid: 4, bytes: null, cpuMs: null, name: "x.exe", created: null, role: "" },
   ]);
 });
 
@@ -68,6 +69,9 @@ test("строка итога и строка таблицы", () => {
   assert.equal(summaryLine(result), "window windows-latest: memory 300.0 MB in 5 processes, 200.0 MB without shared pages, idle CPU 1.23 s over 60 s, Liver-Setup-Windows.exe 150.0 MB");
   assert.equal(summaryRow(result), "| windows-latest | 300.0 MB (5) | 200.0 MB | 1.23 s / 60 s | Liver-Setup-Windows.exe 150.0 MB |");
   assert.equal(SUMMARY_HEADER.split("\n")[0].split("|").length, summaryRow(result).split("|").length, "столбцов столько же, сколько в заголовке");
+  const rows = (cpu) => [{ pid: 1, cpuMs: cpu, role: "" }, { pid: 2, cpuMs: 2 * cpu, role: "renderer" }];
+  const memory = new Map([[1, { bytes: 1024 * 1024, name: "Liver.exe" }], [2, { bytes: 2 * 1024 * 1024, name: "web.exe" }], [3, { bytes: 1, name: "late" }]]);
+  assert.equal(eachLine("x", memory, rows(100), rows(200)), "window x, by process: web.exe renderer 2.0 MB 0.20 s, Liver.exe 1.0 MB 0.10 s, late 0.0 MB 0.00 s");
   assert.match(summaryLine({ ...result, packages: [], usage: { ...result.usage, unknown: 2 } }), /, 2 processes not readable$/);
 });
 

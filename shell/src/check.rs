@@ -73,7 +73,7 @@ fn open() -> Result<Infallible, String> {
                 }
                 Err(reason) => Some(Err(reason)),
             },
-            Event::UserEvent(outcome) => Some(outcome),
+            Event::UserEvent(outcome) => Some(outcome.and_then(|()| platform::page_is_guarded())),
             _ if Instant::now() >= deadline => Some(Err("the page did not open in time".into())),
             _ => None,
         };

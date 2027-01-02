@@ -155,7 +155,7 @@ const packageFile = (name) => join(REPO, "install", "package", name);
 async function buildWindows() {
   const webview = await webviewInstaller();
   const iscc = join(process.env["ProgramFiles(x86)"], "Inno Setup 6", "ISCC.exe");
-  run(iscc, ["/Qp", `/DVersion=${version}`, `/DDisplayVersion=${formatVersion(version)}`, `/DPayload=${PAYLOAD}`, `/DWebview=${webview}`, `/DOutput=${DIST}`, packageFile("windows.iss")]);
+  run(iscc, ["/Qp", `/DVersion=${version}`, `/DDisplayVersion=${formatVersion(version)}`, `/DPayload=${PAYLOAD}`, `/DWebview=${webview}`, `/DShell=${shellProgramIn(join(RUNTIME, "shell", parts.shell.version))}`, `/DOutput=${DIST}`, packageFile("windows.iss")]);
 }
 
 function buildMac() {
