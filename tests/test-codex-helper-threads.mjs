@@ -8,21 +8,25 @@ import test from "node:test";
 import { createHelperThreads } from "../codex-bridge/helper-threads.mjs";
 import { HELPER_QUIET_MS } from "../console-core/session-helpers.mjs";
 
+/** Поток агента — main. Записи хода — как в схеме протокола Codex (app-server-protocol, v2/item.rs, ThreadItem). */
 function world() {
-  const w = { now: 1_000_000, changes: 0, timer: null, own: new Set() };
+  const w = { now: 1_000_000, changes: 0, timer: null, own: new Set(["main"]) };
   w.threads = createHelperThreads({ isOwn: (id) => w.own.has(id), now: () => w.now, onChange: () => { w.changes++; }, every: (fn) => { w.timer = fn; return { unref() {} }; }, clear: () => { w.timer = null; } });
   w.note = (method, params) => w.threads.note({ method, params });
-  w.born = (id, parentThreadId) => w.note("thread/started", { thread: { id, parentThreadId } });
+  w.item = (threadId, item, event = "completed") => w.note(`item/${event}`, { threadId, turnId: `${threadId}-1`, item: { id: "i", ...item } });
+  w.call = (threadId, tool, receiverThreadIds, event) => w.item(threadId, { type: "collabAgentToolCall", tool, status: event === "started" ? "inProgress" : "completed", senderThreadId: threadId, receiverThreadIds, agentsStates: {} }, event);
+  w.activity = (threadId, kind, agentThreadId) => w.item(threadId, { type: "subAgentActivity", kind, agentThreadId, agentPath: "/root/x" });
+  w.born = (id, parent) => w.activity(parent, "started", id);
   w.turn = (threadId, event = "started") => w.note(`turn/${event}`, { threadId, turn: { id: `${threadId}-1` } });
   return w;
 }
 
 test("помощник работает от начала до конца своего хода; помощник помощника — тоже агента; чужой поток — нет", () => {
   const w = world();
-  assert.deepEqual([w.born("main"), w.turn("main"), w.threads.any()], [false, false, false], "сам агент — не помощник");
-  assert.equal(w.born("a", "main"), true);
+  assert.deepEqual([w.turn("main"), w.threads.any()], [false, false], "сам агент — не помощник");
+  assert.equal(w.born("a", "main"), false, "запись о вызове — из хода агента");
   assert.equal(w.threads.working("main"), false, "хода ещё нет");
-  w.turn("a");
+  assert.equal(w.turn("a"), true);
   w.born("b", "a");
   w.turn("b");
   w.turn("a", "completed");
@@ -31,32 +35,60 @@ test("помощник работает от начала до конца сво
   assert.deepEqual([w.threads.any(), w.changes, w.timer], [false, 4, null], "весть — только о начале и конце; часы остановлены");
 });
 
-test("о помощнике говорит и запись хода агента: вызов и его итог", () => {
+test("номер помощника известен только в конце вызова, а ход его уже идёт: он засчитан, слова его — не агента", () => {
   const w = world();
-  w.note("item/started", { threadId: "main", item: { type: "collabAgentToolCall", tool: "spawnAgent", senderThreadId: "main", receiverThreadIds: ["a"] } });
-  w.note("item/started", { threadId: "main", item: { type: "subAgentActivity", kind: "started", agentThreadId: "b" } });
-  assert.deepEqual([w.turn("a"), w.turn("b"), w.threads.working("main")], [true, true, true]);
+  assert.equal(w.call("main", "spawnAgent", [], "started"), false);
+  assert.equal(w.turn("a"), true, "ход неизвестного потока — не ход агента");
+  assert.equal(w.item("a", { type: "agentMessage", text: "слова" }), true);
+  assert.deepEqual([w.threads.any(), w.changes], [false, 0], "чей он, ещё неизвестно");
+  w.call("main", "spawnAgent", ["a"]);
+  assert.deepEqual([w.threads.working("main"), w.changes], [true, 1]);
+  w.turn("a", "completed");
+  assert.deepEqual([w.threads.any(), w.changes], [false, 2]);
+});
+
+test("ход неизвестного потока кончился раньше, чем нашлась связь: помощник не работает", () => {
+  const w = world();
+  w.turn("a");
+  assert.equal(w.turn("a", "completed"), true);
+  w.call("main", "spawnAgent", ["a"]);
+  assert.deepEqual([w.threads.any(), w.changes], [false, 0]);
+});
+
+test("помощник, созданный до перезапуска app-server: его выдаёт обращение самого агента", () => {
+  const ways = [
+    (w) => w.call("main", "resumeAgent", ["a"]), (w) => w.call("main", "followupTask", ["a"]),
+    (w) => w.activity("main", "interacted", "a"),
+  ];
+  for (const way of ways) {
+    const w = world();
+    way(w);
+    w.turn("a");
+    assert.equal(w.threads.working("main"), true);
+  }
 });
 
 test("помощник пишет агенту: получатель — поток агента, помощником он от этого не становится", () => {
   const w = world();
+  w.own.clear(); // поток агента мосту ещё не известен
   w.born("a", "main");
   w.turn("a");
-  for (const kind of ["interacted", "interrupted"]) w.note("item/completed", { threadId: "a", item: { type: "subAgentActivity", kind, agentThreadId: "main" } });
-  for (const tool of ["sendInput", "resumeAgent", "wait", "closeAgent"]) w.note("item/completed", { threadId: "a", item: { type: "collabAgentToolCall", tool, senderThreadId: "a", receiverThreadIds: ["main"] } });
+  for (const kind of ["interacted", "interrupted", "completed"]) w.activity("a", kind, "main");
+  for (const tool of ["sendInput", "sendMessage", "resumeAgent", "wait", "closeAgent"]) w.call("a", tool, ["main"]);
+  w.own.add("main");
   assert.deepEqual([w.turn("main"), w.turn("main", "completed"), w.threads.working("main")], [false, false, true]);
 });
 
 test("поток чата — не помощник, что бы о нём ни пришло: и когда мост знает его заранее, и когда узнал позже связи", () => {
   const known = world();
-  known.own.add("main");
   known.born("a", "main");
-  assert.equal(known.born("main", "a"), false);
+  known.born("main", "a");
   assert.equal(known.turn("main"), false);
 
   const late = world();
-  assert.equal(late.born("main", "other"), true, "чей поток, ещё неизвестно");
-  late.turn("main");
+  late.own.clear();
+  late.born("main", "other");
+  assert.equal(late.turn("main"), true, "чей поток, ещё неизвестно");
   late.born("a", "main");
   late.turn("a");
   late.own.add("main");
@@ -69,8 +101,9 @@ test("связи по кругу не бывает: звавший не стан
   const w = world();
   w.born("a", "main");
   w.born("b", "a");
-  assert.equal(w.born("main", "b"), false);
-  assert.equal(w.born("main", "main"), false);
+  w.born("main", "b");
+  w.born("main", "main");
+  w.born("a", "b");
   w.turn("b");
   assert.equal(w.threads.working("main"), true);
 });
@@ -80,7 +113,7 @@ test("молчит дольше срока — не держит; пишет —
   w.born("a", "main");
   w.turn("a");
   w.now += HELPER_QUIET_MS - 1;
-  w.note("item/started", { threadId: "a", item: { type: "commandExecution" } });
+  w.item("a", { type: "commandExecution" }, "started");
   w.now += HELPER_QUIET_MS - 1;
   w.timer();
   assert.equal(w.threads.working("main"), true);
@@ -88,6 +121,8 @@ test("молчит дольше срока — не держит; пишет —
   w.timer();
   assert.deepEqual([w.threads.working("main"), w.changes, w.timer], [false, 2, null], "завис: сказано и без события");
   w.turn("a");
+  w.turn("stranger");
   w.threads.clear();
-  assert.deepEqual([w.threads.any(), w.turn("a"), w.timer], [false, false, null]);
+  w.call("main", "spawnAgent", ["stranger"]);
+  assert.deepEqual([w.threads.any(), w.timer], [false, null]);
 });

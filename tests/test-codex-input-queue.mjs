@@ -158,13 +158,19 @@ test("метку «нужен вход» ставит разлогин, сним
   assert.ok(!marked() && JSON.parse(t.disk).authFailure === null, "лимит на передаче сообщения — то же");
 });
 
+/** Запись вызова, который создал помощника (схема протокола Codex, ThreadItem). */
+const SPAWNED = ["item/completed", { threadId: "th", turnId: "turn-1", item: { id: "c", type: "collabAgentToolCall", tool: "spawnAgent", status: "completed", senderThreadId: "th", receiverThreadIds: ["helper"] } }];
+
 test("помощник агента: его ответ и конец хода — не ответ агента; пока он работает, агент занят", async () => {
   const t = bridge();
   await t.accept("A", 1, "задача");
-  t.notify("thread/started", { thread: { id: "helper", parentThreadId: "th" } });
+  // Ход помощника начинается раньше, чем готова запись вызова, который его создал.
   t.notify("turn/started", { threadId: "helper", turn: { id: "h-1" } });
+  const words = { threadId: "helper", turnId: "h-1", item: { id: "i", type: "agentMessage", phase: "commentary", text: "слова помощника" } };
+  t.notify("item/completed", words);
+  t.notify(...SPAWNED);
   assert.equal(JSON.parse(t.disk).helpersActive, true);
-  t.notify("item/completed", { threadId: "helper", turnId: "h-1", item: { id: "i", type: "agentMessage", phase: "commentary", text: "слова помощника" } });
+  t.notify("item/completed", words);
   assert.deepEqual(t.sent, [], "в чат слова помощника не уходят");
   t.complete("turn-1");
   await t.settle();
@@ -175,10 +181,9 @@ test("помощник агента: его ответ и конец хода �
 });
 
 test("помощник пишет агенту (send_message): ответ агента и конец его хода доставлены, в каком бы порядке вести ни пришли", async () => {
-  const born = ["thread/started", { thread: { id: "helper", parentThreadId: "th" } }];
   const turn = ["turn/started", { threadId: "helper", turn: { id: "h-1" } }];
   const wrote = ["item/completed", { threadId: "helper", turnId: "h-1", item: { id: "s", type: "subAgentActivity", kind: "interacted", agentThreadId: "th", agentPath: "/root" } }];
-  for (const order of [[born, turn, wrote], [born, wrote, turn], [wrote, born, turn]]) {
+  for (const order of [[SPAWNED, turn, wrote], [turn, SPAWNED, wrote], [turn, wrote, SPAWNED]]) {
     const t = bridge();
     await t.accept("A", 1, "задача");
     for (const [method, params] of order) t.notify(method, params);

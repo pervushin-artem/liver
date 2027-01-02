@@ -1,7 +1,7 @@
 // Несколько потоков в одном `codex app-server` (этап 0 плана «Codex: группы и сессия на чат»,
 // docs/CODEX.md, «Проверено исполнением: несколько потоков»). Настоящий Codex моста и поддельная
 // модель на этом компьютере: ни сети, ни подписки, CODEX_HOME — временный. Каждый тест — одно
-// допущение B1–B9, на котором стоят «слоты чатов» моста (codex-bridge/chat-slots.mjs).
+// допущение B1–B11, на котором стоят «слоты чатов» моста (codex-bridge/chat-slots.mjs).
 // Без Codex моста (npm ci в codex-bridge) — пропуск с причиной.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -15,6 +15,7 @@ import { createInterface } from "node:readline";
 import test from "node:test";
 
 import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
+import { createHelperThreads } from "../codex-bridge/helper-threads.mjs";
 import { startPanelTools } from "../codex-bridge/panel-tools.mjs";
 import { createModelGateway, newGatewayKey } from "../console-core/model-gateway/index.mjs";
 import { startFakeLlama } from "./fixtures/fake-llama.mjs";
@@ -493,3 +494,44 @@ test("B10: поток гостя без команд и картинок и то
   assert.ok(toolNames(bare.body).includes("exec_command"), "без config поток гостя снова с командами — значит, config нужен на каждом resume и fork");
   assert.equal(bare.meta.sandbox_mode, "read-only", "песочницу поток помнит");
 });
+
+for (const [version, args, spawnArgs] of [
+  ["v1", [], { message: "помощнику" }],
+  ["v2", ["--enable", "multi_agent_v2"], { message: "помощнику", task_name: "helper" }],
+]) {
+  test(`B11: помощник агента (${version}) — свой поток; мост узнаёт его по записи вызова и видит, работает ли он`, { skip, timeout: 180_000 }, async (t) => {
+    let release;
+    const held = new Promise((done) => { release = done; });
+    let main = null;
+    // Модель агента зовёт помощника и заканчивает ход; запрос помощника ждёт, пока его не отпустят.
+    const model = await fakeModel(async (r) => {
+      if (r.thread !== main) { await held; return null; }
+      if (r.body.input.some((i) => i.type === "function_call_output")) return null;
+      const tools = r.body.tools ?? [];
+      const namespace = tools.some((x) => x.name === "spawn_agent") ? undefined : tools.find((x) => x.type === "namespace" && x.tools.some((y) => y.name === "spawn_agent"))?.name ?? "multi_agent_v1";
+      return { type: "function_call", id: `fc${r.n}`, call_id: `c${r.n}`, ...(namespace ? { namespace } : {}), name: "spawn_agent", arguments: JSON.stringify(spawnArgs) };
+    });
+    const dir = makeRoot(model.port);
+    const app = await startCodex({ ...dir, args });
+    t.after(async () => { release(); await app.stop(); await model.close(); await dir.remove(); });
+    main = (await app.request("thread/start", threadParams(dir.cwd))).thread.id;
+    const helpers = createHelperThreads({ isOwn: (id) => id === main, every: () => null, clear: () => {} });
+    let seen = 0;
+    const replay = () => { const foreign = []; for (; seen < app.notes.length; seen++) if (helpers.note(app.notes[seen]) && app.notes[seen].params.threadId === main) foreign.push(app.notes[seen].method); return foreign; };
+
+    const turn = await app.turn(main, "раздай работу");
+    assert.equal(turn.status, "completed", JSON.stringify(turn.error ?? null));
+    const helperStarted = await app.waitFor((m) => m.method === "turn/started" && m.params.threadId !== main);
+    const helper = helperStarted.params.threadId;
+    t.diagnostic(app.notes.filter((m) => /^(thread\/started|turn\/|item\/(started|completed))/.test(m.method))
+      .map((m) => `${m.params.threadId === helper ? "помощник" : "агент"} ${m.method} ${m.params.item?.type ?? ""} ${m.params.item?.tool ?? m.params.item?.kind ?? ""}`.trim()).join("; "));
+    assert.deepEqual(replay(), [], "события агента — не помощника");
+    assert.ok(!app.notes.some((m) => m.method === "thread/started" && m.params.thread.id === helper), "о рождении помощника app-server не сообщает");
+    assert.equal(helpers.working(main), true, "ход агента кончился, помощник работает");
+
+    release();
+    await app.waitFor((m) => m.method === "turn/completed" && m.params.threadId === helper);
+    replay();
+    assert.equal(helpers.working(main), false, "ход помощника кончился");
+  });
+}
