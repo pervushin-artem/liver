@@ -1,11 +1,14 @@
 // Опрос Telegram. Сообщения исполняются по одному и по порядку (telegram-dispatch.mjs, под замком
-// жизненного цикла), а опрос их не ждёт: команды владельца (/restart, /model, /effort) и их кнопки
-// исполняются сразу, как пришли, — и за зависшим ходом, который держит сообщения.
+// жизненного цикла), а опрос их не ждёт: команды владельца (/restart, /model, /effort) с кнопками и
+// справка (/status, /help) исполняются сразу, как пришли, — и за зависшим ходом, который держит сообщения.
 //
 // Telegram подтверждаются только обновления, принятые на диск: ждущие своей очереди он отдаст
 // новому процессу снова. Поэтому номера исполненных впереди команд — в state.json (commandUpdateIds):
-// новый процесс не спросит и не перезапустит второй раз. За один ответ Telegram отдаёт до 100
+// новый процесс не спросит и не перезапустит второй раз; начатые и не законченные — в
+// pendingCommandUpdateIds: о них он скажет владельцу (reportInterruptedCommands). За один ответ Telegram отдаёт до 100
 // обновлений: команда за сотней ждущих видна, когда очередь сдвинется.
+//
+// Номера обновлений — у каждого бота свои: боту сменили токен — смещение прежнего к ним не подходит.
 import { CHAT_UPDATES } from "../console-core/chat-log.mjs";
 import { late } from "../console-core/wiring.mjs";
 import { delay, formatError } from "./bridge-util.mjs";
@@ -18,13 +21,13 @@ const RETRY_MS = 2000;
 /** Зависимости — из объекта моста (bridge.mjs): значения сразу, функции других модулей — при вызове (late). */
 export function createTelegramPoll(bridge) {
   const { runtime, state } = bridge;
-  const { dispatchTelegramUpdate, panelCommandOf, runLifecycleTransition, saveState, stateNotSaved, telegram } = late(bridge, "мост Codex");
+  const { dispatchTelegramUpdate, immediateCommandOf, runLifecycleTransition, saveState, stateNotSaved, telegram } = late(bridge, "мост Codex");
 
   const waiting = []; // { id, update } — получены, но ещё не приняты на диск; по порядку
   let confirmed = state.updateOffset; // всё до этого номера принято на диск
   let working = false;
   let wake = () => {};
-  let commands = Promise.resolve(); // команды владельца — по одной
+  let commands = Promise.resolve(); // команды — по одной
 
   async function pollTelegram() {
     while (!runtime.stopping) {
@@ -32,6 +35,9 @@ export function createTelegramPoll(bridge) {
         const offset = confirmed;
         const { result } = await telegram("getUpdates", { offset, timeout: 25, allowed_updates: [...CHAT_UPDATES, "callback_query"] });
         if (runtime.stopping) return;
+        // Меньше запрошенного Telegram отдаёт, только когда такого номера у бота ещё не было. Ждущих нет:
+        // их он отдал бы вместе с остальными.
+        if (result.length && !waiting.length && result.every((update) => Number(update?.update_id) < offset)) startNumberingOver(offset);
         for (const update of result) receive(update);
         void work();
         if (result.length && (waiting.length || confirmed === offset)) await pause();
@@ -42,17 +48,27 @@ export function createTelegramPoll(bridge) {
     }
   }
 
+  function startNumberingOver(offset) {
+    console.warn(`[poll] номера обновлений Telegram начались заново (ждали с ${offset}): другой бот или долгий простой — принимаю с начала`);
+    confirmed = 0;
+    state.updateOffset = 0;
+    state.commandUpdateIds = [];
+  }
+
   function receive(update) {
     const id = Number(update?.update_id);
     if (!(id >= confirmed) || waiting.some((item) => item.id === id)) return;
     waiting.push({ id, update });
-    const run = panelCommandOf(update);
+    const run = immediateCommandOf(update);
     if (!run || state.commandUpdateIds.includes(id)) return;
     state.commandUpdateIds = [...state.commandUpdateIds, id];
+    state.pendingCommandUpdateIds = [...state.pendingCommandUpdateIds, id];
     commands = commands.then(async () => {
       await saveState().catch(stateNotSaved);
-      await run();
-    }).catch((error) => console.error(`[панель] ${formatError(error)}`));
+      try { await run(); } catch (error) { console.error(`[команды] ${formatError(error)}`); }
+      state.pendingCommandUpdateIds = state.pendingCommandUpdateIds.filter((item) => item !== id);
+      await saveState().catch(stateNotSaved);
+    });
   }
 
   /** Полученное — по порядку; опрос этого не ждёт. Не записалось — то же обновление ещё раз. */
@@ -96,8 +112,8 @@ export function createTelegramPoll(bridge) {
     });
   }
 
-  /** Начатые команды владельца закончены: остановка ждёт ответ, который уже уходит. */
-  const panelCommandsSettled = () => commands;
+  /** Начатые команды закончены: остановка ждёт ответ, который уже уходит (bridge-shutdown.mjs). */
+  const commandsSettled = () => commands;
 
-  return { panelCommandsSettled, pollTelegram };
+  return { commandsSettled, pollTelegram };
 }

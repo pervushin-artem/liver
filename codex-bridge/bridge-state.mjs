@@ -45,6 +45,7 @@ export function parseBridgeState(parsed) {
     finalizingTurnIds: strings(source.finalizingTurnIds),
     pendingDispatchUpdateIds: updateIds(source.pendingDispatchUpdateIds),
     commandUpdateIds: updateIds(source.commandUpdateIds), // команды владельца, исполненные раньше очереди (telegram-poll.mjs)
+    pendingCommandUpdateIds: updateIds(source.pendingCommandUpdateIds), // из них — начатые и не законченные
     pendingScheduleDispatchIds: strings(source.pendingScheduleDispatchIds),
     queuedInputs: parseQueued(source.queuedInputs),
     startingInput: parseItem(source.startingInput),

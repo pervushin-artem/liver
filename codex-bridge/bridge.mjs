@@ -14,9 +14,9 @@
 //   turn-limits.mjs          — предел хода локальной модели: подсказать или прервать;
 //   turn-console.mjs         — ход в консоли моста;
 //   turn-finalization.mjs    — доставка финального ответа под отметкой в state.json;
-//   telegram-poll.mjs        — опрос Telegram: сообщения по порядку, команды владельца сразу;
+//   telegram-poll.mjs        — опрос Telegram: сообщения по порядку, команды владельца и справка сразу;
 //   telegram-dispatch.mjs    — входящее: отметка обновления в state.json, доступ, кому сообщение;
-//   private-inbound.mjs      — личка: /status, /help, /new или ввод агенту;
+//   private-inbound.mjs      — личка: справка (/status, /help), /new или ввод агенту;
 //   group-inbound.mjs        — группа: ход агента или контекст к следующему ходу;
 //   agent-input.mjs          — ввод агенту: собрать, передать сейчас или в очередь;
 //   telegram-inbound.mjs     — сообщение Telegram → ввод Codex (вложения, голос);
@@ -121,7 +121,7 @@ const runtime = {
 };
 const {
   chatStatusSnapshot, checkStopRequest, ensureLocalBackend, handleChatControls,
-  initializeCodexThread, noteGroupPrivacy, pollTelegram, pumpInputs, reportInterruptedDispatches,
+  initializeCodexThread, noteGroupPrivacy, pollTelegram, pumpInputs, reportInterruptedCommands, reportInterruptedDispatches,
   reportInterruptedFinalizations, reportInterruptedScheduleDispatches, requestShutdown,
   runLifecycleTransition, runPanelTool, sendText, slotKeyFor, startCodexBackend,
   startControlWatcher, startScheduleTimer, telegram, toolNamesOf,
@@ -305,7 +305,7 @@ async function main() {
   // Остановка ждёт сообщение, которое уже уходит, и запись о нём: иначе следующий запуск повторил бы
   // его. Остальные — за следующим запуском.
   for (const report of [
-    reportInterruptedDispatches, reportInterruptedScheduleDispatches, reportInterruptedFinalizations,
+    reportInterruptedDispatches, reportInterruptedCommands, reportInterruptedScheduleDispatches, reportInterruptedFinalizations,
     () => inputQueue.reportInterrupted((item, text) => sendText(item.chatId, serviceText(text, tr)))
       .catch((error) => console.error(`[очередь] ${formatError(error)}`)),
   ]) await runLifecycleTransition(() => (runtime.stopping ? undefined : report()));

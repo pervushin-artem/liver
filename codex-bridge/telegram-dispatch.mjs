@@ -1,4 +1,4 @@
-// Входящее из Telegram: команда владельца панели или сообщение под отметкой в state.json — доступ и кому оно, группе (group-inbound.mjs) или личке (private-inbound.mjs).
+// Входящее из Telegram: команда, которой очередь не нужна, или сообщение под отметкой в state.json — доступ и кому оно, группе (group-inbound.mjs) или личке (private-inbound.mjs).
 import { noteSeenGroup } from "../console-core/seen-groups.mjs";
 import { late } from "../console-core/wiring.mjs";
 import { say } from "./bridge-texts.mjs";
@@ -10,24 +10,33 @@ export function createTelegramDispatch(bridge) {
     accessGate, busyNotice, chatLog, computerTools, panelCommands, perChat, runtime, slots, state, stateDir,
   } = bridge;
   const {
-    handleGroupMessage, handlePrivateMessage, ownerChat, reportTrouble, saveState, sendText, slotKeyFor,
+    handleGroupMessage, handlePrivateMessage, infoAnswerOf, ownerChat, reportTrouble, saveState, sendText, slotKeyFor,
   } = late(bridge, "мост Codex");
 
   /**
-   * Команда владельца (/restart, /model, /effort) или её кнопка (console-core/telegram-commands.mjs) —
-   * функцией «исполнить»; остальное — null. Исполняет панель, а не агент: до Codex они не доходят, и
-   * зависший ход их не держит (telegram-poll.mjs). Отказ — тем, кому бот отвечает.
+   * Команда, которую зависший ход не держит (telegram-poll.mjs), — функцией «исполнить»; остальное — null.
+   * Это команда владельца (/restart, /model, /effort) или её кнопка (console-core/telegram-commands.mjs):
+   * исполняет их панель, до Codex они не доходят, отказ — тем, кому бот отвечает. И справка лички
+   * (private-inbound.mjs, infoAnswerOf) — допущенным.
    */
-  function panelCommandOf(update) {
+  function immediateCommandOf(update) {
     if (panelCommands?.isCallback(update.callback_query)) return () => panelCommands.callback(update.callback_query);
     const message = update.message;
-    if (!message?.chat?.id || !message.from?.id || !panelCommands?.isCommand(message, runtime.botUsername)) return null;
-    return async () => {
-      noteGroup(message);
-      try {
-        await panelCommands.command(message, { known: accessGate.allows(String(message.from.id), message.chat.type ?? "private", String(message.chat.id)) });
-      } catch (error) { await reportUpdateFailure(update, error); }
-    };
+    if (!message?.chat?.id || !message.from?.id) return null;
+    const run = panelCommands?.isCommand(message, runtime.botUsername) ? () => runPanelCommand(message) : infoCommandOf(message);
+    return run && (() => run().catch((error) => reportUpdateFailure(update, error)));
+  }
+
+  async function runPanelCommand(message) {
+    noteGroup(message);
+    await panelCommands.command(message, { known: accessGate.allows(String(message.from.id), message.chat.type ?? "private", String(message.chat.id)) });
+  }
+
+  function infoCommandOf(message) {
+    const answer = infoAnswerOf(message);
+    return answer && (async () => {
+      if (await admit(message)) await sendText(String(message.chat.id), answer(), message.message_id);
+    });
   }
 
   // Группа, где бот есть, но её нет в списке доступа: сообщение отбрасывается, как всегда, а
@@ -97,7 +106,7 @@ export function createTelegramDispatch(bridge) {
   }
 
   async function handleUpdate(update) {
-    // Кнопки у моста — только команд владельца: они и сами команды сюда не доходят (panelCommandOf).
+    // Кнопки у моста — только команд владельца: они и сами команды исполнены раньше (immediateCommandOf).
     if (update.callback_query) return;
     // Правка человека хода не начинает: лента просто показывает то, что теперь в чате.
     if (update.edited_message) { chatLog.edited(update.edited_message); return; }
@@ -110,6 +119,15 @@ export function createTelegramDispatch(bridge) {
     noteGroup(message);
     if (!message?.chat?.id || !message.from?.id) return;
 
+    const admitted = await admit(message);
+    if (!admitted) return;
+    const text = (message.text ?? message.caption ?? "").trim();
+    if (admitted.group) await handleGroupMessage(message, text, admitted.reactions);
+    else await handlePrivateMessage(message, text, admitted.reactions);
+  }
+
+  /** Доступ и учёт сообщения: переписка, «занят», подпись чата. null — отправитель не допущен. */
+  async function admit(message) {
     const chatId = String(message.chat.id);
     const senderId = String(message.from.id);
     const chatType = message.chat.type ?? "private";
@@ -117,7 +135,7 @@ export function createTelegramDispatch(bridge) {
     // Правило плагина Claude (gateMessage): личка — по списку, группа — по своей записи groups.
     if (accessGate.gate(message, runtime.botUsername) !== "deliver") {
       console.warn(`Заблокирован Telegram sender ${senderId} в chat ${chatId}`);
-      return;
+      return null;
     }
     const reactions = chatLog.received(message);
     if (!group) await computerTools.ownerMessage?.();
@@ -128,26 +146,30 @@ export function createTelegramDispatch(bridge) {
       chatSlot.label = String(group ? message.chat.title ?? "" : message.from.username ? `@${message.from.username}` : message.from.first_name ?? "").slice(0, 120);
       chatSlot.lastActivity = new Date().toISOString();
     }
-
-    const text = (message.text ?? message.caption ?? "").trim();
-    if (group) await handleGroupMessage(message, text, reactions);
-    else await handlePrivateMessage(message, text, reactions);
+    return { group, reactions };
   }
 
-  async function reportInterruptedDispatches() {
-    const interruptedIds = state.pendingDispatchUpdateIds.filter((updateId) => updateId < state.updateOffset);
+  /** Сообщения и команды, которые прежний запуск начал и не закончил, — владельцу; field — их номера в state.json. */
+  async function reportInterrupted(field, interruptedIds, text) {
     if (!interruptedIds.length) return;
-    const text = say("codex.recover.dispatch", { ids: interruptedIds.join(", ") });
     try {
       if (!ownerChat()) { console.warn(`[восстановление] ${text}`); } else await sendText(ownerChat(), text);
-      state.pendingDispatchUpdateIds = state.pendingDispatchUpdateIds.filter(
-        (updateId) => !interruptedIds.includes(updateId),
-      );
+      state[field] = state[field].filter((updateId) => !interruptedIds.includes(updateId));
       await saveState();
     } catch (error) {
       console.error(`[dispatch recovery] ${formatError(error)}`);
     }
   }
 
-  return { dispatchTelegramUpdate, panelCommandOf, reportInterruptedDispatches };
+  function reportInterruptedDispatches() {
+    const ids = state.pendingDispatchUpdateIds.filter((updateId) => updateId < state.updateOffset);
+    return reportInterrupted("pendingDispatchUpdateIds", ids, say("codex.recover.dispatch", { ids: ids.join(", ") }));
+  }
+
+  function reportInterruptedCommands() {
+    const ids = state.pendingCommandUpdateIds;
+    return reportInterrupted("pendingCommandUpdateIds", ids, say("codex.recover.command", { ids: ids.join(", ") }));
+  }
+
+  return { dispatchTelegramUpdate, immediateCommandOf, reportInterruptedCommands, reportInterruptedDispatches };
 }

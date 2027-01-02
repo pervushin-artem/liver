@@ -7,16 +7,21 @@ import { formatError } from "./bridge-util.mjs";
 
 /** Файл просьбы занят (антивирус): события о нём больше не будет — спросить ещё раз. */
 const RETRY_MS = 1000;
+/** «Остановить» ждёт начатую команду Telegram не дольше: через 25 с панель снимет процесс, а ещё останавливать ход. */
+const COMMAND_STOP_MS = 3000;
 
 /** Зависимости — из объекта моста (bridge.mjs): значения сразу, функции других модулей — при вызове (late). */
 export function createShutdown(bridge) {
   const {
     inputQueue, pidFile, restart, runtime, slots, state, stateDir, stateWriter, stopRequestFile,
   } = bridge;
-  const { anyActiveTurn, panelCommandsSettled, rpc, waitForFinalizations, waitForIdle, waitForScheduleTicks } = late(bridge, "мост Codex");
+  const { anyActiveTurn, commandsSettled, rpc, waitForFinalizations, waitForIdle, waitForScheduleTicks } = late(bridge, "мост Codex");
 
   let controlWatcher = null;
   let takeStopRequest = null;
+
+  let askInterrupt = () => {};
+  const interruptAsked = new Promise((asked) => { askInterrupt = asked; });
 
   let lifecycleTransitionChain = Promise.resolve();
 
@@ -54,11 +59,13 @@ export function createShutdown(bridge) {
       // ход кончился, и закончит остановку штатно.
       if (mode === "interrupt" && runtime.shutdownMode !== "interrupt") {
         runtime.shutdownMode = "interrupt";
+        askInterrupt();
         void interruptForStop();
       }
       return runtime.shutdownPromise;
     }
     runtime.shutdownMode = mode;
+    if (mode === "interrupt") askInterrupt();
     runtime.stopping = true;
     runtime.stop.abort();
     clearTimeout(restart.timer);
@@ -77,7 +84,7 @@ export function createShutdown(bridge) {
       // lifecycle mutex, otherwise shutdown could overtake a later wake from the
       // same tick (or deadlock while holding the mutex it needs).
       await waitForScheduleTicks();
-      await panelCommandsSettled();
+      await waitForCommands();
       await runLifecycleTransition(async () => {
         console.log(`\nОстанавливаю Telegram-мост (${reason})…`);
 
@@ -114,6 +121,14 @@ export function createShutdown(bridge) {
       });
     })();
     return runtime.shutdownPromise;
+  }
+
+  /** Начатая команда Telegram договаривает ответ; по «Остановить» — не дольше COMMAND_STOP_MS: об оборванной скажет новый запуск. */
+  async function waitForCommands() {
+    let timer = null;
+    const limit = interruptAsked.then(() => new Promise((over) => { timer = setTimeout(() => over("limit"), COMMAND_STOP_MS); }));
+    if (await Promise.race([commandsSettled(), limit]) === "limit") console.warn("[shutdown] команда Telegram не закончилась — останавливаюсь без неё");
+    clearTimeout(timer);
   }
 
   // Сон: принятые сообщения из очереди выполняются до выключения — уснувшего агента она не

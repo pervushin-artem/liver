@@ -103,6 +103,10 @@ test("мост Codex: ход завис — /restart и кнопка работ�
   await until(() => turnInputs(s).some((text) => text.includes("завис")), { what: () => `ход без ответа\n${first.output()}` });
   bot.push(message(OWNER, OWNER, "ждавшее"));
   bot.push(message(OWNER, OWNER, "/restart"));
+  // Справка разговора не меняет — и её зависший ход не держит.
+  bot.push(message(OWNER, OWNER, "/status"));
+  const busyWords = ["ru", "en"].flatMap((lang) => ["busy", "idle"].map((key) => translator(lang)(`codex.status.${key}`)));
+  await until(() => sentTo(bot, OWNER).some((b) => busyWords.some((word) => String(b.text).includes(word))), { what: () => `ответ на /status\n${first.output()}` });
   const questions = () => sentTo(bot, OWNER).filter((b) => b.reply_markup);
   const asked = await until(() => questions()[0], { what: () => `вопрос с кнопками\n${first.output()}` });
   const request = await until(() => { try { return JSON.parse(readFileSync(join(s.stateDir, "panel-restart.json"), "utf8")); } catch { return null; } }, { what: "запрос перезапуска" });

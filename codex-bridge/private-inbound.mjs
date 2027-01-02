@@ -1,4 +1,4 @@
-// Сообщение лички: команды /status, /help, /new или ввод агенту.
+// Сообщение лички: справка (/status, /help), /new или ввод агенту.
 import { late } from "../console-core/wiring.mjs";
 import { composeInput } from "./agent-input.mjs";
 import { appServerError } from "./app-server-client.mjs";
@@ -22,13 +22,25 @@ export function createPrivateInbound(bridge) {
     waitForFinalizations, waitForIdle,
   } = late(bridge, "мост Codex");
 
+  /**
+   * Справка (/status, /help, /start) — функцией, которая даёт текст ответа; остальное — null. Ни хода, ни
+   * разговора она не меняет, поэтому ждать очереди ей незачем (telegram-dispatch.mjs, immediateCommandOf).
+   * /new — ждёт: он прерывает ход и сбрасывает поток, а сообщения, пришедшие до него, — ещё прежнего разговора.
+   */
+  function infoAnswerOf(message) {
+    const chatType = message.chat.type ?? "private";
+    if (chatType !== "private") return null;
+    const text = (message.text ?? message.caption ?? "").trim();
+    if (matchesCommand(text, "/status")) return () => statusText(slots.ensure(slotKeyFor(String(message.chat.id), chatType)));
+    if (matchesCommand(text, "/help") || text === "/start") return () => say("codex.help");
+    return null;
+  }
+
   async function handlePrivateMessage(message, text, reactions) {
     const chatId = String(message.chat.id);
     const chatType = message.chat.type ?? "private";
     const slot = slots.ensure(slotKeyFor(chatId, chatType));
     const reply = (answer) => sendText(chatId, answer, message.message_id);
-    if (matchesCommand(text, "/status")) { await reply(statusText(slot)); return; }
-    if (matchesCommand(text, "/help") || text === "/start") { await reply(say("codex.help")); return; }
     if (matchesCommand(text, "/new")) { await startNewThread(slot, chatId, reply); return; }
 
     void telegram("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => { /* «печатает» — украшение: не ушло, и ладно */ });
@@ -104,5 +116,5 @@ export function createPrivateInbound(bridge) {
     }
   }
 
-  return { handlePrivateMessage };
+  return { handlePrivateMessage, infoAnswerOf };
 }

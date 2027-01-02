@@ -156,6 +156,25 @@ const count = (texts, key) => texts.filter((text) => says(text, key)).length;
 let nextMessage = 100;
 const dm = (bot, from, text) => bot.push({ message: { message_id: ++nextMessage, date: Math.floor(Date.now() / 1000), chat: { id: Number(from), type: "private" }, from: { id: Number(from), username: `u${from}`, first_name: `U${from}` }, text } });
 
+test("мост: метку «сменили аккаунт» снимает подъём app-server, обычный разлогин остаётся; об оборванной команде сказано владельцу", { timeout: 120_000 }, async (t) => {
+  for (const [what, extra, kept] of [["другой аккаунт", { restart: true }, false], ["вход истёк", {}, true]]) {
+    const s = setup(t);
+    writeFileSync(join(s.stateDir, "state.json"), JSON.stringify({
+      updateOffset: 8, authFailure: { at: "2027-01-01T00:00:00.000Z", message: "x", ...extra }, commandUpdateIds: [], pendingCommandUpdateIds: [7],
+    }));
+    const bot = await startFakeBotApi({ username: ME });
+    const bridge = startBridge(s, bot, []);
+    await bridgeUp(bridge);
+    await until(() => Boolean(bridgeState(s).authFailure) === kept, { what: () => `${what}: метка ${kept ? "осталась" : "снята"}\n${bridge.output()}` });
+    assert.equal(appServers(s), 1, what);
+    const texts = ["ru", "en"].map((lang) => translator(lang)("codex.recover.command", { ids: "7" }));
+    await until(() => textsTo(bot, OWNER).some((text) => texts.some((x) => text.includes(x))), { what: () => `об оборванной команде\n${bridge.output()}` });
+    await until(() => bridgeState(s).pendingCommandUpdateIds.length === 0, { what: "сказано один раз" });
+    await bridge.stop();
+    assert.equal(Boolean(bridgeState(s).authFailure), kept, what);
+  }
+});
+
 for (const mode of ["shared", "per-chat"]) {
   test(`мост (${mode}): app-server вышел посреди хода — человеку «оборвано», он поднят заново, пришедшее за это время сообщение отвечено один раз, разговор тот же`,
     { timeout: 120_000 }, async (t) => {

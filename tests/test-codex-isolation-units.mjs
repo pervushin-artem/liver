@@ -181,12 +181,15 @@ test("мост: изоляция проверяется до первого хо
   assert.ok(at("await startCodexBackend()") > 0 && at("await startCodexBackend()") < at("await initializeCodexThread("), "до создания thread");
   assert.ok(at("await startCodexBackend()") < at("await pollTelegram()"), "до приёма сообщений");
   const dispatch = bridgeFile("telegram-dispatch.mjs");
-  const handle = dispatch.slice(dispatch.indexOf("async function handleUpdate"), dispatch.indexOf("async function reportInterruptedDispatches"));
+  const handle = dispatch.slice(dispatch.indexOf("async function handleUpdate"), dispatch.indexOf("async function reportInterrupted("));
+  const admit = handle.slice(handle.indexOf("async function admit"));
   // Личка и группы — одно правило плагина (gateMessage): список, «только по упоминанию».
-  const gate = handle.search(/if \(accessGate\.gate\(message, runtime\.botUsername\) !== "deliver"\) \{\s*console\.warn\([^\n]*\);\s*return;/);
+  const gate = admit.search(/if \(accessGate\.gate\(message, runtime\.botUsername\) !== "deliver"\) \{\s*console\.warn\([^\n]*\);\s*return null;/);
   assert.ok(gate > 0, "не допущенный — дальше не идёт");
+  const passed = handle.search(/const admitted = await admit\(message\);\s*if \(!admitted\) return;/);
+  assert.ok(passed > 0, "сообщение — только допущенного");
   for (const next of ["await handleGroupMessage(", "await handlePrivateMessage("]) {
-    assert.ok(handle.indexOf(next) > gate, `доступ проверен раньше, чем ${next}`);
+    assert.ok(handle.indexOf(next) > passed, `доступ проверен раньше, чем ${next}`);
   }
 });
 

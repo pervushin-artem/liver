@@ -77,6 +77,7 @@ function loadShutdownHarness(_label) {
   let waitForIdleEffect = async () => { activeTurn = null; };
   let drainEffect = async () => {};
   let saveGate = Promise.resolve();
+  let commandsEffect = Promise.resolve(); // команда Telegram, начатая до остановки
   const state = { pendingScheduleDispatchIds: [], queuedInputs: [] };
   const runtime = {
     stopping: false, stop: new AbortController(), shutdownMode: null, shutdownPromise: null, scheduleTimer: null, chatTimer: null, panelServer: null,
@@ -128,11 +129,12 @@ function loadShutdownHarness(_label) {
   Object.assign(bridge, { rpc }, createShutdown(bridge), glue, {
     // Тики дренированы — остановка идёт дальше (tick-end прежнего теста).
     async waitForScheduleTicks() { await glue.waitForScheduleTicks(); events.push("ticks-drained"); },
-    async panelCommandsSettled() { events.push("commands-settled"); },
+    commandsSettled: () => commandsEffect,
   });
   return {
     events, requests, runtime,
     requestShutdown: bridge.requestShutdown,
+    holdCommand(settled) { commandsEffect = settled; },
     runLifecycleTransition: bridge.runLifecycleTransition,
     startScheduleTimer: bridge.startScheduleTimer,
     queueForStop(items, effect) { state.queuedInputs = items; drainEffect = () => effect(state, (turn) => { activeTurn = turn; }); },
@@ -339,6 +341,18 @@ check("turn/interrupt отправлен поверх идущего дрена�
 check("ответ прерванного хода подавлен", sleepyTurn.suppressDelivery === true);
 check("остановка не ждала естественного конца хода", Date.now() - upgradeStarted < 2500);
 
+console.log("Команда Telegram, которая не кончается, остановку не держит:");
+const busyCommand = await loadShutdownHarness("command-hangs");
+busyCommand.holdCommand(new Promise(() => {}));
+const sleepStop = busyCommand.requestShutdown("sleep", "drain");
+await new Promise((resolve) => setTimeout(resolve, 50));
+check("сон ждёт начатую команду", !busyCommand.events.includes("app-stop"));
+const commandStopAt = Date.now();
+busyCommand.requestShutdown("operator", "interrupt");
+await sleepStop;
+check("«Остановить» — несколько секунд, а не до снятия процесса панелью",
+  busyCommand.events.includes("process-exit") && Date.now() - commandStopAt < 15_000);
+
 console.log("Controlled shutdown дренирует начатый schedule tick:");
 const scheduled = await loadShutdownHarness("schedule-tick");
 let releaseTick;
@@ -380,8 +394,8 @@ check("shutdown дренирует schedule tick до lifecycle stop",
   shutdown.indexOf("await waitForScheduleTicks()") >= 0
     && shutdown.indexOf("await waitForScheduleTicks()") < shutdown.indexOf("await runLifecycleTransition"));
 check("shutdown дожидается начатой команды владельца до lifecycle stop",
-  shutdown.indexOf("await panelCommandsSettled()") >= 0
-    && shutdown.indexOf("await panelCommandsSettled()") < shutdown.indexOf("await runLifecycleTransition"));
+  shutdown.indexOf("await waitForCommands()") >= 0
+    && shutdown.indexOf("await waitForCommands()") < shutdown.indexOf("await runLifecycleTransition"));
 const dispatchSource = bridgeFile("telegram-dispatch.mjs");
 const privateSource = bridgeFile("private-inbound.mjs");
 const newStart = privateSource.indexOf("async function startNewThread");

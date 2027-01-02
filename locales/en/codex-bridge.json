@@ -34,6 +34,7 @@
   "codex.busy_other_chat": "The agent is busy with a task from another chat. Your message is saved and waiting in line, no need to send it again.",
   "codex.delivery_error": "Could not deliver the answer: {error}",
   "codex.recover.dispatch": "The agent's previous run broke off while it was passing a message on ({ids}). I did not repeat it automatically so the task does not run twice: please check the result and ask again if needed.",
+  "codex.recover.command": "The agent's previous run broke off before finishing a command ({ids}): it may not have been carried out. I do not repeat it myself — send it again if you still need it.",
   "codex.recover.schedule": "The agent's previous run broke off while starting a scheduled task ({ids}). I did not repeat it automatically: please check the result and run the task by hand if needed.",
   "codex.recover.finalize": "The agent's previous run broke off while sending an answer ({ids}). Files were not sent again, to avoid duplicates.",
   "codex.login.telegram": "I can't work: the sign-in to the Codex (ChatGPT) account has expired. This is not a problem with the task.\n\nOpen the Liver panel and press \"Connect ChatGPT\": a sign-in opens in the browser, sign in with the same account.\n\nThen send me anything and I will continue.",
