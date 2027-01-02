@@ -49,6 +49,7 @@ function Get-BackgroundWorkProcesses([int]$ProcessId, [hashtable]$Table) {
     if ($ProcessId -eq 202) { return @([pscustomobject]@{ Name = 'python.exe'; CommandLine = 'python render.py' }) }
     return @()
 }
+function Get-AgentHolderProcess($Snapshot, [string]$StateDir) { return $null }   # каталоги строк — выдуманные
 function Stop-AgentRowsBounded([object[]]$Rows, [scriptblock]$OnProgress, [switch]$Collective) {
     foreach ($row in $Rows) { $script:stopped += [string]$row.Key; $script:alive.Remove([string]$row.Key) }
     return [pscustomobject]@{ Stopped = @($Rows | ForEach-Object { $_.Бот }); Failed = @() }
@@ -262,6 +263,7 @@ try {
         Assert-True ('спрошена пауза: {0}' -f $guard[0]) ($text.Contains($guard[1]))
     }
 }
+catch { $script:failed++; Write-Host ("  ПРОВАЛ набор прерван: {0} ({1})" -f $_.Exception.Message, $_.InvocationInfo.PositionMessage) -ForegroundColor Red }   # иначе оборванный набор прошёл бы зелёным
 finally {
     if ($botApi) { Stop-Process -Id $botApi.Id -Force -ErrorAction SilentlyContinue; $null = $botApi.WaitForExit(30000) }
     $env:AGENT_CONSOLE_HOME = $savedHome
