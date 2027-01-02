@@ -1,6 +1,5 @@
 // Содержимое сообщения Telegram доходит до агента целиком (console-core/telegram-content.mjs):
-// вшитые ссылки, опросы, кнопки, незнакомые виды. Живой случай 30.11.2026: адреса ссылок
-// терялись, а пересланный опрос пропал молча.
+// вшитые ссылки, опросы, кнопки, незнакомые виды.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

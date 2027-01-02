@@ -1,5 +1,5 @@
 // Размеры и обложка ролика для sendVideo (claude-router/video-meta.mjs): без width/height
-// Telegram рисует вертикальное видео квадратом (11.11.2026).
+// Telegram рисует вертикальное видео квадратом.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -45,7 +45,7 @@ test("videoMeta: не видео — пусто, без исключения", a
   assert.equal(thumb, null);
 });
 
-// Квадрат 0:00 (16.12.2026): Telegram иногда принимал ролик без размеров. Замер без размеров
+// Квадрат 0:00: Telegram иногда принимает ролик без размеров. Замер без размеров
 // повторяется, принятый без размеров ролик удаляется и уходит заново, один раз.
 import { sendVideoChecked, videoLooksBroken } from "../claude-router/video-meta.mjs";
 

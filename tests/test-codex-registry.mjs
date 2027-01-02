@@ -98,7 +98,7 @@ test("реестр: агент Codex — свои поля, умолчания, 
     assert.equal(updateAgent(config, "alpha-dev", { chatRouting: { mode: "per-chat" }, confirmModeSwitch: true }).agents.find((a) => a.id === "alpha-dev").chatRouting.mode, "per-chat");
     assert.equal(updateAgent(config, "alpha-dev", { chatRouting: { unaddressed: "none" } }).agents.find((a) => a.id === "alpha-dev").chatRouting.unaddressed, "none", "прочие поля чатов — без подтверждения");
 
-    // Браузер (14.11.2026): только у Claude, по умолчанию выключен, значение строго булево.
+    // Браузер: только у Claude, по умолчанию выключен, значение строго булево.
     assert.equal(config.agents.find((a) => a.id === "alpha-dev").browser, false, "браузер по умолчанию выключен");
     assert.equal(updateAgent(config, "alpha-dev", { browser: true }).agents.find((a) => a.id === "alpha-dev").browser, true);
     assert.equal(updateAgent(config, "alpha-dev", { browser: "yes" }).agents.find((a) => a.id === "alpha-dev").browser, false, "не true — выключено");
@@ -577,7 +577,7 @@ test("«Запустить всех» нет: ни в каталоге дейс�
 });
 
 // Модель агента Claude хранится и в реестре, и в model.txt (его читает лаунчер). Смена
-// одного реестра не действовала: агенты оставались на прежней модели (06.11.2026).
+// одного реестра не действует: агент остаётся на прежней модели.
 test("смена модели агента Claude доезжает до model.txt; новый агент — на Opus", async () => {
   const { setAgentModel, agentStateDir, DEFAULT_CLAUDE_MODEL } = await import("../console-core/index.mjs");
   const s = sandbox();

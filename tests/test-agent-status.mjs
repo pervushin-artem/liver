@@ -131,7 +131,7 @@ test("действия супервизора, клавиши консоли и 
   // quit своей кнопки в вебе не имеет: службу останавливает вариант «Всё» окна «Остановить»
   // (POST /api/shutdown выполняет stop-all и quit), отдельная кнопка дублировала бы его.
   const viaShutdown = new Set(["quit"]);
-  // «Проверить» кнопки нет: страница опрашивает состояние сама (владелец, 04.12.2026: лишнее).
+  // «Проверить» кнопки нет: страница опрашивает состояние сама.
   const notInWeb = new Set(["refresh"]);
   const chatList = /function chatActions\(chat\) \{([\s\S]*?)\n  \}/.exec(read("web-panel/public/dash-agent.js"))?.[1] ?? "";
   const chatActionIds = new Set([...chatList.matchAll(/\{ id: "([a-z-]+)"/g)].map((m) => m[1]));
@@ -328,7 +328,7 @@ test("супервизор поднимается только если не р�
   assert.equal(calls.length, 2);
   const { file, args, options } = calls[0];
   assert.equal(file, windowsProgram("powershell.exe"));
-  // Без detached: без консоли powershell молча не запускал ничего (исполнением, 31.10.2026).
+  // Без detached: без консоли powershell молча не запускает ничего.
   assert.equal(options.detached, undefined);
   assert.equal(options.windowsHide, true);
   // И без PSModulePath: под pwsh 7 он ломает загрузку модулей в powershell.exe 5.1.

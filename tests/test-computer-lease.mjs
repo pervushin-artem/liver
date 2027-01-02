@@ -31,7 +31,7 @@ const STATUS_CLI = fileURLToPath(new URL("../console-core/computer-status.mjs", 
 const statusCli = (env, agent, ...extra) => spawnSync(process.execPath, [STATUS_CLI, "--home", env.AGENT_CONSOLE_HOME, "--agent", agent, ...extra], { windowsHide: true, encoding: "utf8", env: { ...cleanEnv(env.USERPROFILE), AGENT_CONSOLE_HOME: "" } });
 const LEASE_MODULE = pathToFileURL(fileURLToPath(new URL("../console-core/computer-lease.mjs", import.meta.url))).href;
 // Подставные часы — от настоящего «сейчас», а не от числа: машина CI загружена минуты назад,
-// и аренда «с 10:00 сегодня» для неё взята до загрузки — считалась бы брошенной (27.12.2026).
+// и аренда «с 10:00 сегодня» для неё взята до загрузки — считалась бы брошенной.
 const T0 = Math.floor(Date.now() / 60_000) * 60_000;
 
 function sandbox() {
@@ -565,7 +565,7 @@ function fakeComputer(dir, env, lease, extra = {}, opts = {}) {
   const stopped = [];
   const c = createComputer({ driver: processDriver([process.execPath, FAKE], { env: { ...env, FAKE_COMPUTER_PUSH_STOP: push, ...extra } }), env, lease, keepMs: 30, retryMs: 20, onStopped: () => { stopped.push(1); }, dir: join(dir, "shots"), wait: async () => {},
     // Простой ввода — свой, не машины: на чистой машине CI простой огромен, и аренда владельца
-    // снималась бы сразу (macOS CI, 28.12).
+    // снялась бы сразу.
     ownerIdle: async () => 0, ...opts });
   return { c, push, stopped };
 }

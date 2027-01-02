@@ -157,7 +157,7 @@ test("README и сайт ведут на те же установочные фа
   assert.match(read("install/package/windows.iss"), /OutputBaseFilename=Liver-Setup-Windows/);
 });
 
-// Владелец, 16.12.2026: Linux — для всех компьютеров, и для ARM тоже.
+// Linux — для всех компьютеров, и для ARM тоже.
 test("Linux собирается и для x64, и для ARM: свои части, процессор dpkg и постоянные имена", async () => {
   const { debArch, linuxPackageName } = await import("../tools/build-package.mjs");
   assert.equal(debArch("x64"), "amd64");

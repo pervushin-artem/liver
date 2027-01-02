@@ -1,9 +1,7 @@
 ﻿# Разлогин Codex должен быть виден В ПАНЕЛИ, а не только в окне моста.
 #
-# 12.08.2026: мост Codex выглядел живым и «простаивающим», панель показывала его
-# исправным, а на деле каждая задача упиралась в отозванный токен обновления. Оператор
-# узнал об этом, только написав боту и получив в ответ ошибку. Проверки ниже — про то,
-# что панель различает это состояние.
+# С отозванным токеном обновления мост Codex выглядит живым и «простаивающим», а каждая задача
+# упирается в ошибку. Проверки ниже — про то, что панель различает это состояние.
 #
 # Функции достаются из кода супервизора разбором AST: launch-all.ps1 целиком подключить нельзя —
 # при загрузке он ПОДНИМАЕТ агентов. Проверяется код панели, а не его копия.
@@ -38,7 +36,7 @@ function New-AgentDir([string]$StateJson) {
 
 $idle = '{"updateOffset":1,"threadId":"t","initialized":true,"activeTurnId":null,"lastCompletedTurnId":"x","authFailure":null}'
 $busy = '{"updateOffset":1,"threadId":"t","initialized":true,"activeTurnId":"turn-1","lastCompletedTurnId":null,"authFailure":null}'
-# Форма отказа снята с живого сообщения оператора (12.08.2026).
+# Форма отказа снята с живого сообщения оператора.
 $revoked = '{"updateOffset":1,"threadId":"t","initialized":true,"activeTurnId":null,"lastCompletedTurnId":"x","authFailure":{"at":"2026-08-12T04:00:00.000Z","message":"Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again."}}'
 
 Write-Host 'Состояние Codex по state.json:' -ForegroundColor Cyan

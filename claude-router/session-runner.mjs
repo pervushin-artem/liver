@@ -73,12 +73,11 @@ export function buildChatSettings({ base = {}, profile, key, store, stateDir, si
     ...(owner ? OWNER_ONLY.map((t) => `mcp__chat__${t}`) : []),
     ...allowRules(p.inbox, "Read"),
     // Поиск и чтение страниц в интернете — во всех профилях: без них агент в группе
-    // отвечал «поиск закрыт» на простой вопрос (живой случай 02.11). Файлов компьютера
-    // эти инструменты не касаются.
+    // отвечает «поиск закрыт» на простой вопрос. Файлов компьютера эти инструменты не касаются.
     ...WEB_TOOLS,
   ];
   // Своя папка файлов чата: туда агент пишет то, что отправит (игру, текст, HTML для
-  // PDF). Без неё ограниченный чат не мог создать ни одного файла (живой случай 02.11).
+  // PDF). Без неё ограниченный чат не создаст ни одного файла.
   if (profile === "restricted") allow.push(...allowRules(p.memory, "Read", "Edit"), ...allowRules(p.outbox, "Read", "Edit"));
   const deny = [...baseDeny];
   const both = (dir) => [`Read(${dir}/**)`, `Edit(${dir}/**)`];
@@ -105,8 +104,8 @@ export function buildChatSettings({ base = {}, profile, key, store, stateDir, si
   };
   if (profile === "full") settings.autoMemoryDirectory = p.memory;
   // Правила автоматического режима от лаунчера (письма агентам панели, свои таймеры): без них
-  // проверка Claude Code останавливала письмо коллеге из лички владельца (живой случай
-  // 26.12.2026). Только лички владельца: из чужих чатов писать коллегам нельзя (agent-mail.mjs).
+  // проверка Claude Code останавливает письмо коллеге из лички владельца.
+  // Только лички владельца: из чужих чатов писать коллегам нельзя (agent-mail.mjs).
   if (profile === "full" && owner && base.autoMode) settings.autoMode = base.autoMode;
   return settings;
 }

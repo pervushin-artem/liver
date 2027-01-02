@@ -457,7 +457,7 @@ console.log("Финальная доставка не повторяет mid-tur
 
 console.log("Оригинал картинки документом (asDocument):");
 {
-  // 06.11.2026: художник слал «оригинал PNG», а он уходил сжатым фото — флага не было.
+  // «Оригинал PNG» — по флагу: без него картинка уходит сжатым фото.
   const context = freshContext();
   const sends = [];
   const send = async (...args) => { sends.push(args); return { ok: true, result: { message_id: 800 + sends.length } }; };

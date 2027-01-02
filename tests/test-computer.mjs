@@ -413,7 +413,7 @@ test("Windows: свечение по краям без линий в 1 пикс�
     const a = (v) => Number(v);
     assert.ok(a(top) > 100 && a(bottom) > 100 && a(right) > 100, `${size}: у самого края свечение есть (${line})`);
     assert.ok(a(topInner) <= 5 && a(bottomInner) <= 5 && a(rightInner) <= 5, `${size}: на внутренней границе полос нет синей линии (${line})`);
-    // Владелец, 29.12.2026: полосы ложились в углах друг на друга — углы темнее, двойные.
+    // Полосы не ложатся в углах друг на друга: иначе углы темнее, двойные.
     assert.ok(a(corner) <= Math.max(a(top), a(bottom), a(right)), `${size}: углы не плотнее края (${line})`);
     assert.equal(a(diag), 0, `${size}: по диагонали угла плотность к середине только убывает (${line})`);
   }
@@ -838,8 +838,8 @@ test("Windows: помощник разбирается PowerShell без оши�
   assert.equal(r.stdout.trim(), "0");
 });
 
-// Linux (16.12.2026, аудит систем): Wayland с XWayland ставит и DISPLAY — снимок выходил
-// чёрным; панель из автозапуска не знала переменных рабочего стола.
+// Linux: Wayland с XWayland ставит и DISPLAY — снимок вышел бы
+// чёрным; панель из автозапуска переменных рабочего стола не знает.
 test("Linux: сеанс Wayland — понятный отказ и при DISPLAY; переменные сеанса — из systemd", async () => {
   const { graphicalEnv } = await import("../claude-router/computer.mjs");
 
@@ -854,7 +854,7 @@ test("Linux: сеанс Wayland — понятный отказ и при DISPLA
   assert.deepEqual(graphicalEnv({}, () => { throw new Error("нет systemd"); }), {});
 });
 
-// macOS и Linux (16.12.2026, аудит систем): плашка, свечение и курсор агента — окном
+// macOS и Linux: плашка, свечение и курсор агента — окном
 // Electron, Ctrl+Esc забирает управление, как на Windows.
 function fakeOverlay() {
   const log = [];
@@ -951,7 +951,7 @@ test("плашка: настоящий Electron программы запуск�
   } finally { child.kill(); }
 });
 
-// Владелец, 16.12.2026: «мышку не видно на скриншотах». Курсор на снимке — по умолчанию,
+// Курсор на снимке — по умолчанию,
 // cursor: false — без него; одинаково для агентов Claude и Codex (общие определения).
 test("снимок: курсор мыши по умолчанию виден на всех системах, cursor: false — без него", async () => {
   const { cursorArrowArgs } = await import("../claude-router/computer-linux.mjs");
@@ -1003,7 +1003,7 @@ test("Windows: снимок с курсором и без — код компи�
       `[void][LiverDesk]::Screenshot('${join(out, "with.png").replaceAll("'", "''")}', $x, $y, 80, 80, 80, 80, $true)`,
       `[void][LiverDesk]::Screenshot('${join(out, "without.png").replaceAll("'", "''")}', $x, $y, 80, 80, 80, 80, $false)`,
       // Курсор агента с мягкой тенью: на белом тень — светло-серая, а не чёрная кайма
-      // (владелец, 16.12.2026: «пиксели битые» — DrawIconEx терял прозрачность).
+      // (DrawIconEx теряет прозрачность).
       "$hx = 0; $hy = 0; $art = [LiverOverlay]::CursorArt('Agent', 1.0, [ref]$hx, [ref]$hy)",
       "$bg = New-Object Drawing.Bitmap $art.Width, $art.Height, ([Drawing.Imaging.PixelFormat]::Format24bppRgb); $g = [Drawing.Graphics]::FromImage($bg); $g.Clear([Drawing.Color]::White)",
       "[LiverDesk]::DrawCursorAt($g, $art.GetHicon(), 0, 0); $g.Dispose()",
@@ -1017,8 +1017,8 @@ test("Windows: снимок с курсором и без — код компи�
   } finally { removeTestDir(out); }
 });
 
-// Windows (UIPI, 28.12.2026): пока в фокусе окно с правами администратора («Диспетчер задач»),
-// Windows молча не пропускает мышь и клавиатуру агента, а инструменты отвечали «Клик (x, y)».
+// Windows (UIPI): пока в фокусе окно с правами администратора («Диспетчер задач»), Windows
+// молча не пропускает мышь и клавиатуру агента — инструмент не отвечает «Клик (x, y)».
 test("Windows UIPI: окно выше нашего уровня или закрытое для нас — ввод не дойдёт; ниже и равное — дойдёт", () => {
   const MEDIUM = 0x2000, HIGH = 0x3000, SYSTEM = 0x4000, LOW = 0x1000;
   assert.equal(inputBlocked(MEDIUM, { level: HIGH, denied: false }), true, "администратор над обычным");
@@ -1225,8 +1225,8 @@ test("Windows: помощник даёт факты UIPI — уровни цел
   assert.match(ps, /@\('STOPPED', 'NOPLACE'\) -contains \$inner\.Message/);
 });
 
-// Windows (UIPI, 29.12.2026): владелец кликнул в «Диспетчер задач» и ушёл — агент отказывал во
-// всём. Теперь окно администратора лишь в фокусе — агент выводит вперёд окно, куда идёт ввод.
+// Windows (UIPI): окно администратора лишь в фокусе (владелец кликнул в «Диспетчер задач» и
+// ушёл) — не отказ: агент выводит вперёд окно, куда идёт ввод.
 test("Windows UIPI: focusPlan — вывести вперёд только окно не выше нашего уровня, не помощника и не то, что в фокусе", () => {
   const MEDIUM = 0x2000, HIGH = 0x3000, LOW = 0x1000;
   const admin = { id: "100", level: HIGH, denied: false };

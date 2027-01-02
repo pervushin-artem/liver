@@ -40,7 +40,7 @@ export function createShots({ driver, focus }, { dir = null } = {}) {
 
   // Папка снимков — своя, с неугадываемым именем (mkdtemp, 0700 на Linux и macOS): в общей
   // /tmp папку с предсказуемым именем мог заранее создать другой пользователь и читать
-  // снимки экрана или подложить ссылку вместо файла (аудит 03.12.2026).
+  // снимки экрана или подложить ссылку вместо файла.
   let shots = dir;
   const shotsDir = () => {
     if (!shots) shots = mkdtempSync(join(tmpdir(), "liver-screen-"));
@@ -48,7 +48,7 @@ export function createShots({ driver, focus }, { dir = null } = {}) {
     return shots;
   };
 
-  // Курсор мыши на снимке — по умолчанию (владелец, 16.12.2026: «мышку должно быть видно»);
+  // Курсор мыши на снимке — по умолчанию;
   // cursor: false — без него. Рисует драйвер: Windows — значок курсора системы, macOS —
   // screencapture -C, Linux — стрелка в точке курсора (import сам курсор не снимает).
   async function shoot(rect, max, cursor) {

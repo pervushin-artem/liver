@@ -146,7 +146,7 @@ test("сборка: у каждой чужой программы адрес htt
   assert.ok(read("install/package/linux/apparmor").includes(`profile liver ${electronBinary("/opt/Liver/app/desktop", "linux").replaceAll("\\", "/")} `));
 });
 
-// Установка из git на Ubuntu 23.10+ (16.12.2026, аудит систем): без профиля AppArmor окно
+// Установка из git на Ubuntu 23.10+: без профиля AppArmor окно
 // Liver не стартует — установщик выдаёт готовые команды с тем же профилем, что у .deb.
 test("Linux из git: ограничение AppArmor — команды профиля; нет ограничения или профиль есть — молчим", async () => {
   const { apparmorProfile, linuxSandboxFix } = await import("../install/install-desktop.mjs");
@@ -164,7 +164,7 @@ test("Linux из git: ограничение AppArmor — команды про�
   assert.equal(linuxSandboxFix({ electron, exists: () => true, read: files({ "/proc/sys/kernel/apparmor_restrict_unprivileged_userns": "1", "/etc/apparmor.d/liver": apparmorProfile(electron) }) }), null);
 });
 
-// Владелец, 29.12.2026: установка требует интернета и доводит программу до последней правки main.
+// Установка требует интернета и доводит программу до последней правки main.
 // Здесь — порядок шагов чтением; что сценарии собираются и работают, проверяет сборка выпуска
 // (ISCC, настоящая установка на чистых машинах, tools/check-package.mjs).
 test("установка: без сети не начинается, в конце — до последней правки; не вышло — панель доделает", () => {
@@ -207,8 +207,8 @@ test("установка = установлено всё: установщик W
   const iss = read("install/package/windows.iss");
   assert.match(iss, /claude-setup\.mjs"" --prepare"; WorkingDir: "\{app\}\\app"; StatusMsg: "\{cm:PreparingClaude\}"; Flags: runhidden waituntilterminated/);
   assert.match(iss, /ru\.PreparingClaude=/);
-  // Окно установки — просто «Liver», без номера: установщик ставит последнюю версию, а не свою
-  // (владелец 29.12). Номер для системы — трёхчастный, в списке программ.
+  // Окно установки — просто «Liver», без номера: установщик ставит последнюю версию, а не
+  // свою. Номер для системы — трёхчастный, в списке программ.
   assert.match(iss, /AppVersion=\{#Version\}\r?\nAppVerName=Liver\r?\n/);
   assert.match(read("tools/build-package.mjs"), /`\/DVersion=\$\{version\}`, `\/DDisplayVersion=\$\{formatVersion\(version\)\}`/);
   assert.match(iss, /en\.PreparingClaude=/);
@@ -220,7 +220,7 @@ test("установка = установлено всё: установщик W
   assert.match(read("tools/build-package.mjs"), /prepareSeed\(\{ into: join\(RUNTIME, "voice-seed"\) \}\)/);
 });
 
-// Установка — это установлено всё (владелец, 27.12.2026): ffmpeg и ffprobe едут в установочном файле.
+// Установка — это установлено всё: ffmpeg и ffprobe едут в установочном файле.
 test("движок WebView2 в установщике Windows: ставится только там, где его нет; файл закреплён и подписан Microsoft", () => {
   const iss = read("install/package/windows.iss");
   assert.match(iss, /Source: "\{#Webview\}"; DestName: "webview2\.exe"; Flags: dontcopy nocompression/);

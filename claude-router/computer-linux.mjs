@@ -79,7 +79,7 @@ export function linuxDriver({ env = process.env, exec = run, readComm = (pid) =>
   return {
     async call(op) {
       // Wayland с XWayland тоже ставит DISPLAY, но xdotool и import видят там только окна
-      // X11: снимок выходил чёрным, клики мимо (16.12.2026, аудит систем). Честный отказ.
+      // X11: снимок выйдет чёрным, клики мимо. Честный отказ.
       if (env.XDG_SESSION_TYPE === "wayland" || (env.WAYLAND_DISPLAY && !env.DISPLAY)) throw new Error(WAYLAND_TEXT);
       if (!env.DISPLAY) throw new Error("нет графического сеанса (DISPLAY)");
       switch (op.op) {

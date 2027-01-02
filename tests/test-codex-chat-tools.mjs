@@ -156,7 +156,7 @@ test("возможности движков: у каждого есть или �
   }
 });
 
-// Разметка у Codex — как у Claude (format: markdownv2), не разобралась — обычным текстом (16.12.2026).
+// Разметка у Codex — как у Claude (format: markdownv2), не разобралась — обычным текстом.
 test("правка с разметкой: MarkdownV2, а при ошибке разбора — тот же текст обычным", () => withChat(async ({ calls, call }) => {
   await call("TelegramEditMessage", { messageId: "2", text: "*жирно*", format: "markdownv2" });
   assert.deepEqual(calls.at(-1), ["editMessageText", { chat_id: "42", message_id: 2, text: "*жирно*", parse_mode: "MarkdownV2" }]);

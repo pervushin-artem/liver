@@ -1,5 +1,5 @@
-// Служебные сообщения моста Codex людям — на языке панели, как у Claude (16.12.2026): раньше
-// они были только по-русски, а помощь при разлогине звала в PowerShell, которого нет на Mac и Linux.
+// Служебные сообщения моста Codex людям — на языке панели, как у Claude;
+// помощь при разлогине не зовёт в PowerShell, которого нет на Mac и Linux.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

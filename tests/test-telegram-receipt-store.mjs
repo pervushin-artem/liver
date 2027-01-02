@@ -578,8 +578,8 @@ async function runReserveWorkers(parentDir, name, count, identityForIndex) {
   }
 
   // Under `node --test tests/*.mjs` every file runs in parallel, and starting
-  // sixteen Node processes on a loaded machine took longer than 20 s
-  // (observed 31.10.2026, the worker fixture waits as long). The deadline is
+  // sixteen Node processes on a loaded machine can take longer than
+  // 20 s (the worker fixture waits as long). The deadline is
   // generous; a worker that DIES before reporting fails the wait at once with
   // its own stderr instead of looking like a slow start.
   await waitForFiles(readyFiles, WORKER_DEADLINE_MS, children);

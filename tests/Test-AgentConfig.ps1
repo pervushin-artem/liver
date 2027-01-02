@@ -161,7 +161,7 @@ $claudeBots = @(
     Assert-Equal 'режим изоляции проекта прочитан' ($config.Projects | Where-Object Id -eq 'home').Isolation 'separate-user'
     Assert-Equal '«только свои файлы» прочитано' "$(($config.Projects | Where-Object Id -eq 'home').Isolated)|$(($config.Projects | Where-Object Id -eq 'alpha').Isolated)" 'True|False'
 
-    # Группа на обзоре для агента вне реестра (секретарь стоял в «Вне реестра», 23.11.2026).
+    # Группа на обзоре для агента вне реестра: секретарь — в своём проекте, а не в «Вне реестра».
     Assert-Equal 'секретарь — в проекте своей папки' (Get-OutsideAgentProject $config ([pscustomobject]@{ knowledgeDir = (Join-Path $workA 'kb') }) 'knowledgeDir') 'alpha'
     Assert-Equal 'Codex старой схемы — по workspace' (Get-OutsideAgentProject $config ([pscustomobject]@{ workspace = $workB }) 'workspace') 'home'
     Assert-Equal 'явный project сильнее папки' (Get-OutsideAgentProject $config ([pscustomobject]@{ project = 'home'; knowledgeDir = (Join-Path $workA 'kb') }) 'knowledgeDir') 'home'
@@ -398,7 +398,7 @@ $claudeBots = @(
     Assert-Equal 'браузер по умолчанию выключен явно' (@($dry.Browser) -join ' ') '--no-chrome'
     Assert-True 'model.txt заведён в каталоге состояния' (Test-Path -LiteralPath (Join-Path $dry.StateDir 'model.txt'))
     # Пробный прогон не заводит сессию: иначе следующий настоящий запуск не вернул бы
-    # агенту отложенную общую сессию (случай 06.11.2026).
+    # агенту отложенную общую сессию.
     Assert-True '-DryRun не заводит session.id' (-not (Test-Path -LiteralPath (Join-Path $dry.StateDir 'session.id')))
     Assert-True 'агент получает памятку с командой расхода подписки' ($dry.AppendPrompt.Contains((Get-AgentUsageCommand)))
     Assert-Equal 'системный промпт — ровно памятка Claude этого агента' $dry.AppendPrompt (Get-AgentGuide -Engine claude -AgentId 'alpha-dev' -ProjectId 'alpha' -ProjectDir $workA -TimerCommand (Get-AgentTimerCommand $repoRoot (Get-AgentConsoleHome)))

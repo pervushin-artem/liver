@@ -301,7 +301,7 @@ test("адресат по имени и продолжение разговор�
 });
 
 // Ответ на файл без подписи («этот давай» на присланный ботом звук): агент обязан
-// получить, ЧТО это было, а не только номер сообщения (живой случай 06.11.2026).
+// получить, ЧТО это было, а не только номер сообщения.
 test("ответ на файл без подписи: агент видит вид и имя файла", () => {
   const reply = { message_id: 7, from: { is_bot: true, username: "me_bot" }, audio: { file_id: "x", file_name: "3-boing.mp3" } };
   const r = addressMessage({ chat: { type: "private" }, from: { id: 1 }, text: "этот давай", reply_to_message: reply }, "me_bot");
@@ -321,7 +321,7 @@ test("пересланное: агент видит автора оригина�
   assert.equal(r.header.forwarded_from, "бот Тестовка @sample_bot");
 });
 
-// Ответ на картинку (16.12.2026): Codex получает её картинкой, Claude — подсказку, как открыть.
+// Ответ на картинку: Codex получает её картинкой, Claude — подсказку, как открыть.
 test("ответ на фото: роутер и плагин подсказывают chat_history с номером, Codex — без подсказки", async () => {
   const { replySummary: summary, addressMessage: address } = await import("../console-core/telegram-gate.mjs");
   const reply = { message_id: 42, photo: [{ file_id: "p" }], from: { is_bot: true, username: "me_bot" } };

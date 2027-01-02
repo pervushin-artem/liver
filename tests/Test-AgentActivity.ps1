@@ -44,7 +44,7 @@ $thinking  = '{"type":"assistant","timestamp":"2026-08-07T10:00:02.000Z","messag
 $toolRes   = '{"type":"user","timestamp":"2026-08-07T10:00:03.000Z","message":{"content":[{"type":"tool_result"}]}}'
 $apiError  = '{"type":"assistant","timestamp":"2026-08-07T10:00:04.000Z","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"API Error: Connection closed mid-response."}]}}'
 $system    = '{"type":"system","timestamp":"2026-08-07T10:00:05.000Z","isMeta":false}'
-# Формы ниже сняты с живых транскриптов (11.08.2026): различает их поле error, а не текст.
+# Формы ниже сняты с живых транскриптов: различает их поле error, а не текст.
 $authExpired = '{"type":"assistant","timestamp":"2026-08-11T00:05:00.000Z","error":"authentication_failed","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"Failed to authenticate. API Error: 401 OAuth access token has expired. Re-authenticate to continue."}]}}'
 $authLogin   = '{"type":"assistant","timestamp":"2026-08-11T00:06:00.000Z","error":"authentication_failed","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"Please run /login · API Error: 403 Request not allowed"}]}}'
 $authOrg     = '{"type":"assistant","timestamp":"2026-08-11T00:07:00.000Z","error":"oauth_org_not_allowed","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"API Error: 403"}]}}'
@@ -75,8 +75,8 @@ Assert-Activity 'обрыв, затем агент ответил -> не сбо
 Assert-Activity 'обрыв в прошлом, сверху новый ход -> не сбой'        @($apiError, $userText, $toolUse, $toolRes, $textOnly) $false $false
 
 Write-Host 'Вид обрыва (будить или звать оператора):' -ForegroundColor Cyan
-# Инцидент 08-11.08.2026: панель будила разлогиненную сессию 32 653 раза за трое суток.
-# Пробуждение при слетевшей авторизации не может помочь — нужен вход в аккаунт руками.
+# Пробуждение при слетевшей авторизации не может помочь — нужен вход в аккаунт руками;
+# без различия видов панель будила бы разлогиненную сессию без конца.
 Assert-Activity 'истёк токен -> сбой вида auth'      @($toolUse, $authExpired) $false $true 'auth'
 Assert-Activity 'просят /login -> сбой вида auth'    @($toolUse, $authLogin)   $false $true 'auth'
 Assert-Activity 'организация без доступа -> auth'    @($toolUse, $authOrg)     $false $true 'auth'
@@ -206,12 +206,10 @@ finally {
     Set-Item function:Read-TranscriptPart $realRead
 }
 
-# --- Цена агента в памяти (запрос оператора 02.09.2026) -----------------------
+# --- Цена агента в памяти -----------------------------------------------------
 #
-# Оператор спросил, сколько панель и агенты едят ресурсов и можно ли поднять 100
-# агентов. Замер показал: агент стоит ~720 МБ и простаивающий стоит столько же,
-# сколько работающий. Панель теперь показывает эту цену построчно, и вот проверки
-# на сам подсчёт.
+# Агент стоит ~720 МБ, и простаивающий — столько же, сколько работающий. Панель
+# показывает эту цену построчно; здесь — проверки на сам подсчёт.
 
 function New-ProcById([object[]]$Procs) {
     $byId = @{}
@@ -331,8 +329,8 @@ Assert-Text 'закрытый агент -> прочерк' (Format-AgentMemory 
 Assert-Text 'сотни мегабайт'            (Format-AgentMemory ([pscustomobject]@{ ПамятьМб = 666 })) '666 МБ'
 Assert-Contains 'больше гигабайта — в ГБ' (Format-AgentMemory ([pscustomobject]@{ ПамятьМб = 1536 })) 'ГБ'
 
-# Арифметика «влезет ещё». Замер оператора 02.09.2026: 10 агентов держали 7,2 ГБ,
-# свободно было 14 ГБ из 31,8 ГБ. За вычетом резерва в 6 ГБ на браузер, среду и
+# Арифметика «влезет ещё». Замер: 10 агентов держат 7,2 ГБ,
+# свободно 14 ГБ из 31,8 ГБ. За вычетом резерва в 6 ГБ на браузер, среду и
 # прогон гейта остаётся 8 ГБ, по 0,703 ГБ на агента — это 11 штук.
 $fleetText = Get-FleetMemoryText 7200 14.0 31.8 10
 Assert-Contains 'оценка запаса посчитана от среднего' $fleetText 'ещё ~11'
@@ -395,9 +393,8 @@ Assert-Memory 'цена агента включает его launcher' $withPare
 
 # --- Ширины колонок под окно --------------------------------------------------
 #
-# Колонка «Память» сделала строку шире 120 знаков, и «Действие» обрезалось до
-# «[Остановить…» (скриншот оператора 02.09.2026). Правка чисел под сегодняшнее
-# окно вернула бы тот же дефект на следующей колонке, поэтому ширины считаются.
+# Строка шире 120 знаков обрезает «Действие» до «[Остановить…». Числа, подогнанные под
+# сегодняшнее окно, сломались бы на следующей колонке, поэтому ширины считаются.
 
 function Assert-Widths([string]$Name, [int]$Console, [scriptblock]$Check) {
     $w = Get-DashboardColumnWidths $Console

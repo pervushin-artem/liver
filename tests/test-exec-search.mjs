@@ -1,5 +1,5 @@
 // Программа, подложенная в текущую папку, не запускается вместо настоящей
-// (console-core/platform/exec-search.mjs, 01.12.2026). Подложенное — копия безобидной
+// (console-core/platform/exec-search.mjs). Подложенное — копия безобидной
 // системной whoami.exe во временной папке.
 import test from "node:test";
 import assert from "node:assert/strict";

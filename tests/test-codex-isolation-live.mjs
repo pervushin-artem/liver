@@ -51,7 +51,7 @@ const skip = process.platform !== "win32" ? "только Windows"
     : !elevated() ? "elevated-песочница Codex не включена" : false;
 
 // Уборка идёт в finally, и её ошибка ЗАМЕНИЛА бы результат проверки изоляции: на
-// раннере GitHub (30.11.2026) папка оставалась занята и после выхода Codex, и за EBUSY
+// раннере GitHub папка оставалась занята и после выхода Codex, и за EBUSY
 // не было видно, прошла изоляция или нет. Поэтому неубранная папка — предупреждение.
 function cleanup(t, root) {
   try { removeTestDir(root); }

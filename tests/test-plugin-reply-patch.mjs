@@ -59,7 +59,7 @@ test("подпись: все якоря в установленном плаги
   assert.equal(applyCaptionPatch("const x = 1\n").state, "no-anchor", "чужой файл не трогается");
 });
 
-// Видео по выбору агента (09.11.2026): параметр video в схеме, ветка sendVideo, описание.
+// Видео по выбору агента: параметр video в схеме, ветка sendVideo, описание.
 test("видео: якоря в установленном плагине находятся, правка одна; без подписи — не трогает", { skip: pluginSkip() }, () => {
   const src = readFileSync(installed, "utf8");
   if (src.includes(VIDEO_MARK)) { assert.equal(applyVideoPatch(src).state, "already"); return; }
@@ -74,7 +74,7 @@ test("видео: якоря в установленном плагине нах
   assert.equal(applyVideoPatch("const x = 1\n").state, "no-anchor", "чужой файл не трогается");
 });
 
-// Правка подписи и снятие реакции — как у моста Codex (16.12.2026).
+// Правка подписи и снятие реакции — как у моста Codex.
 import { applyEditPatch, EDIT_MARK } from "../console-core/plugin-patch-tools.mjs";
 import { routerSource } from "./helpers/router-source.mjs";
 test("правка: подпись своего фото правится editMessageCaption, пустой emoji снимает реакцию", { skip: pluginSkip() }, () => {

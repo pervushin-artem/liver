@@ -318,7 +318,7 @@ test("рабочий стол Linux — из XDG_DESKTOP_DIR («Рабочий �
   } finally { removeTestDir(home); }
 });
 
-// Удаление и переезд останавливают веб-панель на всех системах (16.12.2026, аудит систем).
+// Удаление и переезд останавливают веб-панель на всех системах.
 test("кто слушает порт панели: Windows, macOS (lsof), Linux без lsof (ss)", () => {
   const seen = [];
   const answer = (table) => (bin, args) => { seen.push(bin); if (!(bin in table)) { const e = new Error("нет"); e.code = "ENOENT"; throw e; } return table[bin]; };

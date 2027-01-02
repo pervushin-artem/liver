@@ -1,6 +1,5 @@
 // Поддельный DeepSeek для тестов облачного шлюза (tests/test-deepseek.mjs): без сети и без ключа,
-// на 127.0.0.1. Повторяет то, что описано в документации DeepSeek (api-docs.deepseek.com,
-// 27.12.2026):
+// на 127.0.0.1. Повторяет то, что описано в документации DeepSeek (api-docs.deepseek.com):
 // - POST /chat/completions: JSON или поток SSE из chat.completion.chunk (у вызова инструмента в
 //   потоке — index; первый кусок несёт id, type и имя, дальше — куски arguments; usage — в
 //   последнем куске с finish_reason при stream_options.include_usage), конец — data: [DONE];

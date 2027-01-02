@@ -1,4 +1,4 @@
-// Опрос в Telegram (16.12.2026): общая проверка аргументов, плагин Claude (правка poll v1,
+// Опрос в Telegram: общая проверка аргументов, плагин Claude (правка poll v1,
 // исполнением в bun) и мост Codex. Роутер чатов — в test-chat-router-outbound.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";

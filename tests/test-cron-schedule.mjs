@@ -127,10 +127,10 @@ for (const [zone, start] of moments) {
 check(`расхождений нет (${compared} случаев, запуск найден в ${found})`, wrong.length === 0 && found > compared / 2, wrong.slice(0, 5).join("; "));
 
 
-// Прежний nextRun (до 28.12.2026: перебор дат с даты UTC за 13 часов до first) — дословно.
-// Новый начинает с местной даты first и не перебирает заново минуты прошлых суток; ответ
-// обязан совпасть всегда, в том числе в поясах, где местная дата при переводе назад
-// возвращается во вчера (St_Johns до 2011, Moncton, Goose_Bay — в 0:01, Casey — на 3 часа).
+// Эталон: nextRun перебором дат с даты UTC за 13 часов до first. Рабочий начинает с местной даты
+// first и не перебирает заново минуты прошлых суток; ответ обязан совпасть всегда, в том числе в
+// поясах, где местная дата при переводе назад возвращается во вчера (St_Johns до 2011, Moncton,
+// Goose_Bay — в 0:01, Casey — на 3 часа).
 console.log("Совпадение с прежним nextRun:");
 const previousNextRun = (expression, timeZone, after) => {
   const parsed = parseCron(expression);

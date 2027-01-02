@@ -304,7 +304,7 @@ const BACK_SCENARIO = (sheet) => `(async () => {${PAGE_HELPERS}
   await shot("3-back");
   await back("history");
   ${sheet ? "" : `// Пришли на страницу агента «назад» браузера, а до неё была другая страница: «← Обзор»
-  // ведёт на обзор, а не шагом назад на «Таймеры» (проверка 28.12).
+  // ведёт на обзор, а не шагом назад на «Таймеры».
   const go = async (hash, ready) => { location.hash = hash; if (!await until(ready)) fail("не открылось " + hash); await pause(300); };
   await go("#/timers", () => location.hash === "#/timers");
   await go("#/agent/planner", () => document.querySelector("a.back"));

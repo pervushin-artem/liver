@@ -39,7 +39,7 @@ export function computerGateStep(st, tool, now = Date.now(), args = {}) {
   if (tool === "computer_stopped") {
     // Время остановки — настоящее (метка аренды от chat-mcp), а не время этого вызова, и не
     // позже уже известного: повторный computer_stopped (после перезапуска роутера, по метке)
-    // не отодвигает её за сообщение владельца, которое должно её снять (27.12.2026).
+    // не отодвигает её за сообщение владельца, которое должно её снять.
     const at = Number.isFinite(args?.at) && args.at <= now ? args.at : now;
     st.stopTime = st.stoppedAt !== null && Number.isFinite(st.stopTime) ? Math.min(st.stopTime, at) : at;
     st.stoppedAt = st.ownerSeq;

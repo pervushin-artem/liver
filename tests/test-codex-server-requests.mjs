@@ -1,9 +1,8 @@
 // Запросы Codex к мосту и скрытые модерацией ответы — настоящими модулями моста
 // (app-server-client.mjs, turn-events.mjs, turn-items.mjs) с подставленными эффектами, без Telegram и без хода модели.
 //
-// 30.11.2026: на item/permissions/requestApproval мост выдавал ВСЁ, что просили
-// (файлы и сеть, на всю сессию), мимо изоляции проекта, хотя docs/CODEX.md обещает
-// отказ на каждый запрос. Подтвердить в Telegram некому — ответ всегда «ничего».
+// item/permissions/requestApproval просит файлы и сеть на всю сессию, мимо изоляции проекта;
+// docs/CODEX.md обещает отказ на каждый запрос. Подтвердить в Telegram некому — ответ всегда «ничего».
 import { test } from "node:test";
 import assert from "node:assert/strict";
 

@@ -322,7 +322,7 @@ function wizardScenario(lang, width) {
     // 5. Кто пишет: свой id — плашкой «Вы (42)».
     const chips = [...main.querySelectorAll(".wz-users .chip")].map((c) => c.innerText.replace(/\\s+/g, " "));
     if (!chips.some((c) => c.includes(T.you))) fail("нет плашки «" + T.you + "»: " + chips.join(" | "));
-    // Как узнать Telegram id — прямо на шаге (владелец, 28.12).
+    // Как узнать Telegram id — прямо на шаге.
     if (!main.innerText.includes("@userinfobot")) fail("на шаге «Кто пишет» нет подсказки, как узнать Telegram id");
     // Вставленный список id — все разом; не id — ошибка словами, ничего не добавлено.
     const addInput = () => main.querySelector(".wz-label input");

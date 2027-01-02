@@ -37,7 +37,7 @@ export function createReply(router, { snapshotFor }) {
       if (!notes.size) return { error: "video: note — в files нет ни одного ролика" };
     }
     // Короткий текст при файлах — подпись первого файла, одно сообщение: иначе текст
-    // уходил «пластом», а картинки следом без подписи (06.11.2026).
+    // уходил «пластом», а картинки следом без подписи.
     // У кружка подписи в Telegram нет: текст уходит отдельным сообщением перед ним.
     const captionFirst = snapshots.length > 0 && !notes.has(snapshots[0]) && Boolean(text?.trim()) && text.length <= TELEGRAM_CAPTION_LIMIT;
     const chunks = text && !captionFirst ? chunkText(text, limit, access.chunkMode ?? "length", { markdownV2: Boolean(parseMode) }) : [];
@@ -49,7 +49,7 @@ export function createReply(router, { snapshotFor }) {
         const r = await tg.call("sendMessage", { chat_id: chat.chatId, text: chunks[n], ...(threaded ? { reply_parameters: { message_id: replyTo } } : {}), ...(parseMode ? { parse_mode: parseMode } : {}) });
         sent.push(r.message_id);
       }
-      // Альбом (14.11.2026): картинки подряд — одним сообщением, до 10 штук, порядок
+      // Альбом: картинки подряд — одним сообщением, до 10 штук, порядок
       // файлов сохраняется. Telegram не принял сам альбом — эти картинки уходят по одной,
       // видео — документом; остальное — ошибка без повтора: сообщение могло дойти или другой
       // вид не поможет (telegramFileRejected, console-core/telegram-delivery.mjs).
@@ -78,7 +78,7 @@ export function createReply(router, { snapshotFor }) {
           continue;
         }
         if ((args.video === "video" || args.video === "both") && kind === "video") {
-          // Ролик по выбору агента (09.11.2026): video — плеер прямо в чате, both — ещё и
+          // Ролик по выбору агента: video — плеер прямо в чате, both — ещё и
           // исходник документом. Видео отклонено — уходит документ, подпись с ним.
           let videoSent = false;
           try {

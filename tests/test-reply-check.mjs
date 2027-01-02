@@ -1,5 +1,5 @@
 // Ход агента Claude общего режима кончился без ответа в Telegram — одно напоминание, как у
-// роутера чатов (console-core/reply-check.mjs, 16.12.2026).
+// роутера чатов (console-core/reply-check.mjs).
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";

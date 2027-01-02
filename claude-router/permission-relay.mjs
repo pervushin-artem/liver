@@ -58,7 +58,6 @@ export function createPermissionRelay({ tg, ownerId, timeoutMs = 10 * 60_000, lo
       if (!ownerId) return deny("владелец не задан (нужна 2FA): подтверждать действия некому");
       const id = newId();
       // Вход замораживается строкой: показывается и при согласии исполняется именно она.
-      // Раньше показывались первые 600 знаков без пометки, а исполнялось всё.
       let frozen;
       let parts;
       try {

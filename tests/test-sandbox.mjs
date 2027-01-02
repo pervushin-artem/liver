@@ -81,7 +81,7 @@ test("каталог, который был до теста, не сверяет
 
 // Канал отчёта node --test (песочница, пункт 5): текст теста между двумя сообщениями отчёта
 // разборщик Node 22 читал как сообщение — «Unable to deserialize cloned data due to invalid or
-// unsupported version», файл красный при зелёных проверках (test-codex-inbound.mjs, 29–30.12.2026).
+// unsupported version», файл красный при зелёных проверках.
 test("процесс файла теста: свой вывод в stdout — в stderr, отчёт node --test — в stdout; потомки не трогаются", (t) => {
   const { home, env: inherited } = fakeProfile(t);
   const { NODE_TEST_CONTEXT: _context, ...env } = inherited; // сам тест идёт под node --test

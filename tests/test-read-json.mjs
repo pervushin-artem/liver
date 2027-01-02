@@ -1,4 +1,4 @@
-// Общие помощники (H1, H2 аудита): четыре смысла чтения JSON из console-core/fsutil.mjs и
+// Общие помощники: четыре смысла чтения JSON из console-core/fsutil.mjs и
 // pidAlive из console-core/platform/processes.mjs — на настоящих файлах и процессах.
 import test from "node:test";
 import assert from "node:assert/strict";

@@ -45,7 +45,7 @@ async function until(happened, what, ms = 30_000) {
 test("список: только сессии агентов, вкладка claude-<id>; нет сервера tmux — пусто", async () => {
   const t = createTmuxTerminals(fakeTmux());
   assert.deepEqual((await t.list()).map((x) => x.id), ["claude-dev", "claude-x-2"]);
-  // Codex (16.12.2026): журнал моста — вкладка codex-<id>, как консоль Codex на Windows.
+  // Codex: журнал моста — вкладка codex-<id>, как консоль Codex на Windows.
   const both = fakeTmux();
   both.sessions.push("codex-cx");
   const listed = await createTmuxTerminals(both).list();

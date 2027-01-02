@@ -490,7 +490,6 @@ test("плагин: модуль не грузится или его нет — 
 
 // Тесты не правят настоящий плагин владельца: набор PowerShell, который запускает лаунчер
 // Claude по-настоящему (без -DryRun), уводит правку в пустой профиль AGENT_CONSOLE_PLUGIN_HOME.
-// До 27.12.2026 Test-AgentInstance.ps1 этого не делал и поставил вставку из ветки в живой плагин.
 test("наборы PowerShell с настоящим запуском лаунчера Claude подменяют профиль плагина", () => {
   const dir = join(root, "tests");
   const runs = /-File\s+(?:\$claudeLauncher|\(Join-Path \$repoRoot 'agents\\claude\\launch\.ps1'\))(?![^\n]*-DryRun)/;

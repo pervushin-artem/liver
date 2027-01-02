@@ -17,7 +17,7 @@ const check = (name, condition) => {
 };
 
 console.log("Разлогин распознаётся:");
-// Дословный текст, который получил оператор 12.08.2026.
+// Дословный текст отказа Codex.
 check(
   "отозванный refresh token",
   isAuthFailure(

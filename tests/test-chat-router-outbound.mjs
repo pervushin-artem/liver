@@ -30,7 +30,7 @@ test("файлы: из своего чата и проекта — можно; �
     assert.equal(turn.results[1].isError, true, "файл чужого чата напрямую");
     assert.equal(turn.results[2].isError, true, "файл чужого чата через junction");
     assert.ok(!t.api.sent("sendDocument").some((b) => b.fileName === "secret.txt"));
-    // Короткий текст при файле — подпись к нему, одним сообщением (06.11.2026).
+    // Короткий текст при файле — подпись к нему, одним сообщением.
     assert.ok(t.api.sent("sendDocument").some((b) => b.fileName === "readme.txt" && b.caption === "файл проекта"), "текст — подпись файла");
     assert.ok(!t.api.sent("sendMessage").some((b) => b.text === "файл проекта"), "и не уходит отдельным сообщением");
     // Профиль full (личка владельца) может слать файлы откуда угодно — кроме каталогов
@@ -58,7 +58,7 @@ function hasFfmpegForNotes() {
   try { for (const p of ["ffmpeg", "ffprobe"]) execFileSync(p, ["-version"], { stdio: "ignore", windowsHide: true }); return true; } catch { return false; }
 }
 
-// Ролик по выбору агента (09.11.2026): по умолчанию документ, video — плеер, both — оба.
+// Ролик по выбору агента: по умолчанию документ, video — плеер, both — оба.
 test("reply: видео — документом по умолчанию, плеером по video, обоими по both", async () => {
   const t = await setup();
   try {
@@ -146,7 +146,7 @@ test("chat_history: отправленное видно, каким его по�
   } finally { await t.close(); }
 });
 
-// Альбом (14.11.2026): картинки подряд — одним сообщением, порядок файлов сохранён.
+// Альбом: картинки подряд — одним сообщением, порядок файлов сохранён.
 test("reply: картинки подряд уходят альбомом, документ разрывает серию", async () => {
   const t = await setup();
   try {
@@ -192,7 +192,6 @@ test("reply: .gif — анимацией, .png/.jpg/.webp — фото, .mp4 п�
   } finally { await t.close(); }
 });
 
-// Живой случай 02.11.2026: в группе попросили PDF — «создание файлов мне закрыто».
 // Ограниченный чат пишет HTML в свою папку файлов, а PDF печатает роутер.
 const hasBrowser = (await import("../claude-router/pdf-render.mjs")).findBrowser() !== null;
 test("make_pdf: HTML из папки файлов чата — в PDF и в чат; файл другого чата — отказ", { skip: hasBrowser ? false : "нет Edge/Chrome" }, async () => {
@@ -240,7 +239,7 @@ test("файлы-секреты проекта (.env, ключи, .ssh) чату
   } finally { await t.close(); }
 });
 
-// Опрос (16.12.2026): send_poll выкладывает опрос в этот чат, stop_poll — только свой.
+// Опрос: send_poll выкладывает опрос в этот чат, stop_poll — только свой.
 test("опрос: send_poll уходит в этот чат с вариантами; stop_poll чужого сообщения отвергнут", async () => {
   const t = await setup();
   try {

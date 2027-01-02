@@ -27,7 +27,7 @@ JSON.stringify(out.filter((w) => w.title));`;
 
 // Чего cliclick не умеет — прокрутка, удержание обычных клавиш и правой/средней кнопки, все
 // мониторы и проверка разрешений — делает CoreGraphics через JavaScript for Automation
-// (osascript -l JavaScript, есть в каждом macOS). До 16.12.2026 этого на Mac не было вовсе.
+// (osascript -l JavaScript, есть в каждом macOS).
 // Коды клавиш — kVK_* из HIToolbox/Events.h.
 export const MAC_KEYCODES = {
   a: 0, s: 1, d: 2, f: 3, h: 4, g: 5, z: 6, x: 7, c: 8, v: 9, b: 11, q: 12, w: 13, e: 14, r: 15, y: 16, t: 17,

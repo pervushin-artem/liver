@@ -121,9 +121,8 @@ export function createChatStore({ stateDir, consoleHome, agentId, onProblem = ()
   function enqueue(key, item) {
     const p = ensure(key, item.chat);
     const name = `${String(item.updateId).padStart(14, "0")}.json`;
-    // Имя, которое очередь не прочитает, — ошибка, а не молчаливая потеря: до 01.12.2026
-    // номера таймеров были длиннее, и задания «доставлялись» в никуда. Читать и такие
-    // имена нельзя: старые потерянные задания выполнились бы все разом.
+    // Имя, которое очередь не прочитает, — ошибка, а не молчаливая потеря: сообщение
+    // «доставлялось» бы в никуда.
     if (!QUEUE_NAME.test(name)) throw new Error(`номер сообщения не годится для очереди: ${item.updateId}`);
     const path = join(p.queue, name);
     if (existsSync(path)) return false;

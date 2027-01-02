@@ -1,4 +1,4 @@
-// Номера версий x.yyyy (console-core/version.mjs, решение владельца 27.12.2026): сравнение
+// Номера версий x.yyyy (console-core/version.mjs): сравнение
 // прежних и новых меток, показ «1.3001», мелкий шаг и новая версия, следующий номер выпуска
 // (tools/next-version.mjs), та же формула показа на странице (web-panel/public/dash.js) и в
 // заголовке окна программы Liver (desktop/tray-menu.mjs windowTitle). И главное для перехода:

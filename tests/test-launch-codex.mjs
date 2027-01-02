@@ -175,7 +175,7 @@ test("токен, поставленный внутри процесса, не �
   assert.ok((await read({ TELEGRAM_BOT_TOKEN: TOKEN }, "delete process.env.TELEGRAM_BOT_TOKEN")).includes(TOKEN));
 });
 
-// macOS и Linux (16.12.2026, аудит систем): у агента Codex консоль — журнал моста в tmux.
+// macOS и Linux: у агента Codex консоль — журнал моста в tmux.
 test("консоль Codex: журнал моста в сессии codex-<id>, прежняя заменяется, закрывается с лаунчером; без tmux — без неё", async () => {
   const { openCodexConsole } = await import("../console-core/launch-codex.mjs");
   const calls = [];

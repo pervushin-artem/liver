@@ -154,9 +154,9 @@ try {
     $durableScheduleCli = $realCli
 
     Write-Host 'Отметка о выполнении:' -ForegroundColor Cyan
-    # Найдено на живых данных 03.09.2026: пока агент поднимался, он успевал ПЕРЕСОЗДАТЬ своё
-    # задание, номер вызова менялся, и отметка, искавшая по номеру, уходила в никуда — задание
-    # оставалось вечно просроченным. Ключ — суть задания (key из ответа обхода).
+    # Пока агент поднимается, он успевает ПЕРЕСОЗДАТЬ своё задание, и номер вызова меняется:
+    # отметка по номеру ушла бы в никуда, а задание осталось бы вечно просроченным. Ключ —
+    # суть задания (key из ответа обхода).
     $storePath = Get-ScheduleStorePath $dir
     $offsetBefore = (Read-Utf8Json $storePath).scanOffset
     $hourly = @($script:schedulePending.Values | Where-Object { -not $_.Job.DueAt })[0]
@@ -193,7 +193,7 @@ finally { if (-not (Remove-TestTempDir $root)) { $script:failed++ } }
 
 Write-Host 'Сроки Codex:' -ForegroundColor Cyan
 
-# Формы записей взяты с живого расписания художника картинок 03.09.2026.
+# Формы записей взяты с живого расписания агента Codex.
 function New-CodexAgent([string]$Json) {
     $dir = Join-Path ([IO.Path]::GetTempPath()) ("codex-due-{0}" -f [guid]::NewGuid())
     New-Item -ItemType Directory -Force -Path (Join-Path $dir 'state') | Out-Null

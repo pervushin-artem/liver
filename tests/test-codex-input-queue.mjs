@@ -1,5 +1,5 @@
 // Очередь сообщений Codex: ответ уходит тому, кто спросил, сообщение не теряется и не
-// выполняется дважды (находка независимой проверки, 30.11.2026). Модуль очереди и настоящие
+// выполняется дважды. Модуль очереди и настоящие
 // acceptInput (agent-input.mjs), submitToCodex (turns.mjs), обработка turn/completed (turn-events.mjs),
 // rpc (app-server-lifecycle.mjs), очередь переходов (bridge-shutdown.mjs) и связка слотов с
 // очередью (chat-queue.mjs) — собранные, как в корне bridge.mjs, с подставным app-server.

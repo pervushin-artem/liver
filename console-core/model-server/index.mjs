@@ -47,7 +47,7 @@ export const GiB = 1024 ** 3;
 //
 // Настройка, состояние и ключ канала управления — в каталоге консоли: он закрыт агентам чужих
 // проектов, как ключи таймеров. Движок и веса — в data/runtime (переживают обновление app, не
-// в panel: там секреты); агентам закрыты на запись (PLAN 1.5, этап 4).
+// в panel: там секреты); агентам закрыты на запись.
 
 export const modelServerDir = (env = process.env) => join(consoleHome(env), "model-server");
 export const configFile = (env = process.env) => join(modelServerDir(env), "config.json");
@@ -220,7 +220,7 @@ export const serverWanted = (config) => config?.enabled === true || config?.deep
 //   { "version": 1, "build": "b13368", "backend": "vulkan|cuda|cpu|metal", "target": "win32-x64",
 //     "server": "llama-server.exe", "files": { "<путь внутри папки>": "<sha256>", … } }
 // В files — каждая программа и библиотека движка, server — одна из них. Перед КАЖДЫМ запуском
-// сверяется каждый файл (PLAN 1.5): подменённую библиотеку движок загрузил бы сам. Полный sha256
+// сверяется каждый файл: подменённую библиотеку движок загрузил бы сам. Полный sha256
 // (сборка CUDA — около гигабайта) считается при установке и когда у файла сменились размер или
 // время изменения; совпали с записанными в stats отметки — файл тот же, как у модели (checkModel).
 //   "stats": { "<путь>": [<размер>, <mtimeMs>], … } — пишет установщик, а сверка дописывает сама.
@@ -287,7 +287,7 @@ export { sha256File };
 
 /**
  * Файл модели: на месте, внутри папки моделей. С modelSha256 — сверка; полный sha (гигабайты)
- * считается заново, только если сменились размер или время изменения (PLAN 1.5), иначе берётся
+ * считается заново, только если сменились размер или время изменения, иначе берётся
  * из прошлой проверки. Без modelSha256 (модель положена вручную) — unverified.
  */
 export async function checkModel(config, env = process.env, { hash = sha256File } = {}) {
@@ -366,7 +366,7 @@ export function threadsFor(hw) {
   return Number.isInteger(cores) && cores > 0 ? Math.max(1, cores - 2) : 2;
 }
 
-/** Выгрузка модели после простоя (PLAN 5.2): 5 минут при RAM ≤ 16 ГБ, иначе 15. */
+/** Выгрузка модели после простоя: 5 минут при RAM ≤ 16 ГБ, иначе 15. */
 export function sleepSecondsFor(ramBytes) {
   return ramBytes != null && ramBytes <= 16 * GiB ? 300 : 900;
 }
@@ -605,7 +605,7 @@ export function modelServerStatus(env = process.env) {
   };
 }
 
-// --- для этапа 4: ключи провайдера local у Codex (PLAN 5.10, вопрос 3) -------------------
+// --- ключи провайдера local у Codex ------------------------------------------------------
 //
 // Повторы делает шлюз (только на прогреве), Codex — никогда: stream_max_retries=0, иначе
 // оборванный ход модели пошёл бы вторым запросом с тем же вводом. Срок тишины потока у Codex —

@@ -110,7 +110,7 @@ test("профиль: проверка исполнением различает
   assert.equal(issueText(keyed.issues[0], translator("en")), "a banned path is readable: C:\\secret");
 
   // Закрытый файл (вход движка) проверяется чтением, а не перечислением: dir видит запись
-  // в открытой папке и «проходит», хотя содержимое закрыто (агент не стартовал, 04.12.2026).
+  // в открытой папке и «проходит», хотя содержимое закрыто и агент не стартует.
   const seen = [];
   const files = { filesystem: [[":root", "read"], ["C:\\w", "write"], ["C:\\home\\auth.json", "none"], ["C:\\secret", "none"]], network: false };
   const asked = await checkIsolation({

@@ -132,8 +132,8 @@ test("установка зовёт powershell и icacls полным путём
   }
 });
 
-// 30.11.2026: лаунчер при отказе ждёт Enter. Тест, отдавший ему свой открытый
-// stdin, висел 40 минут; с закрытым (в CI) — проходил. stdin закрывает `$null |`.
+// Лаунчер при отказе ждёт Enter: тест, отдавший ему свой открытый stdin, повиснет.
+// stdin закрывает `$null |`.
 test("тесты PowerShell запускают дочерний powershell с закрытым stdin", () => {
   const dir = join(ROOT, "tests");
   for (const file of readdirSync(dir).filter((f) => /^Test-.*\.ps1$/.test(f))) {

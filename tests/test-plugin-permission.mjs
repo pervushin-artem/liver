@@ -218,7 +218,7 @@ test("язык панели в каждой надписи; без ответа 
     for (const [lang, expect] of [["ru", "ru"], ["en", "en"], [null, "en"], ["xx", "en"]]) {
       const t = translator(expect);
       const out = runPlugin(dir, lang);
-      // Что и почему — словами, без английского описания инструмента (владелец, 04.12.2026).
+      // Что и почему — словами, без английского описания инструмента.
       // Вопрос пишет панель, а не агент: заголовок — с пометкой панели.
       const head = [serviceText(t("permission.title"), t),
         t("permission.action", { action: t("permission.do_grep", { pattern: "TODO", path: "C:/elsewhere/src" }) }),

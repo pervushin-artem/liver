@@ -32,7 +32,7 @@ try {
     Assert-Equal 'цвет консоли из каталога' (Get-AgentStateConsoleColor 'api-stall') 'Magenta'
 
     Write-Host 'Последнее сообщение — из разговора, а не по дате файла:' -ForegroundColor Cyan
-    # «17 дн назад» у агента, которому не писали месяцами: дату файла сдвинула не беседа (23.11.2026).
+    # Агенту не писали месяцами, а дату файла сдвинула не беседа: «17 дн назад» было бы неправдой.
     $tr = Join-Path $temp 'transcript.jsonl'
     $lines = @(
         '{"type":"user","timestamp":"2026-09-01T10:00:00.000Z","message":{}}',
@@ -53,7 +53,7 @@ try {
 
     Write-Host '«Без канала» не мигает:' -ForegroundColor Cyan
     # Плагин Telegram переподключается за секунды — тревога на это мигала у
-    # агента на входящем сообщении (23.11.2026). Тревога — только затяжная потеря.
+    # агента на входящем сообщении. Тревога — только затяжная потеря.
     $lost = @{}
     $c0 = [datetime]'2026-11-23T10:00:00'
     Assert-Equal 'канал есть — не тревога' (Test-ChannelLossConfirmed $lost 'a' $true $c0) $false
@@ -86,8 +86,8 @@ try {
     Assert-Equal 'смена кода — новое время' $tracker['claude:a'].Since $t0.AddMinutes(2)
     Assert-Equal 'смена кода — точное' $tracker['claude:a'].Approx $false
 
-    # Перезапуск панели (29.12.2026): «простаивает с ~<время перезапуска>» у агента, которому
-    # не писали два часа. Теперь — с последнего хода, не раньше запуска процесса агента.
+    # После перезапуска панели агент простаивает с последнего хода (не раньше запуска его
+    # процесса), а не со времени перезапуска.
     $fresh = New-AgentStateTracker
     $boot = [datetime]'2026-12-29T09:10:00'
     $idleRow = [pscustomobject]@{ Key = 'claude:r'; StateCode = 'idle'; LastActivity = $boot.AddHours(-2); ProcessStartedAt = $boot.AddDays(-2) }
