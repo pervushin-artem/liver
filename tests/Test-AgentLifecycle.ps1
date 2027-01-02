@@ -785,7 +785,7 @@ try {
     Assert-True 'ответ файлом — и при коде ошибки, текст дошёл ровно' ($answer.got -ceq $text -and $answer.error -eq 'e') ($answer | ConvertTo-Json -Compress)
     Assert-True 'ответа нет или завис — пусто' ($null -eq (Invoke-NodeJson @($jsonScript, 'silent')) -and $null -eq (Invoke-NodeJson @($jsonScript, 'hang') $null 2))
     $trees = @(Get-SupervisorAst $repoRoot) + @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'panel'), (Join-Path $repoRoot 'agents') -Recurse -Filter '*.ps1' | ForEach-Object { [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$null) })
-    $bare = @($trees | ForEach-Object { $_.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -in @('node', 'node.exe') }, $true) } | ForEach-Object { $_.Extent.Text } | Where-Object { $_ -ne 'node $bridge' })   # мост — сам агент: работает, пока его не остановят
+    $bare = @($trees | ForEach-Object { $_.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -in @('node', 'node.exe') }, $true) } | ForEach-Object { $_.Extent.Text } | Where-Object { $_ -notlike 'node $bridge *' })   # мост — сам агент: работает, пока его не остановят
     Assert-True 'ни цикл, ни лаунчеры не зовут node без срока' ($bare.Count -eq 0) ($bare -join '; ')
 
     Write-Host 'Дела тика — по строкам последнего прохода:' -ForegroundColor Cyan

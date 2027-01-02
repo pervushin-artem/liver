@@ -164,7 +164,7 @@ try {
     Assert-Equal 'усыплён только свободный' $same.Stopped 'claude:free'
     Assert-Equal 'к сроку — задание' (@($same.Asked.Schedule.Due['claude:cron']) -join ' ') 'toolu_C'
     Assert-Equal 'лежащего поднять, у живого просьбу снять' ('{0} {1}; {2}' -f ($same.Asked.Timers.Actions['down'] -join '+'), ($same.Asked.Timers.Actions['cron'] -join '+'), $same.Acted) 'start clear; start claude:down'
-    Assert-Equal 'решатель спрошен обо всём' ('{0} {1}' -f $same.Passes, @($same.Asked.Done).Count) '2 1'
+    Assert-Equal 'решатель спрошен обо всём' ('{0} {1}' -f $same.Passes, ((@($same.Asked.Done) | ForEach-Object { $_.do }) -join ',')) '2 reset,sleep'
     Assert-Equal 'сбоев нет' $same.Faults ''
     Assert-Equal 'расхождений нет' $same.Counts ''
     Assert-Equal 'строки — свои' $same.FromNode 0

@@ -366,6 +366,7 @@ try {
     }
     # «Запустить» сразу после этого: лаунчер успел встать или ещё держит замок — остановка отменена.
     foreach ($case in 'встал', 'держит замок') {
+        $script:lateStops = @{}
         Set-AgentOperatorStop $claude.Dir
         Add-LateStop $claude
         $claude.ProcessId = $(if ($case -eq 'встал') { 7 } else { 0 })
@@ -374,7 +375,7 @@ try {
         $script:lockedStart = $false
         Assert-True "«Запустить» после «Остановить» ($case): второй копии нет, отметка и поздняя остановка сняты" (-not $result.Ok -and -not (Test-AgentOperatorStop $claude.Dir) -and $script:lateStops.Count -eq 0) $result.Message
     }
-    Set-AgentOperatorStop $claude.Dir; Add-LateStop $claude
+    Set-AgentOperatorStop $claude.Dir; $script:lateStops = @{}; Add-LateStop $claude
     $claude.ProcessId = 7
     $null = Invoke-PanelAction 'start' $claude '' @() -Unattended
     Assert-True 'таймер решения человека не отменяет' ((Test-AgentOperatorStop $claude.Dir) -and $script:lateStops.Count -eq 1)
@@ -384,6 +385,7 @@ try {
     # «Модель»: «сменена» говорится, только когда ядро подтвердило или агента нет в реестре.
     $modelRow = [pscustomobject]@{ Kind = 'claude'; Key = 'claude:x'; Провайдер = 'Claude'; Бот = 'x'; Dir = $claude.Dir; ProcessId = 0; StateCode = 'sleeping'; ModelId = '' }
     New-Item -ItemType Directory -Force -Path $claude.Dir | Out-Null
+    $repoRoot = $script:supervisorRoot
     $modelFile = Join-Path $claude.Dir 'model.txt'
     $model = [string]@(Get-ClaudeModelChoices)[0].id
     function Invoke-Node([string[]]$Arguments, [int]$TimeoutSeconds) { return [pscustomobject]@{ Code = $script:modelCode; Lines = @(); Errors = @() } }
