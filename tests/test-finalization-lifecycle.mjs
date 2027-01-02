@@ -128,6 +128,7 @@ function loadShutdownHarness(_label) {
   Object.assign(bridge, { rpc }, createShutdown(bridge), glue, {
     // Тики дренированы — остановка идёт дальше (tick-end прежнего теста).
     async waitForScheduleTicks() { await glue.waitForScheduleTicks(); events.push("ticks-drained"); },
+    async panelCommandsSettled() { events.push("commands-settled"); },
   });
   return {
     events, requests, runtime,
@@ -378,6 +379,9 @@ check("режим по умолчанию — drain (сигнатура requestS
 check("shutdown дренирует schedule tick до lifecycle stop",
   shutdown.indexOf("await waitForScheduleTicks()") >= 0
     && shutdown.indexOf("await waitForScheduleTicks()") < shutdown.indexOf("await runLifecycleTransition"));
+check("shutdown дожидается начатой команды владельца до lifecycle stop",
+  shutdown.indexOf("await panelCommandsSettled()") >= 0
+    && shutdown.indexOf("await panelCommandsSettled()") < shutdown.indexOf("await runLifecycleTransition"));
 const dispatchSource = bridgeFile("telegram-dispatch.mjs");
 const privateSource = bridgeFile("private-inbound.mjs");
 const newStart = privateSource.indexOf("async function startNewThread");
