@@ -54,14 +54,20 @@ async function onPage(width, work) {
         wrong.push(`${step}: ждали ${JSON.stringify(want)}, видно ${JSON.stringify(now)}`);
         return false;
       };
-      const center = (selector) => page.run(`(() => {
-        const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find((x) => x.getClientRects().length);
-        if (!el) return null;
-        // На высоту, где строку не закроет и высокая консоль.
-        if (!el.closest("#agent-card, #term-dock")) window.scrollBy(0, el.getBoundingClientRect().y - 250);
-        const r = (el.matches(".row") ? el.querySelector(".nm b") : el).getBoundingClientRect();
-        const at = [r.x + Math.min(r.width / 2, 40), r.y + r.height / 2];
-        return el.contains(document.elementFromPoint(...at)) ? at : null;
+      // Страница ещё дорисовывается (подписки, память): место нажатия — когда оно два раза подряд одно.
+      const center = (selector) => page.run(`(async () => {
+        for (let last = "", i = 0; i < 20; i++) {
+          const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find((x) => x.getClientRects().length);
+          // На высоту, где строку не закроет и высокая консоль.
+          if (el && !el.closest("#agent-card, #term-dock")) window.scrollBy(0, el.getBoundingClientRect().y - 250);
+          const r = (el?.matches(".row") ? el.querySelector(".nm b") : el)?.getBoundingClientRect();
+          const at = r && [r.x + Math.min(r.width / 2, 40), r.y + r.height / 2];
+          const free = at && el.contains(document.elementFromPoint(...at)) ? String(at) : "";
+          if (free && free === last) return at;
+          last = free;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        return null;
       })()`);
       const click = async (selector) => {
         const at = await center(selector);
