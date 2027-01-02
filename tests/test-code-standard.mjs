@@ -860,15 +860,7 @@ test("экспорт без потребителей в продукте — у�
 // Сверяются имена, как и выше: совпало с чужим — пропускается, нужное лишним не назовут. Старые —
 // числом на файл, только уменьшаются.
 const EXTRA_EXPORTS = new Map(Object.entries({
-  "codex-bridge/app-server-restart.mjs": 3,
-  "codex-bridge/bridge-instance-lease.mjs": 1,
-  "codex-bridge/chat-router-status.mjs": 2,
-  "codex-bridge/group-chat.mjs": 1,
-  "codex-bridge/local-model.mjs": 5,
-  "codex-bridge/ogg-opus.mjs": 1,
-  "codex-bridge/state-file.mjs": 1,
   "codex-bridge/state-safety.mjs": 1,
-  "codex-bridge/telegram-chat-tools.mjs": 5,
   "codex-bridge/telegram-file-reply.mjs": 4,
   "codex-bridge/telegram-receipt-store.mjs": 4,
   "console-core/service/fleet.mjs": 1,
@@ -921,33 +913,21 @@ test("лишний экспорт — убрать слово export или по
 const DIARY_DATE = /(?<![\d.])(?:\d{1,2}\.\d{2}\.20\d\d|20\d\d-\d\d-\d\d)(?![\dT]|\.\d)/;
 const COMMENT_PART = /(?:^|\s)(?:\/\/|#)\s.*|^\s*\/?\*.*/;
 const DIARY_DATES = new Map(Object.entries({
-  // Дата — условие проверки: перевод часов, пропущенный день, день недели.
+  // Дата — пример формата или условие проверки: перевод часов, пропущенный день, день недели.
+  "codex-bridge/schedule-runner.mjs": 1,
+  "panel/agent-panel-timers.ps1": 1,
   "tests/test-cron-schedule.mjs": 2,
   "tests/test-timer-words.mjs": 1,
   "tests/test-usage-limit.mjs": 1,
   "tests/test-web-dash.mjs": 1,
   // Старые.
-  "codex-bridge/app-server-client.mjs": 2,
-  "codex-bridge/bridge-config.mjs": 1,
-  "codex-bridge/bridge-instructions.mjs": 1,
-  "codex-bridge/bridge-util.mjs": 1,
-  "codex-bridge/child-env.mjs": 2,
-  "codex-bridge/input-queue.mjs": 1,
-  "codex-bridge/owner-errors.mjs": 1,
-  "codex-bridge/sandbox-profile.mjs": 1,
-  "codex-bridge/schedule-runner.mjs": 1,
-  "codex-bridge/state-safety.mjs": 1,
-  "codex-bridge/telegram-client.mjs": 1,
-  "codex-bridge/telegram-receipt-store.mjs": 1,
   "console-core/service/restart-policy.mjs": 1,
   "console-core/service/service.mjs": 1,
   "console-core/service/sleep.mjs": 1,
   "desktop/main.mjs": 3,
   "desktop/server-watch.mjs": 1,
   "desktop/tray-menu.mjs": 3,
-  "panel/agent-panel-timers.ps1": 1,
   "panel/wake-agent.ps1": 2,
-  "secretary-bridge/bridge.mjs": 4,
 }));
 
 export const diaryDates = (text) => text.split("\n").filter((line) => DIARY_DATE.test(COMMENT_PART.exec(line)?.[0] ?? "")).length;
