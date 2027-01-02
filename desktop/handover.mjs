@@ -78,7 +78,7 @@ export async function openShellWindow({ program, folder, hidden = false, env = p
   /** Почему вышла: сама программа пишет причину в метку, код выхода о ней не говорит. */
   const why = (failure) => {
     const last = readJsonOrDefault(windowMarkFile(profile));
-    return last?.pid === child.pid && last.failure ? last.failure : failure;
+    return last?.failure && last.pid === child.pid ? last.failure : failure; // программы нет — нет и pid
   };
   const stop = async (failure) => {
     if (!exit) child.kill("SIGKILL");

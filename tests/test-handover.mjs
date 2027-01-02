@@ -63,7 +63,9 @@ test("окна нет: вышла с ошибкой, сказала «broken», 
     }
   }
   assert.deepEqual(await play('mark("login"); stay();', { limitMs: 8_000 }), { failure: { reason: "no window in 8 s: login", kind: "unopened" }, alive: false });
-  assert.equal((await openShellWindow({ program: join(tmpdir(), "liver-no-such-program"), folder: "x" })).kind, "lasting", "программы нет");
+  const absent = await openShellWindow({ program: join(tmpdir(), "liver-no-such-program"), folder: "x" });
+  assert.match(absent.reason, /ENOENT/);
+  assert.equal(absent.kind, "lasting", "программы нет");
 });
 
 test("срок окна: сон компьютера в него не входит", () => {
