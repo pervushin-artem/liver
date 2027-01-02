@@ -63,7 +63,7 @@ function scenario(lang, width) {
       for (const c of document.querySelectorAll(".row.hd > *")) if (visible(c) && c.scrollWidth > c.clientWidth + 1) fail("заголовок колонки обрезан: " + c.innerText);
       // Строка агента: без обрубка id, id — в подсказке; «Модель» — словами.
       if (document.querySelector(".agent-row .nm .id")) fail("в строке агента — обрубок id");
-      // Рядом с именем — только память агента (просьба владельца: видна на главной таблице);
+      // Рядом с именем — только память агента;
       // всё остальное, что не так, — кнопкой в «Действиях».
       if ([...document.querySelectorAll(".agent-row .nm")].some((c) => [...c.children].filter((x) => !x.classList.contains("mem")).length > 1)) fail("рядом с именем агента — лишняя надпись (что не так — кнопкой в «Действиях»)");
       const nm = document.querySelector('.agent-row[data-id="planner"] .nm');

@@ -1388,7 +1388,7 @@ test("остановить Liver: службе уходят «остановит
       }
     }, 50);
     try {
-      // Живой по пульсу планировщик гасится после службы (раньше она подняла бы его снова),
+      // Живой по пульсу планировщик гасится после службы (иначе она подняла бы его снова),
       // и его файл убирается: номер из него не должен достаться никому как «демон».
       const daemonFile = join(env.AGENT_CONSOLE_HOME, "timers", "daemon.json");
       mkdirSync(dirname(daemonFile), { recursive: true });
@@ -1658,7 +1658,7 @@ test("сбой обработчика: ошибка кода — 500 общим�
     assert.equal(refused.json.error, "unknown consoles mode bash");
     assert.equal(logged.length, 2, "отказ на ввод в журнал не пишется");
     assert.equal((await s.get("/api/logs/claude/%E0%A4%A")).status, 404, "битый %-код в пути");
-    // Неожиданное, что раньше уходило 400 «плохой ввод» без строки в журнале: нарушенный assert,
+    // Неожиданное — не 400 «плохой ввод», а строка в журнале: нарушенный assert,
     // внутренняя ошибка Node (ERR_…), брошено не Error, Error без текста, URIError.
     const unexpected = [
       Object.assign(new Error("Expected values to be strictly equal"), { name: "AssertionError", code: "ERR_ASSERTION" }),

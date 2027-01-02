@@ -558,12 +558,11 @@ test("адрес метода Bot API (/bot${токен}) собирает то�
 // --- 8. помощники — в одном месте ------------------------------------------------------------
 
 // Чтение JSON и проба «жив ли процесс» — только в console-core/fsutil.mjs и
-// console-core/platform/processes.mjs (H1, H2 аудита). У прежних 14 копий readJson было
-// четыре смысла под одним именем (BOM снимается или нет, null, запасное значение или
-// исключение), теперь у каждого смысла своё имя: readJsonRequired, readJsonOptional,
-// readJsonOrDefault, readJsonState. Три проверки: объявление с именем копии; помощник, чьё
-// тело — сразу JSON.parse(readFileSync(…)) под любым именем; проба сигналом 0 (kill(pid, 0)).
-// Исключения — списками с причиной, только сокращаются; лишняя запись — тоже красное.
+// console-core/platform/processes.mjs: у чтения JSON четыре смысла (BOM снимается или нет, null,
+// запасное значение или исключение), и у каждого своё имя: readJsonRequired, readJsonOptional,
+// readJsonOrDefault, readJsonState. Три проверки: объявление с именем копии; помощник, чьё тело —
+// сразу JSON.parse(readFileSync(…)) под любым именем; проба сигналом 0 (kill(pid, 0)). Исключения
+// — списками с причиной, только сокращаются; лишняя запись — тоже красное.
 const HELPER_HOMES = { readJson: "console-core/fsutil.mjs", pidAlive: "console-core/platform/processes.mjs" };
 const HELPER_COPIES = [
   { file: "tests/test-workspace-trust.mjs", name: "readJson", why: "тест нарочно разбирает .claude.json без снятия BOM: метка в файле для Claude — тоже провал" },

@@ -423,7 +423,7 @@ test("ускорение CUDA: работает — CUDA0; не видит ус�
 
 test("ускорение CUDA: откат только по причинам CUDA — падения после «готов», нехватка видеопамяти; не занятый порт и не файл модели", { timeout: 120_000 }, async (t) => {
   const cudaRuns = (s) => s.record().map((r) => (/CUDA0/.test(r.argv.join(" ")) ? "cuda" : "vulkan"));
-  // Падает уже после «готов» — три раза за окно, и дальше Vulkan с тем же предупреждением (раньше — выдержка на CUDA без конца).
+  // Падает уже после «готов» — три раза за окно, и дальше Vulkan с тем же предупреждением.
   const flaky = setup(t, { extraEnv: { FAKE_LLAMA_CUDA: "1", FAKE_LLAMA_CUDA_CRASH_MS: "300" } });
   addEngine(flaky, "cuda");
   flaky.writeConfig({ engine: "b1-cuda", fallbackEngine: "b1-vulkan" });

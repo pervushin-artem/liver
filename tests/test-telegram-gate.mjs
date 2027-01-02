@@ -286,7 +286,7 @@ test("адресат по имени и продолжение разговор�
   assert.deepEqual(nameAliases("Тестовый бот Тимур", "Агент 2"), ["тестовый бот тимур", "тимур", "агент 2"], "служебные слова и числа — не имя");
   const to = (text, o) => addressMessage({ message_id: 1, chat: { id: -1, type: "supergroup" }, from: { id: 5 }, text }, "zbot", o).header.addressed_to;
   const names = { me: nameAliases("Тестовый бот Тимур"), others: { kbot: nameAliases("Помощник Мария") } };
-  // «Тимур, …» раньше уходило как everyone, и отвечали оба.
+  // Обращение по имени — только названному, а не everyone: иначе ответят оба.
   assert.equal(to("Тимур, привет", { names }), "me");
   assert.equal(to("передай Тимуру", { names }), "me", "склонение");
   assert.equal(to("Тимуровка — село", { names }), "everyone", "другое слово с тем же началом — не имя");

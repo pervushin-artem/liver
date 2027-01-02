@@ -1,7 +1,6 @@
 // Откуда агент Codex отправляет файлы в Telegram (codex-bridge/agent-send-file.mjs): как у
-// агентов Claude — своя папка outbox и папка проекта (с папкой данных). Раньше мост пускал
-// только outbox, и обложки, сохранённые агентом в папку проекта, не уходили
-// («путь вне разрешённого каталога отправки»).
+// агентов Claude — своя папка outbox и папка проекта (с папкой данных). С одной
+// outbox файл, сохранённый агентом в папку проекта, не ушёл бы.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";

@@ -431,8 +431,8 @@ $claudeBots = @(
     Assert-True 'ответ: скрипт напоминания существует' (Test-Path -LiteralPath $replyScript)
     $timerCommand = Get-AgentTimerCommand $repoRoot (Get-AgentConsoleHome)
     # Путь в команде и в хуке — настоящий файл: разрешение и инструкция на
-    # несуществующий скрипт выглядели бы рабочими, а агент получал бы «нет файла»
-    # (так и было: управляющий символ вместо «\t» в пути, поймано живым прогоном).
+    # несуществующий скрипт выглядели бы рабочими, а агент получал бы «нет файла» (например,
+    # с управляющим символом вместо «\t» в пути).
     foreach ($commandText in @($timerCommand, $hook.command)) {
         $scriptPath = [regex]::Match($commandText, '^node (?:--\S+ )*"([^"]+)"').Groups[1].Value
         Assert-True "таймеры: команда указывает на существующий файл ($(($scriptPath -split '/')[-1]))" ($scriptPath -and ($scriptPath -notmatch '[\x00-\x1f]') -and (Test-Path -LiteralPath $scriptPath))

@@ -238,7 +238,7 @@ test("обзор, «Настройки» и страница агента с к�
 // Список агентов и ящик под ним пришли: по ним сценарии меряют и щёлкают.
 const LIST_READY = '(document.querySelector(".agent-row") && !(document.querySelector(".term-dock")?.hidden ?? true))';
 
-// Окно владельца ~1070 px (раньше список уходил в рамку с ползунком) и окно на половину экрана.
+// Окно владельца ~1070 px и окно на половину экрана.
 for (const width of [1070, 760]) test(`узкое окно ${width} px: список агентов без прокрутки вбок, ящик свёрнут и не укорачивает меню, меню сворачивается кнопкой`, { skip, timeout: 180_000 }, async () => {
   const ids = Array.from({ length: 10 }, (_, i) => `home-agent-${i}`);
   const terminals = fakeTerminals(ids.map((id) => ({ id: `claude-${id}`, kind: "claude", agentId: id, title: `Агент с длинным именем ${id} — Claude Opus` })));
