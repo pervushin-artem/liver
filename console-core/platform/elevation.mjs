@@ -17,9 +17,9 @@
 
 import { createHash } from "node:crypto";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import { windowsProgram } from "./exec-search.mjs"; // и не искать программы в текущей папке
 
@@ -33,8 +33,11 @@ const HIGH_INTEGRITY = 12288;
 export const DECLINED = 1223;
 /** Liver.exe не приняла план (shell/src/platform/tasks.rs). */
 const BAD_PLAN = 2;
-/** Не разрешила система: нет прав; политика; защита приложений; антивирус. */
-const FORBIDDEN = new Set([0x80070005, 0x800704ec, 0x800711c7, 0x800700e1]);
+/**
+ * Не разрешила система: нет прав; политика; защита приложений; антивирус; политика UAC «повышать только подписанные
+ * программы» — на неё Windows отвечает кодом ERROR_DS_REFERRAL.
+ */
+const FORBIDDEN = new Set([0x80070005, 0x800704ec, 0x800711c7, 0x800700e1, 0x8007202b]);
 /** Код выхода Liver.exe — словом для людей: server.elevation.* словаря. Код Windows (HRESULT) — с единицы в старшем бите. */
 const reasonOf = (code) => (code === DECLINED ? "declined" : code === BAD_PLAN ? "plan" : FORBIDDEN.has(code) ? "policy" : code >>> 28 === 8 ? "scheduler" : "failed");
 const codeText = (code) => (code > 0xffff ? `0x${code.toString(16).toUpperCase()}` : String(code));
@@ -122,6 +125,17 @@ export function queryTask(name, { run = spawnSync } = {}) {
 }
 
 /**
+ * Точно ли задачи нет. Код 1 у schtasks — и «нет», и «не прочесть»; с /hresult он отвечает кодом Windows, но о
+ * папке задач, закрытой от этого человека, тоже говорит «нет пути». Поэтому «нет» должен сказать и файл задачи:
+ * чужой и закрытый отвечает отказом в доступе.
+ */
+export function taskAbsent(name, { run = spawnSync, stat = statSync } = {}) {
+  const { status } = run(SCHTASKS(), ["/query", "/tn", name, "/hresult"], { windowsHide: true, timeout: 15_000, stdio: "ignore" });
+  if (status === null || ![0x80070002, 0x80070003].includes(status >>> 0)) return false;
+  try { stat(join(dirname(SCHTASKS()), "Tasks", name)); return false; } catch (error) { return error.code === "ENOENT"; }
+}
+
+/**
  * Метка «программа, запущенная задачей, поднялась» (desktop/main.mjs пишет её первым делом):
  * Планировщик отвечает «запущено» сразу, а процесса может так и не быть (сбой, политика).
  * Во временной папке человека, по имени задачи.
@@ -154,7 +168,9 @@ export function runTask(name, { run = spawnSync } = {}) {
 export function spawnAsync(program, args, { timeout }) {
   return new Promise((done) => {
     let stderr = "";
-    const child = spawn(program, args, { windowsHide: true, timeout, stdio: ["ignore", "ignore", "pipe"] });
+    let child;
+    // Часть отказов Windows (файл — не программа) Node бросает сразу, а не событием.
+    try { child = spawn(program, args, { windowsHide: true, timeout, stdio: ["ignore", "ignore", "pipe"] }); } catch (error) { done({ status: 1, stderr: error.message }); return; }
     child.stderr?.setEncoding("utf8").on("data", (text) => { stderr = (stderr + text).slice(-2000); });
     child.once("error", (error) => done({ status: 1, stderr: error.message }));
     child.once("close", (code) => done({ status: code ?? 1, stderr }));
@@ -177,16 +193,16 @@ export const encodePlan = (plan) => Buffer.from(JSON.stringify(plan), "utf8").to
  * словаря, код и что сказала программа — для журнала.
  * Ответ человека в окне UAC ждут без срока: снятая программа окна не закрыла бы, и «Да» изменило бы задачи без Liver.
  */
-export async function applyTasks({ create = [], remove = [] }, { liver, elevate = false, needsAdmin = false, onStep = () => {}, run = spawnAsync } = {}) {
+export async function applyTasks({ create = [], remove = [] }, { liver, elevate = false, needsAdmin = false, onStep = () => {}, ask = spawnAsync } = {}) {
   const plan = encodePlan({ create, remove });
-  const ask = async (mode, timeout) => {
-    const { status, stderr } = await run(liver, [mode, plan], { timeout });
+  const change = async (mode, timeout) => {
+    const { status, stderr } = await ask(liver, [mode, plan], { timeout });
     return status === 0 ? { ok: true } : { ok: false, reason: reasonOf(status), code: codeText(status), detail: String(stderr ?? "").trim() };
   };
   if (!needsAdmin) {
-    const result = await ask("--tasks", 60_000);
+    const result = await change("--tasks", 60_000);
     if (result.ok || !elevate) return result;
   }
   onStep("answer");
-  return ask("--tasks-as-admin", 0);
+  return change("--tasks-as-admin", 0);
 }
