@@ -18,7 +18,10 @@ const [app, data] = [join(base, "app"), join(base, "data")];
 if (process.argv[2] === "uninstalled") {
   assert.ok(!existsSync(app), "программа осталась");
   assert.ok(existsSync(join(data, "panel")), "данные должны остаться");
-  if (win) assert.ok(!existsSync(join(homedir(), "Desktop", "Liver.lnk")), "ярлык остался");
+  if (win) {
+    assert.ok(!existsSync(join(homedir(), "Desktop", "Liver.lnk")), "ярлык остался");
+    assert.doesNotMatch(execFileSync(join(process.env.SystemRoot, "System32", "schtasks.exe"), ["/query", "/fo", "csv", "/nh"], { windowsHide: true, encoding: "latin1" }), /"\\Liver\\/, "задачи Планировщика остались");
+  }
   console.log("ok: удалено, данные на месте");
   process.exit(0);
 }
@@ -339,5 +342,23 @@ try {
     }
   }
 } finally { git("remote", "set-url", "origin", origin); }
+
+// Права администратора — командой, которую зовёт установщик. Задачи меняет программа окна (Liver.exe): её нет и не
+// скачать — причина словами и ни одной задачи; связь вернулась — докачана. Задачи остаются: убрать их должно удаление.
+if (win) {
+  const { elevationFacts } = await load("console-core/elevation.mjs");
+  const { panelTranslator } = await load("console-core/i18n.mjs");
+  const facts = () => elevationFacts({ appDir: join(app, "desktop") });
+  const ask = (args, more = {}) => spawnSync(process.execPath, [join(app, "install", "elevation.mjs"), ...args], { windowsHide: true, encoding: "utf8", env: { ...process.env, ...more } });
+  rmSync(join(app, "runtime", "shell"), { recursive: true });
+  const offline = ask(["on"], { HTTPS_PROXY: "http://127.0.0.1:9", NO_PROXY: "" });
+  assert.equal(offline.status, 1, offline.stdout);
+  assert.ok(offline.stderr.includes(panelTranslator()("server.elevation.program_download")), offline.stderr);
+  assert.equal(facts().task, null, "программы нет, а задача есть");
+  for (const args of [["on"], ["autostart", "on"]]) { const done = ask(args); assert.equal(done.status, 0, done.stderr); }
+  const { task, logon } = facts();
+  assert.ok(task?.highest && logon?.highest, JSON.stringify({ task, logon }));
+  console.log("ok: права администратора включены, задачи на месте");
+}
 console.log(`ok: ${base}`);
 process.exit(0);
