@@ -310,8 +310,7 @@ if ($DryRun) {
     return
 }
 
-# stderr claude — в launch.log: только
-# там остаётся причина, если сессия падает на старте. Перенаправлен ТОЛЬКО
+# stderr claude — в launch.log: только там остаётся причина, если сессия падает на старте. Перенаправлен ТОЛЬКО
 # stderr: stdout и stdin остаются консолью, TUI не страдает.
 # Две ловушки Windows PowerShell 5.1, обе проверены исполнением:
 # - при $ErrorActionPreference = 'Stop' первая же строка stderr внешней
