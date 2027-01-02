@@ -20,11 +20,12 @@
 
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { availableParallelism, cpus } from "node:os";
-import { join, relative, resolve, sep } from "node:path";
+import { join, resolve } from "node:path";
 
 import { writeFileAtomic } from "./fsutil.mjs";
 import { cudaFor, gpuFree, gpuLoad, pickDevice, sameGpuName } from "./hardware.mjs";
 import { runtimeDir } from "./paths.mjs";
+import { isInside } from "./platform/paths.mjs";
 
 export const GPU_MARKER = "gpu.json";
 export const GPU_FAILED = "gpu-failed.json";
@@ -116,11 +117,6 @@ function readMark(path) {
   try { return JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, "")); } catch { return "broken"; }
 }
 const writeMark = (path, value) => writeFileAtomic(path, `${JSON.stringify(value, null, 2)}\n`);
-
-function isInside(root, path) {
-  const rel = relative(resolve(root), resolve(path));
-  return Boolean(rel) && !rel.startsWith("..") && !rel.includes(`..${sep}`) && !/^[a-zA-Z]:/.test(rel);
-}
 
 /**
  * Что решено о видеокарте (gpu.json): {state: installed|builtin|none|missing|broken, ...}.

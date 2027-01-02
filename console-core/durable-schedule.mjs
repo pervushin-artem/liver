@@ -21,7 +21,7 @@ import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } fr
 import { join } from "node:path";
 
 import { consoleRetryDelayMs } from "./console-retry.mjs";
-import { nextRun } from "./cron-schedule.mjs";
+import { localTimeZone, nextRun } from "./cron-schedule.mjs";
 import { knownEngine } from "./engines.mjs";
 import { readJsonOptional, readJsonRequired, readJsonState, stripBom, writeFileAtomic } from "./fsutil.mjs";
 import { translator } from "./i18n.mjs";
@@ -388,10 +388,6 @@ export function handledInSession(job, processStart) {
 function wakeupDue(job, now) {
   const due = job.DueAt ? time(job.DueAt) : null;
   return due !== null && due <= now;
-}
-
-function localTimeZone() {
-  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; }
 }
 
 /**

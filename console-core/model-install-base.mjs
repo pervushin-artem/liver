@@ -4,7 +4,7 @@
 
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { diskFree } from "./download.mjs";
@@ -90,11 +90,6 @@ export function recommend(hw, catalog = readCatalog()) {
 // --- что стоит ----------------------------------------------------------------------------
 
 export const engineDirName = (build, backend) => `${build}-${backend}`;
-
-export function isInside(root, path) {
-  const rel = relative(resolve(root), resolve(path));
-  return Boolean(rel) && !rel.startsWith("..") && !rel.split(sep).includes("..") && !isAbsolute(rel);
-}
 
 /** Установленные движки (папки с целой отметкой) и состояние каждой модели каталога. Не бросает. */
 export function localModelsStatus({ env = process.env, catalog = readCatalog() } = {}) {

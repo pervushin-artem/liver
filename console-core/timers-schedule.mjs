@@ -2,7 +2,7 @@
 // «закончился», расписание словами. Часть таймеров панели (console-core/timers.mjs —
 // корень, docs/ТАЙМЕРЫ.md).
 
-import { nextRun } from "./cron-schedule.mjs";
+import { localTimeZone, nextRun } from "./cron-schedule.mjs";
 import { TextError } from "./i18n.mjs";
 import { ru } from "./timers-text.mjs";
 
@@ -27,10 +27,6 @@ export function parseEvery(text) {
   }
   if (!total || consumed.replace(/\s/g, "") !== value.replace(/\s/g, "")) throw new TextError("timer.error.bad_interval", { text });
   return total;
-}
-
-function localTimeZone() {
-  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; }
 }
 
 // errorKey — ключ ошибки «<поле>: не дата «{value}»» (timer.error.bad_time и т. п.).

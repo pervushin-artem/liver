@@ -34,6 +34,7 @@ import {
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 import { oneInstallerForAllArches } from "./platform/bundled.mjs";
 import { hasPosixModes, quarantineClearCommand } from "./platform/files.mjs";
+import { isInside } from "./platform/paths.mjs";
 import { libraryPathEnv, systemTar } from "./platform/programs.mjs";
 
 const PARTS_FILE = join(dirname(fileURLToPath(import.meta.url)), "voice-parts.json");
@@ -72,11 +73,6 @@ export function voiceStatus({ env = process.env, dir = runtimeDir("voice", env) 
     if (!isInside(dir, path) || !existsSync(path)) return { state: "broken", dir, reason: "missing", ...info };
   }
   return { state: "installed", dir, ...info, cliPath: cli, modelPath: model, libDir: dirname(cli) };
-}
-
-function isInside(root, path) {
-  const rel = relative(resolve(root), resolve(path));
-  return rel && !rel.startsWith("..") && !rel.includes(`..${sep}`) && !/^[a-zA-Z]:/.test(rel);
 }
 
 export { sha256File };

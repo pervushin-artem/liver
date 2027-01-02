@@ -279,6 +279,11 @@ export function loadConfig(path = configPath()) {
   return normalizeConfig(parsed);
 }
 
+/** Реестр там, где без него обходятся (имена агентов): нет его или не читается — null. */
+export function registryOrNull(env = process.env) {
+  try { return loadConfig(configPath(env)); } catch { return null; }
+}
+
 /** Реестр в полной форме, годный к записи; негодный — исключение со списком проблем. */
 export function checkedConfig(config) {
   const normalized = normalizeConfig(config);

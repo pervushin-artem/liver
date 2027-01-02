@@ -12,6 +12,7 @@ import { readJsonOptional } from "./fsutil.mjs";
 import { TextError } from "./i18n.mjs";
 import { agentStateDir, codexAgentStateDir, codexChannelsRoot, configPath, consoleHome, secretaryRoot } from "./paths.mjs";
 import { canonical, text } from "./guard-store.mjs";
+import { isChatKey } from "./telegram-gate.mjs";
 
 // --- Поверхности доступа агентов -----------------------------------------------
 //
@@ -146,23 +147,22 @@ function meetChatProfiles(approved, current, raw) {
 // chats.json: { "chats": { "grp-123": { "profile": "full" } } }. Охраняется то, что
 // РАСШИРЯЕТ доступ: список чатов с профилем full. Ограниченный профиль — умолчание, и
 // запись «restricted» никому ничего не даёт, поэтому в проекцию не входит.
-const CHAT_KEY_RE = /^(dm|grp)-\d{1,20}$/;
 function projectChatProfiles(raw) {
   const chats = raw?.chats && typeof raw.chats === "object" ? raw.chats : {};
-  return { full: Object.entries(chats).filter(([k, v]) => CHAT_KEY_RE.test(k) && v?.profile === "full").map(([k]) => k).sort() };
+  return { full: Object.entries(chats).filter(([k, v]) => isChatKey(k) && v?.profile === "full").map(([k]) => k).sort() };
 }
 function chatProfileProblems(raw) {
   const problems = [];
   if (raw && typeof raw === "object" && raw.chats !== undefined && (typeof raw.chats !== "object" || Array.isArray(raw.chats))) problems.push(text("guard.shape.chats"));
   for (const [k, v] of Object.entries(raw?.chats && typeof raw.chats === "object" ? raw.chats : {})) {
-    if (!CHAT_KEY_RE.test(k)) problems.push(text("guard.shape.chat_key", { chat: k }));
+    if (!isChatKey(k)) problems.push(text("guard.shape.chat_key", { chat: k }));
     else if (!["full", "restricted"].includes(v?.profile)) problems.push(text("guard.shape.chat_profile", { chat: k }));
   }
   return problems;
 }
 function applyChatProfiles(raw, projection) {
   const chats = raw?.chats && typeof raw.chats === "object" ? raw.chats : {};
-  const kept = Object.fromEntries(Object.entries(chats).filter(([k, v]) => CHAT_KEY_RE.test(k) && v?.profile === "restricted"));
+  const kept = Object.fromEntries(Object.entries(chats).filter(([k, v]) => isChatKey(k) && v?.profile === "restricted"));
   for (const k of projection.full) kept[k] = { profile: "full" };
   return { ...(raw && typeof raw === "object" ? raw : {}), chats: kept };
 }

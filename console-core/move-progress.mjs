@@ -8,10 +8,9 @@
 
 import { join } from "node:path";
 
-import { loadConfig } from "./config.mjs";
 import { readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
 import { pidAlive } from "./platform/processes.mjs";
-import { configPath, consoleHome } from "./paths.mjs";
+import { consoleHome } from "./paths.mjs";
 
 /** Все шаги: страница показывает их подписями disk.layout.step.<шаг>. */
 const MOVE_STEPS = Object.freeze(["waiting", "stopping", "moving", "starting", "restoring", "done", "failed"]);
@@ -46,11 +45,6 @@ export function busyAgents(status, config = null) {
   if (!status?.running) return [];
   const title = agentTitle(config);
   return (status.agents ?? []).filter((a) => BUSY.has(a.state) || (a.chats ?? []).some((c) => BUSY.has(c.state))).map(({ key, name }) => ({ key, name: title(name) }));
-}
-
-/** Реестр для имён; не читается — имена остаются id. */
-export function registryOrNull(env = process.env) {
-  try { return loadConfig(configPath(env)); } catch { return null; }
 }
 
 /** Имя агента для владельца: назначение из реестра («Разработчик»), иначе id. */

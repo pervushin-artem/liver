@@ -20,6 +20,11 @@ const FIELDS = [
 
 export class CronError extends Error {}
 
+/** Часовой пояс машины — там, где у расписания своего нет. */
+export function localTimeZone() {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; }
+}
+
 function parseField(raw, { name, min, max }) {
   const allowed = new Set();
   for (const part of String(raw).split(",")) {

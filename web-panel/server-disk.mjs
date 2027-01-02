@@ -2,10 +2,11 @@
 // (console-core/disk-usage.mjs, install/move-to-projects.mjs).
 
 import { liverDataRoot, projectsRoot, readFleetStatus } from "../console-core/index.mjs";
+import { registryOrNull } from "../console-core/config.mjs";
 import { diskUsage } from "../console-core/disk-usage.mjs";
 import { nodeChildEnv } from "../console-core/platform/programs.mjs";
 import { launchMove, planProjects, readMoveResult } from "../install/move-to-projects.mjs";
-import { busyAgents, moveActive, readMoveProgress, registryOrNull } from "../console-core/move-progress.mjs";
+import { busyAgents, moveActive, readMoveProgress } from "../console-core/move-progress.mjs";
 import { HttpError } from "./server-errors.mjs";
 
 /** Запуск переезда по умолчанию (createPanel, startProjectsMove): отдельным процессом. */

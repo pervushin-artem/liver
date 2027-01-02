@@ -34,13 +34,13 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { engineOfDir, rewriteRecords } from "../console-core/agent-place.mjs";
-import { loadConfig } from "../console-core/config.mjs";
+import { loadConfig, registryOrNull } from "../console-core/config.mjs";
 import { engineIdOf } from "../console-core/engines.mjs";
 import { readJsonOrDefault, readJsonRequired, writeFileAtomic } from "../console-core/fsutil.mjs";
 import { LIVER_MARKER, OUTSIDE_PROJECT, PROJECTS_LAYOUT, configPath, consoleHome, liverDataRoot, secretaryRoot } from "../console-core/paths.mjs";
 import { isPathWithin } from "../console-core/platform/paths.mjs";
 import { pidAlive } from "../console-core/platform/processes.mjs";
-import { busyAgents, registryOrNull, writeMoveProgress } from "../console-core/move-progress.mjs";
+import { busyAgents, writeMoveProgress } from "../console-core/move-progress.mjs";
 import { panelTranslator } from "../console-core/i18n.mjs";
 import { projectsMoveFile as pendingFile, unfinishedMove, unfinishedMoveError } from "../console-core/move-pending.mjs";
 import { undoJournal } from "../console-core/undo-journal.mjs";

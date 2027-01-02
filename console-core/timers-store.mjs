@@ -5,12 +5,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { loadConfig } from "./config.mjs";
+import { registryOrNull } from "./config.mjs";
 import { knownEngine } from "./engines.mjs";
 import { readJsonOrDefault, writeFileAtomic, stripBom } from "./fsutil.mjs";
 import { TextError } from "./i18n.mjs";
 import { isValidId } from "./ids.mjs";
-import { codexChannelsRoot, configPath, stateDirOf } from "./paths.mjs";
+import { codexChannelsRoot, stateDirOf } from "./paths.mjs";
 import { timersFile, withStoreLock as withBaseLock } from "./timers-base.mjs";
 
 const TIMERS_VERSION = 1;
@@ -62,9 +62,6 @@ export function mutate(env, fn) {
 //
 // Таймер ссылается на агента по id: агент реестра любого движка или агент Codex
 // старой схемы (каталог %USERPROFILE%\.codex\channels\<id> с agent.json вне реестра).
-function registryOrNull(env) {
-  try { return loadConfig(configPath(env)); } catch { return null; }
-}
 /** config — уже прочитанный реестр: тому, кто ищет многих агентов за один проход. */
 export function resolveAgent(agentId, env = process.env, { config } = {}) {
   if (!isValidId(agentId)) return null;

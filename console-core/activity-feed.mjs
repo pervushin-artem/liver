@@ -16,7 +16,7 @@
 // Текст модели и людей идёт как есть (обрезанный); всё, что пишет сама панель, — ключами
 // activity.* в locales/<язык>/web.json.
 
-import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 
@@ -24,6 +24,7 @@ import { codexSessionRoots, findCodexRolloutFile, findCodexThreadRollout } from 
 import { chatSessionId, routerChats } from "./chat-transcript.mjs";
 import { chatLogRoot, CHAT_LOG_DIR } from "./chat-log.mjs";
 import { codexLoginRefusal } from "./codex-login.mjs";
+import { sharedSessionId } from "./durable-schedule.mjs";
 import { engineOf } from "./engines.mjs";
 import { stripBom } from "./fsutil.mjs";
 import { isServiceText } from "./service-text.mjs";
@@ -459,14 +460,6 @@ export function activityNow({ entry, states, last = null, chat = null, hint = ""
   if (SLEEPING.has(code) && !state?.fix) return { kind: "sleeping", text: t("activity.now.sleeping"), since };
   if (state?.fix) return { kind: "error", text: `${label}: ${hint || state.hint}`, since };
   return { kind: null, text: label, since };
-}
-
-/** Последний id сессии Claude агента общего режима (session.id каталога) или null. */
-function sharedSessionId(stateDir) {
-  try {
-    const id = readFileSync(join(stateDir, "session.id"), "utf8").trim().toLowerCase();
-    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) ? id : null;
-  } catch { return null; }
 }
 
 /**

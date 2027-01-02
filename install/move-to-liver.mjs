@@ -378,7 +378,8 @@ export async function stopEverything(env, log, saved, { stopPanel = true, progre
   // метки остаются только у тех, кого владелец остановил сам.
   saved.stoppedSecretaries = existsSync(legacy.secretary) ? readdirSync(legacy.secretary).filter((n) => existsSync(join(legacy.secretary, n, "operator-stop.json"))) : [];
   const status = readFleetStatus(env);
-  const { agentTitle, registryOrNull } = await import("../console-core/move-progress.mjs");
+  const { agentTitle } = await import("../console-core/move-progress.mjs");
+  const { registryOrNull } = await import("../console-core/config.mjs");
   const title = agentTitle(registryOrNull(env));
   saved.before = status.agents.map(({ key, name, pid, state }) => ({ key, name: title(name), pid, state }));
   if (status.reason === "unreadable") throw new MoveError("service-unknown", {}, "снимок службы не читается: работает ли она — неизвестно");
