@@ -220,6 +220,15 @@ test("вход в ChatGPT сменился — зовём перезапусти
   assert.equal(item(false, needLogin).fix.action, undefined);
   assert.equal(dash.stateHint(state, registry(true)), restartHint, "страница агента — то же");
   assert.equal(dash.stateHint(state, healthyRegistry("claude")), state.hint);
+  // Подсказка значка состояния — настоящая statusBadge страницы.
+  const source = read("web-panel/public/app-state.js").replaceAll("\r\n", "\n");
+  const from = source.indexOf("function statusBadge(");
+  const page = { state: { agents: [{ key: "codex:x", ...registry(true) }, { key: "codex:y", ...registry(false) }] }, AgentDash: dash,
+    stateOf: (code) => AGENT_STATES.find((s) => s.code === code), h: (_tag, props) => props.title, t: (key) => key };
+  runInNewContext(source.slice(from, source.indexOf("\n}\n", from) + 2), page);
+  assert.equal(page.statusBadge({ key: "codex:x", ...needLogin }), restartHint, "значок не зовёт войти заново");
+  assert.equal(page.statusBadge({ key: "codex:y", ...needLogin }), state.hint);
+  assert.equal(page.statusBadge({ state: "need-login", label: "x" }), state.hint, "чат без своего агента в строке — каталог");
 });
 
 test("колонка таймеров: действующие по сроку, пауза следом, закончившиеся не показываются", () => {

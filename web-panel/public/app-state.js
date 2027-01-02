@@ -214,10 +214,11 @@ function liveText(el, render) {
  */
 function statusBadge(entry, { stale = false } = {}) {
   if (!entry) return h("span", { class: "status st-unknown", title: t("status.no_data_title") }, t("status.no_data"));
-  const state = stateOf(entry.state);
-  const tone = stale ? "unknown" : state?.tone ?? "unknown";
-  const needsHuman = !stale && Boolean(state?.fix);
-  return h("span", { class: `status st-${tone}${needsHuman ? " tag" : ""}`, title: stale ? t("status.stale_title") : state?.hint ?? "" }, entry.label);
+  const known = stateOf(entry.state);
+  const tone = stale ? "unknown" : known?.tone ?? "unknown";
+  const needsHuman = !stale && Boolean(known?.fix);
+  const agent = state?.agents.find((a) => a.key === entry.key);
+  return h("span", { class: `status st-${tone}${needsHuman ? " tag" : ""}`, title: stale ? t("status.stale_title") : AgentDash.stateHint(known, agent) }, entry.label);
 }
 
 // «с 17:48», «с ~17:48» или «с ?» (AgentDash.sinceView) и подсказка к нему.
