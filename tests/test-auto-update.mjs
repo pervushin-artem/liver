@@ -149,6 +149,28 @@ test("установка не закончена: панель доделыва�
   assert.deepEqual(await createAutoUpdater({ env, check: async () => info(), install: async () => assert.fail("установка закончена") }).run(), { skipped: "off" });
 }));
 
+test("включили — проверка и установка сразу; не встало — повторное включение раньше суток не пробует", () => withHome(async (home) => {
+  const applied = [];
+  const { world, auto, view } = serverUpdate(home, async () => info(), { apply: async (target) => { applied.push(target); throw new Error("нет места"); } });
+  const until = async (done) => { for (let i = 0; i < 400 && !(await done()); i++) await new Promise((resolve) => { setTimeout(resolve, 5); }); };
+  assert.deepEqual(auto(false), { auto: false });
+  await view();
+  assert.deepEqual([applied, world.checks], [[], 1], "выключено — ничего, проверку спросила страница");
+  assert.deepEqual(auto(true), { auto: true }, "ответ не ждёт установки");
+  await until(async () => (await view()).autoFailed);
+  assert.deepEqual([applied, world.checks], [[SHA], 2]);
+  auto(false);
+  auto(true);
+  await until(() => world.checks === 3);
+  await view();
+  await new Promise((resolve) => { setTimeout(resolve, 20); });
+  assert.deepEqual([applied, world.checks], [[SHA], 3], "проверили, но сутки не прошли");
+  world.time += 25 * 3600_000;
+  auto(true);
+  await until(() => applied.length === 2);
+  assert.deepEqual(applied, [SHA, SHA]);
+}));
+
 test("обновились кнопкой — начатая установка закончена: при выключенном автообновлении следующее без нажатия не встанет", () => withHome(async (home) => {
   const { installPending, markInstallPending, recordInstallFailure } = await import("../console-core/install-finish.mjs");
   const env = { AGENT_CONSOLE_HOME: home };
@@ -272,7 +294,7 @@ function serverUpdate(home, check, { apply = async () => ({}) } = {}) {
     later: (fn, ms) => { world.armed.push({ fn, ms }); return {}; },
   });
   const call = (method, path, body) => update.routes.find(([m, re]) => m === method && re.test(path))[2](body);
-  return { world, update, view: () => call("GET", "/api/update"), press: () => call("POST", "/api/update/check"), install: (target) => call("POST", "/api/update", { target }) };
+  return { world, update, view: () => call("GET", "/api/update"), press: () => call("POST", "/api/update/check"), auto: (on) => call("PUT", "/api/update/auto", { auto: on }), install: (target) => call("POST", "/api/update", { target }) };
 }
 test("обновление оборвалось: панель говорит об этом словами, пока не нажали «Понятно»", () => withHome(async (home) => {
   const { update, view } = serverUpdate(home, async () => info());

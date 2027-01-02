@@ -72,9 +72,16 @@ export function createUpdate({ env, clock, tr }, { updater, restartAfterUpdate, 
     if (!started || retryTimer) return;
     retryTimer = later(() => {
       retryTimer = null;
-      autoUpdater.run().catch((error) => console.error(`auto-update: ${error?.message ?? error}`));
+      runAutoUpdate();
     }, OFFLINE_TTL_MS);
     retryTimer?.unref?.();
+  }
+  const runAutoUpdate = () => { autoUpdater.run().catch((error) => console.error(`auto-update: ${error?.message ?? error}`)); };
+  /** Переключатель. Включили — проверка и установка сразу, в фоне; пауза после неудачи прежняя (auto-update.mjs). */
+  function setAuto(on) {
+    const auto = autoUpdater.setEnabled(on);
+    if (auto) runAutoUpdate();
+    return { auto };
   }
   function startAutoUpdate() {
     started = true;
@@ -128,7 +135,7 @@ export function createUpdate({ env, clock, tr }, { updater, restartAfterUpdate, 
     ["POST", /^\/api\/update\/check$/, () => updateView(true)],
     ["POST", /^\/api\/update$/, (body) => installUpdate(body?.target)],
     ["POST", /^\/api\/update\/notice\/dismiss$/, () => { autoUpdater.dismiss(); dismissProblems(consoleHome(env)); return { ok: true }; }],
-    ["PUT", /^\/api\/update\/auto$/, (body) => ({ auto: autoUpdater.setEnabled(body?.auto === true) })],
+    ["PUT", /^\/api\/update\/auto$/, (body) => setAuto(body?.auto === true)],
   ];
 
   return { isUpdating: () => updating, restartOnce, startAutoUpdate, routes };
