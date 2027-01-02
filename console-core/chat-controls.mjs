@@ -1,5 +1,5 @@
 // Команды панели чатам («Остановить», «Перезапустить», «Начать заново», «Снять паузу») — файлы
-// chats/<ключ>/control/*.json. Кладут их служба (console-core/service/service.mjs, chatControl) и
+// chats/<ключ>/control/*.json. Кладут их служба (console-core/service/commands.mjs, chatControl) и
 // супервизор Windows (panel/supervisor-actions.ps1, Send-ChatControl), забирают роутер чатов Claude
 // (claude-router/router-queue.mjs) и мост Codex (codex-bridge/chat-sessions.mjs) — этим модулем.
 //

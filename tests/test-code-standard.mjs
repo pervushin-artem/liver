@@ -651,7 +651,6 @@ const SILENT_CATCHES = new Map(Object.entries({
   "codex-bridge/thread-carryover.mjs": 1,
   "console-core/computer-lease.mjs": 1,
   "console-core/hardware.mjs": 1,
-  "console-core/service/service.mjs": 1,
   "console-core/service/sleep.mjs": 1,
   "console-host/start.mjs": 1,
   "desktop/main.mjs": 1,

@@ -6,7 +6,7 @@
 // { id, time, kind, params }. Только дописывание; файл больше HISTORY_MAX_BYTES уходит в
 // <id>.jsonl.1 (прежний .1 пропадает) — на диске не больше двух частей. Пишут его те, кто
 // совершает действие:
-//   - супервизоры — смену состояния (kind state): служба Linux и macOS (service/service.mjs,
+//   - супервизоры — смену состояния (kind state): служба Linux и macOS (service/snapshot.mjs,
 //     createStateRecorder) и супервизор Windows (panel/agent-status.ps1,
 //     Update-AgentHistoryStates) — одинаково, по полю history в console-core/agent-states.json;
 //   - веб-панель — действия пульта, настройки, модель, движок, доступ, роль, токен, создание;

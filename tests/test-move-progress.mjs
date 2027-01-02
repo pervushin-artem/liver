@@ -174,7 +174,7 @@ test("служба не взяла остановку: команда отозв
   // не взятая к отзыву команда уже просрочена, и служба её не исполнит.
   const root = join(import.meta.dirname, "..");
   const psMaxAge = Number(/function Read-PanelCommands\([^)]*\[int\]\$MaxAgeSeconds = (\d+)\)/.exec(readFileSync(join(root, "panel", "agent-status.ps1"), "utf8"))?.[1]);
-  const nodeMaxAge = Number(/const COMMAND_MAX_AGE_MS = ([\d_]+);/.exec(readFileSync(join(root, "console-core", "service", "service.mjs"), "utf8"))?.[1].replace(/_/g, ""));
+  const nodeMaxAge = Number(/const COMMAND_MAX_AGE_MS = ([\d_]+);/.exec(readFileSync(join(root, "console-core", "service", "commands.mjs"), "utf8"))?.[1].replace(/_/g, ""));
   assert.ok(psMaxAge > 0 && nodeMaxAge > 0, "сроки команд найдены в коде");
   assert.ok(QUIT_WAIT_MS >= psMaxAge * 1000 && QUIT_WAIT_MS >= nodeMaxAge, `QUIT_WAIT_MS ${QUIT_WAIT_MS} ≥ срока команды (Windows ${psMaxAge} с, Linux и macOS ${nodeMaxAge} мс)`);
 }));

@@ -400,7 +400,7 @@ export async function stopEverything(env, log, saved, { stopPanel = true, progre
     // назад; взятую — ждёт выхода службы (не дольше exitWaitMs).
     // Отзыв без ответа (quit-no-answer) безопасен, только пока QUIT_WAIT_MS ≥ срока жизни
     // команды у службы — 120 с: MaxAgeSeconds в Read-PanelCommands (panel/agent-status.ps1)
-    // и COMMAND_MAX_AGE_MS в console-core/service/service.mjs. К отзыву не взятая команда уже
+    // и COMMAND_MAX_AGE_MS в console-core/service/commands.mjs. К отзыву не взятая команда уже
     // просрочена: служба, прочитавшая её в тот же миг, отклонит её, а не остановит агентов
     // после того, как переезд откатился. Укоротили ожидание или удлинили срок — отзыв
     // перестаёт быть надёжным.

@@ -93,5 +93,15 @@ export function createAgentProcesses({ env, processes, claimed, log, now, stopMs
     try { await reap(agent); } catch (error) { log(`${agent.key}: уборка процессов: ${error.message}`); }
   }
 
-  return { pidOf, startProcess, stopProcess };
+  /** Когда поднят текущий claude: консоль (claude-shim), а до её отметки — лаунчер. */
+  function processStart(row) {
+    for (const pid of [row.consolePid, row.pid]) {
+      if (!pid) continue;
+      const created = processes.identity(pid)?.created;
+      if (Number.isFinite(created)) return created;
+    }
+    return null;
+  }
+
+  return { pidOf, startProcess, stopProcess, processStart };
 }
