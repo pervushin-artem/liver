@@ -19,12 +19,19 @@
 import { existsSync, rmSync } from "node:fs";
 
 import { readRunAsAdmin, writeRunAsAdmin } from "./i18n.mjs";
-import { VIA_TASK_ARG, applyTasks, elevationSupported, legacyAutostartLink, markStarted, ownToken, queryTask, runTask, taskNames, taskXml, waitStarted } from "./platform/elevation.mjs";
+import { VIA_TASK_ARG, applyTasks, elevationSupported, legacyAutostartLink, markStarted, ownToken, queryTask, runTask, taskNames, waitStarted } from "./platform/elevation.mjs";
+import { taskProgram } from "./task-program.mjs";
 
 export { VIA_TASK_ARG, elevationSupported, runTask };
 
+/** applyTasks с программой, которая это делает; нет её — { ok: false, reason, detail }. */
+async function changeTasks(plan, options) {
+  const { program, ...missing } = await taskProgram();
+  return program ? applyTasks(plan, { ...options, liver: program }) : { ok: false, declined: false, ...missing };
+}
+
 const REAL = {
-  readToken: ownToken, queryTask, runTask, applyTasks, waitStarted,
+  readToken: ownToken, queryTask, runTask, applyTasks: changeTasks, waitStarted,
   legacyLink: (env) => (existsSync(legacyAutostartLink(env)) ? legacyAutostartLink(env) : null), removeFile: (path) => rmSync(path, { force: true }),
 };
 
@@ -127,11 +134,14 @@ export function noteStartedByTask({ appDir, hidden = false, env = process.env, p
  * Задачи для нужного вида: «запуск» всегда, «вход в систему» — если включён автозапуск
  * (иначе она удаляется). highest — с наивысшими правами.
  */
-export function tasksPlan({ names, sid, program, appDir, highest, autostart, describe = (kind) => `Liver (${kind})` }) {
-  const create = [{ name: names.main, xml: taskXml({ sid, program, appDir, highest, description: describe("main") }) }];
-  if (autostart) create.push({ name: names.logon, xml: taskXml({ sid, program, appDir, highest, logon: true, description: describe("logon") }) });
+export function tasksPlan({ names, sid, program, highest, autostart, describe = (kind) => `Liver (${kind})` }) {
+  const task = (kind) => ({ name: names[kind], sid, program, highest, logon: kind === "logon", enabled: true, description: describe(kind) });
+  const create = [task("main"), ...(autostart ? [task("logon")] : [])];
   return { create, remove: autostart ? [] : [names.logon] };
 }
+
+/** Почему не вышло: «Нет» человека, нет программы, которая меняет задачи (task-program.mjs), или её отказ. */
+const refusal = ({ declined, code, reason, detail }) => ({ ok: false, declined, code, reason: declined ? "declined" : reason ?? "failed", ...(detail ? { detail } : {}) });
 
 /** Задачи уже такие, как нужно: менять нечего (и окна UAC не нужно). */
 const alreadyAs = ({ main, logon, token, highest, autostart }) => ours(main, token) && main.highest === highest
@@ -142,7 +152,7 @@ const alreadyAs = ({ main, logon, token, highest, autostart }) => ours(main, tok
  * выключатель. autostart — null: оставить как есть (задача входа или прежний ярлык
  * «Автозагрузки» уже есть — да; ярлык после успеха убирается: он поднял бы панель без прав).
  * Задачи уже такие — их не трогать; выключить, когда задач нет, — только выключатель.
- * → { ok, declined, code, reason }; выключатель меняется, только если задачи встали.
+ * → { ok, declined, code, reason, detail }; выключатель меняется, только если задачи встали.
  * program — electron.exe; appDir — папка desktop/.
  */
 export async function setElevation(on, { appDir, program, env = process.env, platform = process.platform, autostart = null, describe, deps = REAL }) {
@@ -157,11 +167,11 @@ export async function setElevation(on, { appDir, program, env = process.env, pla
   const logon = autostart ?? Boolean(logonTask || legacy);
   const nothing = !on && !main && !logonTask && autostart === null;
   if (!nothing && !alreadyAs({ main, logon: logonTask, token, highest: on, autostart: logon })) {
-    const plan = tasksPlan({ names, sid: token.sid, program, appDir, highest: on, autostart: logon, describe });
+    const plan = tasksPlan({ names, sid: token.sid, program, highest: on, autostart: logon, describe });
     // Наивысшие права без повышенного процесса не дать: сразу окно UAC. Снять их — сначала
     // без него (вдруг Windows разрешит), не вышло — то же окно.
     const result = await deps.applyTasks(plan, { elevate: token.adminCapable, needsAdmin: on && !token.elevated });
-    if (!result.ok) return { ok: false, declined: result.declined, code: result.code, reason: result.declined ? "declined" : "failed" };
+    if (!result.ok) return refusal(result);
     if (legacy && logon) deps.removeFile(legacy);
   }
   writeRunAsAdmin(env, on);
@@ -179,9 +189,9 @@ export async function setAutostartTask(on, { appDir, program, env = process.env,
   const wanted = readRunAsAdmin(env) && token.adminCapable;
   const names = taskNames(appDir, token.sid);
   if (alreadyAs({ main: deps.queryTask(names.main), logon: deps.queryTask(names.logon), token, highest: wanted, autostart: on })) return { ok: true, code: 0 };
-  const plan = tasksPlan({ names, sid: token.sid, program, appDir, highest: wanted, autostart: on, describe });
+  const plan = tasksPlan({ names, sid: token.sid, program, highest: wanted, autostart: on, describe });
   const result = await deps.applyTasks(plan, { elevate: token.adminCapable, needsAdmin: wanted && !token.elevated });
-  return result.ok ? { ok: true, code: 0 } : { ok: false, declined: result.declined, code: result.code, reason: result.declined ? "declined" : "failed" };
+  return result.ok ? { ok: true, code: 0 } : refusal(result);
 }
 
 /** Убрать задачи этой папки этого человека (удаление Liver). */
@@ -191,7 +201,8 @@ export async function removeTasks({ appDir, env = process.env, platform = proces
   if (!token) return { ok: false, reason: "unknown" };
   const names = taskNames(appDir, token.sid);
   if (!deps.queryTask(names.main) && !deps.queryTask(names.logon)) return { ok: true };
-  return await deps.applyTasks({ create: [], remove: [names.main, names.logon] }, { elevate: token.adminCapable, needsAdmin: false });
+  const result = await deps.applyTasks({ create: [], remove: [names.main, names.logon] }, { elevate: token.adminCapable, needsAdmin: false });
+  return result?.ok === false ? refusal(result) : { ok: true };
 }
 
 /** Этот процесс — с правами администратора (Windows; иначе false). */

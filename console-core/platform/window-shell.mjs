@@ -9,11 +9,18 @@ import { promisify } from "node:util";
 import { runsExecutable } from "./desktop.mjs";
 import "./exec-search.mjs"; // не искать программы в текущей папке
 
+/** Имена программы окна на Windows: нынешнее — его показывает окно UAC — и то, что было у номеров до 0.1.2. */
+export const WINDOWS_SHELL_NAMES = Object.freeze(["Liver.exe", "liver-shell.exe"]);
+
 /** Программа окна в папке, куда распакован её архив (tools/build-shell.mjs). */
 export function shellProgramIn(dir, platform = process.platform) {
-  if (platform === "win32") return win32.join(dir, "liver-shell.exe");
+  if (platform === "win32") return win32.join(dir, WINDOWS_SHELL_NAMES[0]);
   return platform === "darwin" ? posix.join(dir, "Liver.app", "Contents", "MacOS", "liver-shell") : posix.join(dir, "liver-shell");
 }
+
+/** Где она бывает в папке любого номера: нынешнее место — первым. */
+export const shellProgramsIn = (dir, platform = process.platform) =>
+  (platform === "win32" ? WINDOWS_SHELL_NAMES.map((name) => win32.join(dir, name)) : [shellProgramIn(dir, platform)]);
 
 /**
  * Окно оболочки этой копии Liver (root) — любого её номера: command — как в listElectronProcesses. Проверка
@@ -25,7 +32,7 @@ export function runsShellWindow(command, root, platform = process.platform) {
   const same = (text) => (platform === "win32" ? text.toLowerCase() : text);
   if (!same(command).startsWith(same(home)) || command.endsWith(" --check")) return false;
   const version = /^\d+\.\d+\.\d+/.exec(command.slice(home.length))?.[0];
-  return Boolean(version) && runsExecutable(command, shellProgramIn(path.join(home, version), platform), platform);
+  return Boolean(version) && shellProgramsIn(path.join(home, version), platform).some((program) => runsExecutable(command, program, platform));
 }
 
 /**

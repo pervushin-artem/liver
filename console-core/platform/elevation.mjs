@@ -16,14 +16,12 @@
 // задачу» — console-core/elevation.mjs.
 
 import { createHash } from "node:crypto";
-import { gzipSync } from "node:zlib";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { windowsProgram } from "./exec-search.mjs"; // и не искать программы в текущей папке
-import { windowsPowerShellEnv } from "../winps.mjs";
 
 /** Папка задач Liver в Планировщике заданий. */
 export const TASK_FOLDER = "\\Liver\\";
@@ -79,56 +77,6 @@ export function readToken({ run = execFileSync } = {}) {
   try {
     return parseToken(run(windowsProgram("whoami.exe"), ["/user", "/groups", "/fo", "csv", "/nh"], { encoding: "latin1", windowsHide: true, timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] }));
   } catch { return null; }
-}
-
-const xmlText = (value) => String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[c]);
-
-function plain(value, what) {
-  if (/[\u0000-\u001f\u007f"]/.test(String(value))) throw new Error(`${what}: управляющий знак или кавычка — задача не создана`);
-  return String(value);
-}
-
-/**
- * Определение задачи (XML Планировщика заданий, схема 1.2).
- * sid — пользователь; program — electron.exe; appDir — папка desktop/; highest — с
- * наивысшими правами (выключатель в «Настройках»); logon — триггер входа этого человека и
- * программа только значком; enabled — false только у проверочной задачи (не сработает).
- * Без предела времени (по умолчанию задача снимается через 72 часа) и с обычным приоритетом
- * (по умолчанию 7 — ниже обычного, его унаследовали бы агенты); копии параллельно: второй
- * запуск значком при открытой программе должен дойти до неё (она покажет окно).
- */
-export function taskXml({ sid, program, appDir, highest, logon = false, enabled = true, description = "Liver" }) {
-  if (!USER_SID.test(String(sid))) throw new Error("no SID");
-  const args = [`"${plain(appDir, "appDir")}"`, ...(logon ? ["--hidden"] : []), VIA_TASK_ARG].join(" ");
-  const flag = (value) => (value ? "true" : "false");
-  return [
-    '<?xml version="1.0" encoding="UTF-16"?>',
-    '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">',
-    `  <RegistrationInfo><Author>Liver</Author><Description>${xmlText(description)}</Description></RegistrationInfo>`,
-    logon ? `  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>${sid}</UserId><Delay>PT5S</Delay></LogonTrigger></Triggers>` : "  <Triggers />",
-    `  <Principals><Principal id="Author"><UserId>${sid}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>${highest ? "HighestAvailable" : "LeastPrivilege"}</RunLevel></Principal></Principals>`,
-    "  <Settings>",
-    "    <MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>",
-    "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
-    "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
-    "    <AllowHardTerminate>true</AllowHardTerminate>",
-    "    <StartWhenAvailable>false</StartWhenAvailable>",
-    "    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>",
-    "    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>",
-    "    <AllowStartOnDemand>true</AllowStartOnDemand>",
-    `    <Enabled>${flag(enabled)}</Enabled>`,
-    "    <Hidden>false</Hidden>",
-    "    <RunOnlyIfIdle>false</RunOnlyIfIdle>",
-    "    <WakeToRun>false</WakeToRun>",
-    "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
-    "    <Priority>4</Priority>",
-    "  </Settings>",
-    '  <Actions Context="Author">',
-    `    <Exec><Command>${xmlText(plain(program, "program"))}</Command><Arguments>${xmlText(args)}</Arguments><WorkingDirectory>${xmlText(appDir)}</WorkingDirectory></Exec>`,
-    "  </Actions>",
-    "</Task>",
-    "",
-  ].join("\r\n");
 }
 
 /**
@@ -195,50 +143,6 @@ export function runTask(name, { run = spawnSync } = {}) {
   return result.status === 0;
 }
 
-const psQuoted = (text) => `'${String(text).replace(/['\u2018\u2019\u201A\u201B]/g, "$&$&")}'`;
-/** Имя задачи в папке Liver: только то, что даёт taskNames (буквы, цифры, дефис). */
-const leafOf = (name) => {
-  const leaf = String(name).startsWith(TASK_FOLDER) ? String(name).slice(TASK_FOLDER.length) : "";
-  if (!/^[A-Za-z0-9-]{1,80}$/.test(leaf)) throw new Error(`task name ${name}`);
-  return leaf;
-};
-
-/**
- * Команда PowerShell, которая создаёт (или заменяет) и удаляет задачи через COM Планировщика
- * заданий. XML — внутри самой команды (сжатый, base64), а не файлом: файл во временной папке
- * человека любая его программа подменила бы, пока он отвечает в окне UAC. Код выхода — 0 или 1.
- */
-export function tasksScript({ create = [], remove = [] }) {
-  const packed = (xml) => gzipSync(Buffer.from(xml, "utf8")).toString("base64");
-  const lines = [
-    "$ErrorActionPreference = 'Stop'",
-    "function Unpack([string]$b) { $z = New-Object IO.Compression.GZipStream((New-Object IO.MemoryStream(,[Convert]::FromBase64String($b))), [IO.Compression.CompressionMode]::Decompress); (New-Object IO.StreamReader($z, [Text.Encoding]::UTF8)).ReadToEnd() }",
-    "try {",
-    "  $s = New-Object -ComObject Schedule.Service; $s.Connect()",
-    `  try { $f = $s.GetFolder(${psQuoted(TASK_FOLDER.slice(0, -1))}) } catch { $f = $s.GetFolder('\\').CreateFolder(${psQuoted(TASK_FOLDER.slice(1, -1))}) }`,
-  ];
-  // 6 — создать или заменить; 3 — маркер вошедшего человека (InteractiveToken).
-  for (const { name, xml } of create) lines.push(`  [void]$f.RegisterTask(${psQuoted(leafOf(name))}, (Unpack '${packed(xml)}'), 6, $null, $null, 3)`);
-  // Удаление: задачи уже нет (0x80070002) — не ошибка.
-  for (const name of remove) lines.push(`  try { $f.DeleteTask(${psQuoted(leafOf(name))}, 0) } catch { if ($_.Exception.HResult -ne -2147024894) { throw } }`);
-  lines.push("  exit 0", "} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }");
-  return lines.join("\n");
-}
-
-/**
- * Та же команда с правами администратора: одно окно UAC на всё. Окно PowerShell скрыто.
- * «Нет» в окне UAC (ERROR_CANCELLED) — код DECLINED, другой сбой запуска — 1.
- */
-export function elevatedScript(inner) {
-  const encoded = Buffer.from(inner, "utf16le").toString("base64");
-  return [
-    "$ErrorActionPreference = 'Stop'",
-    `try { $p = Start-Process -FilePath ${psQuoted(windowsProgram("powershell.exe"))} -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','${encoded}' }`,
-    `catch { $code = 1; $e = $_.Exception; while ($e) { if ($e.NativeErrorCode -eq ${DECLINED}) { $code = ${DECLINED} }; $e = $e.InnerException }; exit $code }`,
-    "exit $p.ExitCode",
-  ].join("\n");
-}
-
 /** Запуск без ожидания цикла событий: окно UAC ждёт человека минутами, сервер панели работает. → { status } */
 export function spawnAsync(program, args, options) {
   return new Promise((done) => {
@@ -249,26 +153,25 @@ export function spawnAsync(program, args, options) {
   });
 }
 
-async function runPowerShell(script, run, timeout) {
-  const encoded = Buffer.from(script, "utf16le").toString("base64");
-  const result = await run(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded], { windowsHide: true, timeout, stdio: "ignore", env: windowsPowerShellEnv() });
-  return result?.status ?? 1;
-}
+/** План для командной строки: JSON в шестнадцатеричной записи — кавычки и пробелы её не разорвут. */
+export const encodePlan = (plan) => Buffer.from(JSON.stringify(plan), "utf8").toString("hex");
 
 /**
- * Привести задачи к нужному виду: create — [{ name, xml }], remove — имена. Сначала без
- * прав администратора (задачу без наивысших прав человек создаёт сам); не вышло и
- * elevate — то же одной командой через окно UAC. → { ok, elevated, declined, code }.
- * Окно UAC ждёт человека до пяти минут; ответ позже применится целиком (XML — в самой команде),
+ * Привести задачи к нужному виду: create — [{ name, sid, program, highest, logon, enabled, description }], remove —
+ * имена. Делает это liver — программа окна (shell/src/platform/tasks.rs): что ещё есть в задаче и что в неё не
+ * пустить, решает она. Сначала без прав администратора (задачу без наивысших прав человек создаёт сам); не вышло и
+ * elevate — то же одним окном UAC. → { ok, elevated, declined, code }.
+ * Окно UAC ждёт человека до пяти минут; ответ позже применится целиком (план — в самой команде),
  * но выключатель панели тогда не записан — «Настройки» покажут, что вышло.
  */
-export async function applyTasks({ create = [], remove = [] }, { elevate = false, needsAdmin = false, run = spawnAsync } = {}) {
-  const script = tasksScript({ create, remove });
+export async function applyTasks({ create = [], remove = [] }, { liver, elevate = false, needsAdmin = false, run = spawnAsync } = {}) {
+  const plan = encodePlan({ create, remove });
+  const ask = async (mode, timeout) => (await run(liver, [mode, plan], { windowsHide: true, timeout, stdio: "ignore" }))?.status ?? 1;
   if (!needsAdmin) {
-    const code = await runPowerShell(script, run, 60_000);
+    const code = await ask("--tasks", 60_000);
     if (code === 0) return { ok: true, elevated: false, declined: false, code };
     if (!elevate) return { ok: false, elevated: false, declined: false, code };
   }
-  const code = await runPowerShell(elevatedScript(script), run, 5 * 60_000);
+  const code = await ask("--tasks-as-admin", 5 * 60_000);
   return { ok: code === 0, elevated: true, declined: code === DECLINED, code };
 }

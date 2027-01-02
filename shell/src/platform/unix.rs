@@ -1,11 +1,16 @@
 //! Общее у Linux и macOS.
 
-use std::ffi::CString;
+use std::ffi::{CString, OsString};
 use std::fs::{File, OpenOptions};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+
+/// Прав администратора у Liver здесь нет, и задач для них тоже.
+pub fn run_tasks(_args: impl Iterator<Item = OsString>) -> Option<i32> {
+    None
+}
 
 /// Здесь система такого разрешения не спрашивает.
 pub fn let_come_forward(_pid: u32) {}
