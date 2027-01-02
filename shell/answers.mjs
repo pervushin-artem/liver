@@ -8,7 +8,7 @@
 //
 // Ответ — { do, ui?, … }:
 //   exit    — эта копия не нужна (отвечает host.mjs);
-//   open    — открыть окно: profile, secret, storeId, window, watch, controlPaths, userAgent, pauseScript, releaseAfterMs;
+//   open    — открыть окно: profile, secret, storeId, window, watch, controlPaths, userAgent, pauseScript, releaseAfterMs, taskbar;
 //   load    — открыть страницу: url, origin;      page — показать свою страницу: html, message;
 //   login   — войти заново (вопрос login);        title — заголовок окна: title;
 //   quit    — закрыть программу;                  none — ничего;
@@ -24,7 +24,7 @@ import { currentVersion } from "../console-core/code-version.mjs";
 import { panelTranslator } from "../console-core/i18n.mjs";
 import { activeStopMark, startTimeInBackground } from "../console-core/panel-stop-mark.mjs";
 import { bundledNode } from "../console-core/platform/bundled.mjs";
-import { PAGE_RELEASE_MS, shellProfileDir } from "../console-core/platform/desktop.mjs";
+import { PAGE_RELEASE_MS, shellProfileDir, taskbarIdentity } from "../console-core/platform/desktop.mjs";
 import { openUrl } from "../console-core/platform/open-url.mjs";
 import { reopenLiver } from "../console-core/reopen-window.mjs";
 import { formatVersion } from "../console-core/version.mjs";
@@ -110,6 +110,7 @@ export function start(_input, { env = process.env, platform = process.platform }
     storeId: createHash("sha256").update(profile).digest("hex").slice(0, 32),
     window: WINDOW, watch: { shownMs: SERVER_PROBE_MS, hiddenMs: SERVER_PROBE_HIDDEN_MS },
     controlPaths: [QUIT_PATH, RELOGIN_PATH, RESTARTED_PATH], userAgent: USER_AGENT_SUFFIX, pauseScript: PAUSE_SCRIPT, releaseAfterMs: PAGE_RELEASE_MS,
+    taskbar: taskbarIdentity(join(program, "desktop"), platform),
     ui: shellUi({ platform }),
   };
 }

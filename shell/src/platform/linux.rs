@@ -21,6 +21,8 @@ const NO_GPU: &str = "WEBKIT_DISABLE_COMPOSITING_MODE";
 pub fn prepare() {
     // SAFETY: зовётся первым делом в main, других потоков ещё нет.
     unsafe { std::env::set_var(NO_GPU, "1") };
+    // Имя, по которому рабочий стол (X11 и Wayland) находит liver.desktop: название и значок окна — оттуда.
+    gtk::glib::set_prgname(Some("liver"));
 }
 
 /// Без экрана (вход по ssh) цикл событий уронил бы программу без объяснений.

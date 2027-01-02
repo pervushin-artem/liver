@@ -4,6 +4,7 @@
 // Electron, и печать PDF (tests/test-platform-desktop.mjs). Сами запросы к системе —
 // desktop-processes.mjs.
 
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join, posix, resolve, win32 } from "node:path";
 
@@ -56,6 +57,17 @@ export function shellProfileDir({ platform = process.platform, env = process.env
 export function launcherKind(platform = process.platform) {
   if (platform === "win32") return "shortcut";
   return platform === "darwin" ? "bundle" : "desktop-entry";
+}
+
+/**
+ * Кто такое окно Liver на панели задач Windows: { id, command, name, icon }; на других системах — null. По id панель
+ * ставит окно, чем бы оно ни рисовалось, к ярлыку Liver (desktop/shortcuts.mjs); command запускает закреплённое окно:
+ * путь своей оболочки меняется с каждым номером. У каждой папки Liver id свой.
+ */
+export function taskbarIdentity(appDir, platform = process.platform) {
+  if (launcherKind(platform) !== "shortcut") return null;
+  const hash = createHash("sha256").update(win32.resolve(appDir).toLowerCase()).digest("hex").slice(0, 10);
+  return { id: `Liver.Panel.${hash}`, command: `"${electronBinary(appDir, platform)}" "${appDir}"`, name: "Liver", icon: `${win32.join(appDir, appIconFile(platform))},0` };
 }
 
 /** Файл значка окна в desktop/: .ico на Windows, .png на остальных. */

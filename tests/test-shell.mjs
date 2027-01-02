@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import { translator } from "../console-core/i18n.mjs";
 import { SERVER_REVIVE_COOLDOWN_MS } from "../desktop/server-watch.mjs";
-import { PAGE_RELEASE_MS } from "../console-core/platform/desktop.mjs";
+import { PAGE_RELEASE_MS, taskbarIdentity } from "../console-core/platform/desktop.mjs";
 import { RELOGIN_MIN_MS, WINDOW, broken, failed, guard, login, navigate, shellUi, start, title } from "../shell/answers.mjs";
 import { PROTOCOL } from "../shell/host.mjs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
@@ -38,6 +38,8 @@ test("запуск: профиль проверочной копии — ряд�
     assert.match(first.secret, /^[0-9a-f]{64}$/);
     assert.match(first.storeId, /^[0-9a-f]{32}$/);
     assert.equal(first.releaseAfterMs, PAGE_RELEASE_MS);
+    assert.deepEqual(first.taskbar, taskbarIdentity(join(ROOT, "desktop")), "имя на панели задач — то же, что у программы Electron");
+    assert.ok(electron.includes("app.setAppUserModelId(taskbar.id)"));
     const second = start({}, { env });
     assert.notEqual(second.secret, first.secret);
     assert.equal(second.storeId, first.storeId, "хранилище страницы у профиля одно");
@@ -131,7 +133,7 @@ test("различия систем в Rust — только в shell/src/platfo
   assert.ok(files.includes("app.rs"), "обход не сломан");
   for (const file of files) for (const line of readFileSync(join(src, file), "utf8").split("\n")) assert.doesNotMatch(line, SYSTEM, file);
   assert.match('#[cfg(target_os = "linux")]', SYSTEM, "негатив-контроль");
-  const exported = (...names) => names.flatMap((name) => [...readFileSync(join(src, "platform", name), "utf8").matchAll(/^pub (?:fn|struct|use .* as) (\w+)/gm)].map((found) => found[1])).sort();
+  const exported = (...names) => names.flatMap((name) => [...readFileSync(join(src, "platform", name), "utf8").matchAll(/^pub (?:fn|struct|type|use .* as) (\w+)/gm)].map((found) => found[1])).sort();
   const windows = exported("windows.rs");
   assert.ok(windows.includes("build"));
   assert.deepEqual(exported("linux.rs", "unix.rs"), windows);

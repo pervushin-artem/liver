@@ -27,6 +27,13 @@ else {
 const icon = { win32: "Liver.lnk", darwin: "Liver.app" }[process.platform] ?? "liver.desktop";
 assert.ok(existsSync(join(homedir(), "Desktop", icon)), `нет ярлыка ${icon}`);
 
+// Программа окна встала вместе с Liver: первое открытие — уже новым окном.
+const { windowShellStatus } = await load("window-shell.mjs");
+const placed = windowShellStatus();
+assert.ok(["ready", "unchecked"].includes(placed.state), JSON.stringify(placed));
+const { readNewWindow } = await load("i18n.mjs");
+assert.equal(readNewWindow(), true);
+
 const out = execFileSync(process.execPath, [join(app, "web-panel", "open.mjs"), "--print-url", "--no-supervisor"], { windowsHide: true, encoding: "utf8", timeout: 90_000 });
 assert.match(out, /http:\/\/127\.0\.0\.1:\d+/);
 assert.ok(readdirSync(join(data, "panel")).length > 0, "панель не пишет в data рядом с программой");

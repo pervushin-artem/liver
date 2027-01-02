@@ -2,7 +2,7 @@
 // окно, второй запуск, передача окна, пропавший сервер, запуск значком. Страница в окне — tests/test-shell-page.mjs.
 // Где идёт и как устроено — tests/helpers/shell-window.mjs.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -15,7 +15,7 @@ import { openShellWindow } from "../desktop/handover.mjs";
 import { PROTOCOL } from "../shell/host.mjs";
 import { cleanEnv } from "./helpers/clean-machine.mjs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
-import { ROOT, SHELL, isProbe, opened, openWindow, pageServer, realPanel, rendererPids, showing, skip, wait } from "./helpers/shell-window.mjs";
+import { ROOT, SHELL, isProbe, logOf, opened, openWindow, pageServer, realPanel, rendererPids, showing, skip, wait } from "./helpers/shell-window.mjs";
 
 /** `liver-shell --check`: код выхода, ответ и что осталось во временной папке. */
 async function check(more = {}) {
@@ -88,6 +88,12 @@ test("настоящая панель: вход, заголовок с верс�
   try {
     await window.seen(opened(origin), { ms: 90_000 });
     assert.match((await window.seen((event) => event.event === "title")).title, /Liver \d+\.\d{4}/, "заголовок — с версией");
+    const log = existsSync(logOf(env.LIVER_TEST_REPORT)) ? readFileSync(logOf(env.LIVER_TEST_REPORT), "utf8") : "";
+    assert.doesNotMatch(log, /^.*taskbar: .*$/m, "окно назвалось панели задач");
+    // По этому имени рабочий стол Linux находит liver.desktop: значок и название окна.
+    if (process.platform === "linux") assert.match(execFileSync("xwininfo", ["-root", "-tree"], { encoding: "utf8", windowsHide: true }), /\("liver" "Liver"\)/);
+    // Без «Правки» в строке меню на macOS нет и Cmd+C, Cmd+V.
+    if (process.platform === "darwin") assert.match(execFileSync("osascript", ["-e", `tell application "System Events" to get name of menu bar items of menu bar 1 of (first process whose unix id is ${window.pid})`], { encoding: "utf8", windowsHide: true }), /, Edit$/m);
     await wait(4000);   // загрузка страницы — разовые запросы
     assert.ok((await during(8000)).length > 0, "видимое окно опрашивает (негатив-контроль счёта)");
     await window.send("close");

@@ -130,10 +130,10 @@ export function writeRunAsAdmin(env, on) {
   return on === true;
 }
 
-// Каким окном открывать Liver (тот же settings.json, поле newWindow): true — своей оболочкой (shell/,
-// desktop/handover.mjs), нет поля — программой на Electron.
+// Каким окном открывать Liver (тот же settings.json, поле newWindow): своей оболочкой (shell/, desktop/handover.mjs),
+// пока человек сам не выбрал в «Настройках» прежнее окно — false.
 export function readNewWindow(env = process.env) {
-  return readSettings(env).newWindow === true;
+  return readSettings(env).newWindow !== false;
 }
 
 export function writeNewWindow(env, on) {

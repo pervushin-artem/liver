@@ -56,6 +56,8 @@
   "open.started_no_supervisor": "Панель запущена без супервизора.",
   "install.desktop.electron": "ставлю Electron (один раз, около 300 МБ)…",
   "install.desktop.done": "готово: {path}",
+  "install.desktop.window": "ставлю программу окна Liver…",
+  "install.desktop.window_later": "программу окна поставить не удалось. Liver откроется прежним окном, а новое поставит сам при запуске. Что ответила система: {reason}",
   "install.desktop.comment": "Панель агентов",
   "install.desktop.closing": "закрываю программу Liver (pid {pids}): её файлы будут заменены или перенесены",
   "install.place.usage": "использование: node install/install.mjs [--to <папка>] [--autostart]",

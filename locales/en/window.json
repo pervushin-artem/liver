@@ -21,7 +21,7 @@
   "settings.window.reason.failed": "the check of the window program ended with an error.",
   "settings.window.reason.absent": "the window program for this version is not on the Liver server yet. The panel will check again within an hour.",
   "settings.window.absent": "The new window program is not installed yet. The panel installs it by itself when it starts.",
-  "settings.window.later": "Saved. It takes effect after you close Liver (the icon near the clock → “Close the app”) and open it again.",
+  "settings.window.later": "The other window is open now. The chosen one appears after you close Liver (the icon near the clock → “Close the app”) and open it again.",
   "settings.window.bad_request": "It is not said which window to open Liver in.",
   "settings.window.reason.window": "it did not open or closed by itself although it passed the check. “Check again” reinstalls the window program, and Liver tries once more."
 }

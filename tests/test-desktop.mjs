@@ -17,7 +17,8 @@ import { SERVER_MISSES, SERVER_PROBE_HIDDEN_MS, SERVER_PROBE_MS, createServerWat
 import {
   QUIT_PATH, RELOGIN_PATH, RESTARTED_PATH, RETRY_URL, appMenuTemplate, contextTemplate, errorPage, externalUrl, isQuitRequest, isReloginRequest, navigationAction, permissionAllowed, trayTemplate,
 } from "../desktop/tray-menu.mjs";
-import { closeDesktopApp, desktopAppPids, electronBinary, launcherPlan } from "../install/install-desktop.mjs";
+import { joinShortcuts } from "../desktop/shortcuts.mjs";
+import { closeDesktopApp, desktopAppPids, electronBinary, installWindow, launcherPlan } from "../install/install-desktop.mjs";
 import { appScripts } from "./helpers/page-scripts.mjs";
 
 const source = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
@@ -156,10 +157,10 @@ test("сессия умерла — программа входит заново
   assert.equal(isReloginRequest(`https://evil.example${RELOGIN_PATH}`, origin), false);
   assert.equal(isReloginRequest(`http://127.0.0.1:9999${RELOGIN_PATH}`, origin), false, "другой порт — не панель");
   const main = source("desktop/main.mjs");
-  assert.match(main, /app\.on\("second-instance", \(_event, argv\) => \{ if \(!argv\.includes\("--hidden"\)\) \{ asked = true; show\(\); \} load\(\); \}\)/, "ярлык «Liver» при открытой программе — свежий вход; копия автозапуска окно не показывает");
+  assert.match(main, /app\.on\("second-instance", [^\n]+\r?\n[^\n]+\r?\n  if \(!argv\.includes\("--hidden"\)\) \{ asked = true; show\(\); \}\r?\n  load\(\);\r?\n\}\)/, "ярлык «Liver» при открытой программе — свежий вход; копия автозапуска окно не показывает");
   // Права администратора на Windows (console-core/elevation.mjs): через задачу — до замка «одна
   // копия» (иначе копия с правами стала бы второй), проверочная копия задачи не трогает.
-  assert.match(main, /const viaTask = process\.argv\.includes\(VIA_TASK_ARG\);\r?\nif \(viaTask && !testReport\) noteStartedByTask\(\{ appDir: here, hidden \}\);\r?\nconst relaunched = !testReport && relaunchThroughTask\(\{ appDir: here, viaTask, hidden, log: [^\n]+\);\r?\nconst primary = !relaunched && app\.requestSingleInstanceLock\(\);\r?\nif \(!primary\) app\.quit\(\);/);
+  assert.match(main, /const viaTask = process\.argv\.includes\(VIA_TASK_ARG\);\r?\nif \(viaTask && !testReport\) noteStartedByTask\(\{ appDir: here, hidden \}\);\r?\nconst relaunched = !testReport && relaunchThroughTask\(\{ appDir: here, viaTask, hidden, log: [^\n]+\);\r?\nconst primary = !relaunched && app\.requestSingleInstanceLock\(\{ testCommand \}\);\r?\nif \(!primary\) app\.quit\(\);/);
   assert.ok(main.indexOf("const testReport") < main.indexOf("const relaunched"));
   assert.match(main, /else if \(action === "relogin"\) relogin\(\);/);
   const app = appCode();
@@ -255,7 +256,10 @@ test("панель открывается только в программе Liv
 
 test("проверочная копия программы на экран не выходит: ни при запуске, ни вторым запуском", () => {
   const main = source("desktop/main.mjs");
-  assert.match(main, /function show\(\) \{\s+if \(!win \|\| testReport\) return;/);
+  assert.match(main, /function show\(\) \{\s+if \(!win \|\| !mayShow\) return;/);
+  assert.ok(main.includes('const mayShow = !testReport || process.env.LIVER_TEST_SHOW === "1";'), "показывают её только нарочно");
+  assert.ok(main.includes('const testCommand = testReport ? process.env.LIVER_TEST_COMMAND || "" : "";'), "команды — только проверочной копии");
+  assert.match(main, /if \(testReport && data\?\.testCommand\)/);
   assert.match(main, /ready-to-show", \(\) => \{ if \(!hidden\) show\(\); \}/, "окно показывает только show()");
   assert.equal((main.match(/win\.show\(\)/g) ?? []).length, 1, "win.show() — только внутри show()");
 });
@@ -336,8 +340,56 @@ test("окно в трее или свёрнуто — страница скры
   assert.match(main, /origin = new URL\(url\)\.origin;\s*if \(pageDeferred\) return;/, "сервер поднимается сразу, страница — нет");
   assert.match(main, /win\.focus\(\);\s*if \(pageDeferred\) \{ pageDeferred = false; load\(\); \}/, "первый показ — вход по свежей ссылке");
   assert.match(main, /win\.on\("close", \(event\) => \{ if \(!quitting\) \{ event\.preventDefault\(\); win\.hide\(\); \} \}\);/, "закрыть окно — убрать в трей (hide): страница становится скрытой");
-  assert.match(main, /const shown = \(\) => Boolean\(testReport\) \|\| Boolean\(win && !win\.isDestroyed\(\) && win\.isVisible\(\) && !win\.isMinimized\(\)\);/);
+  assert.match(main, /const shown = \(\) => !mayShow \|\| Boolean\(win && !win\.isDestroyed\(\) && win\.isVisible\(\) && !win\.isMinimized\(\)\);/);
   assert.match(main, /timer = setTimeout\(probe, probeDelay\(shown\(\)\)\);/, "срок — по тому, видно ли окно");
   assert.match(main, /for \(const event of \["show", "restore"\]\) win\.on\(event, \(\) => \{ probe\(\); \}\);/, "показали — проверка сразу");
   assert.doesNotMatch(main, /setInterval\(/, "в программе нет опросов, которые тикают сами по себе");
+});
+
+test("установщик ставит программу окна сразу; не вышло — говорит почему и установку не валит", async () => {
+  const run = async (result) => {
+    const said = [];
+    let asked = null;
+    const state = await installWindow({ ensure: async (options) => { asked = options; return result; }, log: (line) => said.push(line) });
+    assert.ok(asked.signal instanceof AbortSignal, "срок есть");
+    return [state, said.length, said.at(-1)];
+  };
+  for (const state of ["ready", "unchecked", "unsupported", "busy"]) assert.deepEqual((await run({ state })).slice(0, 2), [state, 1]);
+  const [state, lines, last] = await run({ state: "failed", reason: "download", detail: "ENOTFOUND" });
+  assert.deepEqual([state, lines], ["failed", 2]);
+  assert.ok(last.includes("download: ENOTFOUND"));
+  assert.ok((await run({ state: "cancelled" }))[2].includes("cancelled"));
+});
+
+test("ярлыки Liver на Windows получают имя окна на панели задач: только свои, один раз, сбой не мешает", () => {
+  const desktop = "C:\\Users\\x\\Desktop";
+  const pinned = "C:\\Users\\x\\Roaming\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar";
+  const program = "C:\\Liver\\app\\desktop\\node_modules\\electron\\dist\\electron.exe";
+  const appDir = "C:\\Liver\\app\\desktop";
+  const own = { target: program.toUpperCase(), args: `"${appDir}"`, icon: "i", description: "d" };
+  const links = {
+    [`${desktop}\\Liver.lnk`]: own,
+    [`${desktop}\\Чужая копия.lnk`]: { ...own, args: '"D:\\Liver\\app\\desktop"' },
+    [`${desktop}\\Другое.lnk`]: { target: "C:\\other.exe" },
+    [`${pinned}\\Liver.LNK`]: { ...own, args: appDir },
+  };
+  const written = [];
+  const logged = [];
+  const run = () => joinShortcuts({
+    app: { getPath: (name) => (name === "desktop" ? desktop : "C:\\Users\\x\\Roaming") }, appDir, program, taskbar: { id: "Liver.Panel.1" }, log: (line) => logged.push(line),
+    shell: {
+      readShortcutLink: (path) => { if (!links[path]) throw new Error("не ярлык"); return links[path]; },
+      writeShortcutLink: (path, how, fields) => { written.push([path, how]); links[path] = fields; return true; },
+    },
+    list: (folder) => {
+      if (folder.endsWith("Programs")) throw new Error("закрыта");
+      return [...Object.keys(links).filter((path) => path.startsWith(`${folder}\\`)).map((path) => path.slice(folder.length + 1)), "пустой.lnk", "заметка.txt"];
+    },
+  });
+  const mine = [`${desktop}\\Liver.lnk`, `${pinned}\\Liver.LNK`];
+  assert.deepEqual(run(), mine);
+  assert.deepEqual(written, mine.map((path) => [path, "update"]));
+  assert.deepEqual(links[mine[0]], { ...own, appUserModelId: "Liver.Panel.1" }, "остальное в ярлыке прежнее");
+  assert.deepEqual(run(), [], "второй раз менять нечего");
+  assert.deepEqual(logged, ["shortcuts: закрыта", "shortcuts: закрыта"]);
 });
