@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { mediaLabel } from "./chat-log.mjs";
 import { LEASE_IDLE_MS } from "./computer-lease.mjs";
 import { writeFileAtomic } from "./fsutil.mjs";
-import { isSessionId } from "./id-rules.mjs";
+import { isSessionId } from "./session-id.mjs";
 import { followLog, linesFromEnd } from "./log-file.mjs";
 import { claudeProjectsRoot } from "./session-state.mjs";
 import { createTranscriptFinder } from "./transcript-activity.mjs";

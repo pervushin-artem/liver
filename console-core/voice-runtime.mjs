@@ -34,7 +34,7 @@ import {
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 import { oneInstallerForAllArches } from "./platform/bundled.mjs";
 import { hasPosixModes, quarantineClearCommand } from "./platform/files.mjs";
-import { isInside } from "./platform/paths.mjs";
+import { isInside } from "./platform/inside.mjs";
 import { libraryPathEnv, systemTar } from "./platform/programs.mjs";
 
 const PARTS_FILE = join(dirname(fileURLToPath(import.meta.url)), "voice-parts.json");

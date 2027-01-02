@@ -1,6 +1,6 @@
 // Пути по системам (docs/ПЕРЕНОС.md, «Интерфейс платформы»).
 
-import { isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
+import { join, posix, win32 } from "node:path";
 
 /**
  * Корень ЛОКАЛЬНОГО диска, на котором лежит путь; null — локального диска нет.
@@ -108,12 +108,6 @@ export function pathKey(path, platform = process.platform) {
 export function isPathWithin(child, parent, platform = process.platform) {
   const { sep } = pathsOf(platform);
   return `${pathKey(child, platform)}${sep}`.startsWith(`${pathKey(parent, platform)}${sep}`);
-}
-
-/** Путь строго внутри папки root, не она сама: файлы из отметок и архивов наружу не выводят. */
-export function isInside(root, path) {
-  const rel = relative(resolve(root), resolve(path));
-  return Boolean(rel) && !rel.startsWith("..") && !rel.split(sep).includes("..") && !isAbsolute(rel);
 }
 
 // --- Пути в правилах Claude Code ---------------------------------------------------------

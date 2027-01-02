@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { isClaudeModel } from "./claude-models.mjs";
 import { DEFAULT_CLAUDE_MODEL } from "./config.mjs";
 import { stripBom, writeFileAtomic } from "./fsutil.mjs";
-import { isSessionId } from "./id-rules.mjs";
+import { isSessionId } from "./session-id.mjs";
 import { findTranscript } from "./transcript-activity.mjs";
 
 

@@ -17,7 +17,7 @@ import { isChatKey } from "./telegram-gate.mjs";
 import { chatsDirOf, knownEngine, routerStatusPath } from "./engines.mjs";
 import { codexSessionRoots, findCodexThreadRollout } from "./agent-status.mjs";
 import { readJsonOrDefault } from "./fsutil.mjs";
-import { isSessionId } from "./id-rules.mjs";
+import { isSessionId } from "./session-id.mjs";
 import { findSessionTranscript } from "./transcript-activity.mjs";
 
 const MAX_ENTRIES = 300;            // записей в одном ответе

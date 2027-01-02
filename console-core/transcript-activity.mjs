@@ -18,7 +18,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { isTransientFsError } from "./fsutil.mjs";
-import { isSessionId } from "./id-rules.mjs";
+import { isSessionId } from "./session-id.mjs";
 import { isMain } from "./platform/is-main.mjs";
 import { limitActive, parseUsageLimit } from "./usage-limit.mjs";
 

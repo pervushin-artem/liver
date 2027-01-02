@@ -52,7 +52,7 @@ import { configChanges, createDeepseekSettings } from "./daemon-settings.mjs";
 import { createSpend } from "./daemon-spend.mjs";
 import { createEngine } from "./engine.mjs";
 import {
-  BEAT_MS, TEMPLATES_DIR, appendDaemonLog, claimModelServer, engineFile, modelServerDir, REPLACE_ARG, readConfig, retireModelServer, serverWanted, stateFile, tokenFile,
+  BEAT_MS, LOCAL_ENGINE, TEMPLATES_DIR, appendDaemonLog, claimModelServer, engineFile, modelServerDir, REPLACE_ARG, readConfig, retireModelServer, serverWanted, stateFile, tokenFile,
 } from "./index.mjs";
 
 /** Код этого демона: всё, что он загружает, и шаблоны разговора, которые читает движок. */
@@ -172,7 +172,7 @@ export async function runDaemon({
     const changed = configChanges(daemon.config, next);
     daemon.config = next;
     if (changed.engine) { cuda.reset(); launch.forgetDevices(); }
-    gateways.local.setAgents(agents.forGateway("local"));
+    gateways.local.setAgents(agents.forGateway(LOCAL_ENGINE));
     if (changed.gateway) await gateways.reopenLocal();
     if (finishing) return { stopping: true }; // остановка пришла, пока шлюз открывался заново
     if (next.enabled !== true) { if (wasLocal) await engine.stop().catch(() => { /* уже остановлен */ }); }

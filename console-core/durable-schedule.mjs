@@ -24,7 +24,7 @@ import { consoleRetryDelayMs } from "./console-retry.mjs";
 import { localTimeZone, nextRun } from "./cron-schedule.mjs";
 import { knownEngine } from "./engines.mjs";
 import { readJsonOptional, readJsonRequired, readJsonState, stripBom, writeFileAtomic } from "./fsutil.mjs";
-import { isSessionId } from "./id-rules.mjs";
+import { isSessionId } from "./session-id.mjs";
 import { translator } from "./i18n.mjs";
 import { isMain } from "./platform/is-main.mjs";
 import { createProblemLog } from "./problem-log.mjs";

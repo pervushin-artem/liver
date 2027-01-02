@@ -22,7 +22,7 @@ import { isValidId } from "../ids.mjs";
 import { appendLog } from "../log-file.mjs";
 import { consoleHome, runtimeDir } from "../paths.mjs";
 import { isPaused, readPause } from "../pause-state.mjs";
-import { isInside } from "../platform/paths.mjs";
+import { isInside } from "../platform/inside.mjs";
 import { cudaNeedsLibraryPath } from "../platform/programs.mjs";
 import { beatFresh } from "../timers-base.mjs";
 import { pidAlive, processIdentity } from "../platform/processes.mjs";
@@ -508,6 +508,9 @@ export async function issueAgentKey(agentId, env = process.env, engine = "local"
 
 /** Шлюзы демона — по движку агента: у кого в таблице движков `modelServer` (модель этой машины, DeepSeek). */
 export const GATEWAY_ENGINES = Object.freeze(ENGINES.filter((id) => ENGINE_TABLE[id].modelServer === true));
+/** Чей ключ пускает каждый из двух шлюзов: модель этой машины и облако. */
+export const LOCAL_ENGINE = GATEWAY_ENGINES.find((id) => !cloudEngine(id));
+export const CLOUD_ENGINE = GATEWAY_ENGINES.find(cloudEngine);
 
 /** Отвечает ли модель сейчас — по пульсу демона (daemon.json, status). */
 export const requestsNow = ({ queue, deepseek } = {}) => Boolean(queue?.running || queue?.waiting || deepseek?.running || deepseek?.waiting);

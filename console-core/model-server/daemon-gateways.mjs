@@ -3,6 +3,7 @@
 import { deepseekKeyPath, isPlausibleDeepseekKey, readDeepseekCatalog } from "../deepseek.mjs";
 import { createModelGateway } from "../model-gateway/index.mjs";
 import { fileVersion } from "./daemon-settings.mjs";
+import { CLOUD_ENGINE, LOCAL_ENGINE } from "./index.mjs";
 
 /** Открыть шлюз на прежнем порту, занят — на любом свободном. make(порт) → шлюз. */
 async function listenNear(preferPort, make) {
@@ -28,7 +29,7 @@ export function createGateways(daemon, { enginePort, deepseekKey }) {
 
   async function openLocal(preferPort) {
     local = await listenNear(preferPort, (port) => createModelGateway({
-      port, upstream: `http://127.0.0.1:${enginePort() ?? 9}`, upstreamKey, agents: agents.forGateway("local"),
+      port, upstream: `http://127.0.0.1:${enginePort() ?? 9}`, upstreamKey, agents: agents.forGateway(LOCAL_ENGINE),
       model: daemon.config.modelId, concurrency: daemon.config.parallel, log: logOf("gateway"),
     }));
     if (closed) await closeLocal();
@@ -57,7 +58,7 @@ export function createGateways(daemon, { enginePort, deepseekKey }) {
     if (closed) return;
     const { config } = daemon; // после чтения ключа: оно идёт до минуты
     cloud = await listenNear(preferPort, (port) => createModelGateway({
-      port, upstreamKind: "chat", upstream: config.deepseek.baseUrl ?? catalog.baseUrl, upstreamKey: key, agents: agents.forGateway("deepseek"),
+      port, upstreamKind: "chat", upstream: config.deepseek.baseUrl ?? catalog.baseUrl, upstreamKey: key, agents: agents.forGateway(CLOUD_ENGINE),
       model: config.deepseek.model, concurrency: catalog.concurrency, maxOutputTokens: catalog.maxOutputTokens, maxWaiting: 32,
       cloud: spend.hooks, log: logOf("deepseek"),
     }));
@@ -102,12 +103,12 @@ export function createGateways(daemon, { enginePort, deepseekKey }) {
         return openCloud(port);
       }
       if (keyFileStamp() !== keyStamp) cloud?.setUpstreamKey(await readKey());
-      cloud?.setAgents(agents.forGateway("deepseek"));
+      cloud?.setAgents(agents.forGateway(CLOUD_ENGINE));
     },
     /** Ключи агентов — обоим шлюзам (выдан или отозван). */
     shareAgents() {
-      local.setAgents(agents.forGateway("local"));
-      cloud?.setAgents(agents.forGateway("deepseek"));
+      local.setAgents(agents.forGateway(LOCAL_ENGINE));
+      cloud?.setAgents(agents.forGateway(CLOUD_ENGINE));
     },
     /** Проверка ключа DeepSeek запросом баланса; ключ перечитывается. null — шлюз закрыт. */
     async checkCloud() {

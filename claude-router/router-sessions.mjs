@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 
 import { writeFileAtomic } from "../console-core/fsutil.mjs";
-import { isSessionId } from "../console-core/id-rules.mjs";
+import { isSessionId } from "../console-core/session-id.mjs";
 import { chatIdOfKey } from "../console-core/telegram-gate.mjs";
 import { guardTag } from "../console-core/telegram-content.mjs";
 import { claudeEffortArgs, effortRejected } from "../console-core/claude-models.mjs";

@@ -25,7 +25,7 @@ import { join, resolve } from "node:path";
 import { writeFileAtomic } from "./fsutil.mjs";
 import { cudaFor, gpuFree, gpuLoad, pickDevice, sameGpuName } from "./hardware.mjs";
 import { runtimeDir } from "./paths.mjs";
-import { isInside } from "./platform/paths.mjs";
+import { isInside } from "./platform/inside.mjs";
 
 export const GPU_MARKER = "gpu.json";
 export const GPU_FAILED = "gpu-failed.json";

@@ -4,9 +4,6 @@
 // переводы (i18n.mjs читает словари и страницу панели при загрузке).
 
 const ID_RE =/^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-/** Номер разговора (сессии) Claude или потока Codex — UUID в любом регистре. */
-export const isSessionId = (value) => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(String(value ?? ""));
-
 export const ID_MAX_LENGTH = 64;
 // Имена устройств Windows. Каталог channels\con Node создаёт, а PowerShell 5.1
 // его не видит (Test-Path → False): лаунчер такого агента не поднялся бы.

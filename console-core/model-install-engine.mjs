@@ -12,7 +12,7 @@ import { parseListDevices } from "./hardware.mjs";
 import { ENGINE_MARKER, engineLibraryEnv, enginesRoot, fileStamp, readEngineMarker, verifyEngine } from "./model-server/index.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 import { hasPosixModes, quarantineClearCommand } from "./platform/files.mjs";
-import { isInside } from "./platform/paths.mjs";
+import { isInside } from "./platform/inside.mjs";
 import { systemTar } from "./platform/programs.mjs";
 import { engineDirName, gb, InstallError } from "./model-install-base.mjs";
 

@@ -19,7 +19,7 @@ import { basename, dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 
 import { readJsonOptional, readJsonOrDefault, readJsonRequired, readJsonState, writeFileAtomic } from "../console-core/fsutil.mjs";
-import { isSessionId } from "../console-core/id-rules.mjs";
+import { isSessionId } from "../console-core/session-id.mjs";
 import { isChatKey } from "../console-core/telegram-gate.mjs";
 
 const OWNED_KEEP = 2000;
@@ -121,8 +121,9 @@ export function createChatStore({ stateDir, consoleHome, agentId, onProblem = ()
   function enqueue(key, item) {
     const p = ensure(key, item.chat);
     const name = `${String(item.updateId).padStart(14, "0")}.json`;
-    // Имя, которое очередь не прочитает, — ошибка, а не молчаливая потеря: сообщение
-    // «доставлялось» бы в никуда.
+    // Имя, которое очередь не прочитает, — ошибка, а не молчаливая потеря.
+    // Читать и такие имена нельзя: в старых очередях лежат задания таймеров с длинными
+    // номерами, которые никто не читал, — они выполнились бы все разом.
     if (!QUEUE_NAME.test(name)) throw new Error(`номер сообщения не годится для очереди: ${item.updateId}`);
     const path = join(p.queue, name);
     if (existsSync(path)) return false;
