@@ -693,8 +693,9 @@ try {
                 $refreshAfter = (Get-Date).AddMilliseconds(700)
             }
 
-            # Лежащий с принятой работой: Telegram о ней уже не скажет.
-            try { if (-not (Test-FleetPaused) -and (Invoke-PendingWorkWake (Select-RowsNotHeldByPause $activeRows))) { $refreshAfter = (Get-Date).AddMilliseconds(700) } }
+            # Лежащий с принятой работой: Telegram о ней уже не скажет. Строки — последнего прохода, а не экрана
+            # ($rows): те меняются только вместе с подписью, и замок, давно отпущенный, остался бы в них занятым.
+            try { if (-not (Test-FleetPaused) -and (Invoke-PendingWorkWake (Select-RowsNotHeldByPause (Get-ActiveRows $script:latestRows)))) { $refreshAfter = (Get-Date).AddMilliseconds(700) } }
             catch { $notice = Get-PanelText 'ps.notice.sleep_failed' @{ error = $_.Exception.Message } }
 
             # Расписание. Пересмотр раз в минуту — он читает транскрипты и зовёт node,

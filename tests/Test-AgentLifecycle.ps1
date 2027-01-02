@@ -683,6 +683,10 @@ try {
     Assert-True 'с экраном 100 мс: клавиши не запаздывают' ((Get-SupervisorTickMilliseconds $false) -eq 100)
     $source = Get-SupervisorText $repoRoot
     Assert-True 'цикл спит столько, сколько велит Get-SupervisorTickMilliseconds' ($source -match 'Start-Sleep -Milliseconds \$tickMilliseconds' -and $source -notmatch 'Start-Sleep -Milliseconds 50\s')
+    # Замок в подпись состояния не входит: строки экрана держали бы его занятым, пока у кого-нибудь не сменится состояние.
+    $locked = [pscustomobject]@{ Статус = 'спит'; PID = '-'; Действие = ''; Модель = ''; ВнеВкладки = $false; LockHeld = $true }
+    $freed = $locked.PSObject.Copy(); $freed.LockHeld = $false
+    Assert-True 'принятую работу ищут по строкам последнего прохода, а не экрана' ((Get-StatusSignature @($locked)) -eq (Get-StatusSignature @($freed)) -and $source.Contains('Invoke-PendingWorkWake (Select-RowsNotHeldByPause (Get-ActiveRows $script:latestRows))'))
     Assert-True 'включённые строки считаются один раз на тик' (([regex]::Matches($source, 'Get-ActiveRows \$rows')).Count -eq 1)
     Assert-True 'живой агент есть' (Test-AnyRowOccupied @([pscustomobject]@{ ProcessId = 0 }, [pscustomobject]@{ ProcessId = 7 }))
     Assert-True 'лаунчер ещё держит замок — пересчёт нужен' (Test-AnyRowOccupied @([pscustomobject]@{ ProcessId = 0; LockHeld = $true }))
