@@ -34,6 +34,9 @@
     <div id="usage" class="usage" hidden></div>
   </header>
   <div id="pause-banner" class="pause-banner" role="status" hidden></div>
+  <!-- Страница не получила свой файл и сама не поправится (page-load.js, app.js). Работает и без словаря: сервер
+       вписывает фразы на каждом языке (server-static.mjs). -->
+  <div id="page-lost" class="pause-banner" role="alert" hidden><span data-i18n="common.page_lost"></span><a class="btn" href="/" data-i18n="common.page_reload"></a></div>
   <!-- Разделы — боковым меню со значками. Свернуть до одних значков — кнопкой внизу меню
        (выбор запоминается); в окне до 720 px меню — за кнопкой в шапке. -->
   <aside id="side" class="side">

@@ -7,9 +7,10 @@
 // с пояснением, в CI на Windows он ставится.
 
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { exited, removeTestDir } from "./helpers/cleanup.mjs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -25,6 +26,7 @@ import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const ELECTRON = join(ROOT, "desktop", "node_modules", "electron", "dist", process.platform === "win32" ? "electron.exe" : process.platform === "darwin" ? "Electron.app/Contents/MacOS/Electron" : "electron");
+const DESKTOP = join(ROOT, "desktop");
 const HARNESS = join(ROOT, "tests", "fixtures", "desktop-e2e.cjs");
 // Все страницы панели (маршрутизация — render в web-panel/public/app.js).
 export const ROUTES = ["/", "/projects", "/new-agent", "/privacy", "/disk", "/timers", "/schedule", "/settings"];
@@ -347,11 +349,29 @@ for (const failOnce of ["/api/i18n", "/api/state"]) test(`первый запр�
 });
 
 // Браузер незагруженный скрипт молча пропускает: панель стояла бы наполовину мёртвой.
-for (const failOnce of ["/dash-agent.js", "/app-api.js", "/polls.js", "/style.css"]) test(`страница не получила свой файл (${failOnce}) — перечитывается сама и открывается целиком`, { skip, timeout: 180_000 }, async () => {
+for (const failOnce of ["/dash-agent.js", "/app-api.js", "/polls.js", "/style.css", "/page-load.js"]) test(`страница не получила свой файл (${failOnce}) — перечитывается сама и открывается целиком`, { skip, timeout: 180_000 }, async () => {
   const [page] = await inApp(["/"], { settings: { language: "ru", consoles: "liver" }, failOnce });
   assert.ok(page.reread.some((file) => file.startsWith(failOnce)), JSON.stringify(page.reread));
   assert.deepEqual(page.errors, []);
   assert.ok(page.text.trim().length > 0);
+});
+
+test("файл страницы не прижился и за три перезагрузки: под шапкой — что случилось и «Обновить страницу»", { skip, timeout: 180_000 }, async () => {
+  const afterRoute = `(async () => {${PAGE}
+    const line = document.getElementById("page-lost");
+    const before = line.offsetHeight;
+    sessionStorage.setItem("liver_lost", JSON.stringify({ "/dash.js": 3 }));
+    document.querySelector('script[src="dash.js"]').dispatchEvent(new Event("error"));
+    await until(() => line.offsetHeight > 0, "строка видна");
+    const link = line.querySelector("a");
+    document.querySelector("main").replaceChildren(JSON.stringify({ before, text: line.innerText, href: link.pathname, width: link.offsetWidth }));
+  })()`;
+  const [page] = await inApp(["/privacy"], { settings: { language: "ru", consoles: "liver" }, afterRoute });
+  assert.deepEqual(page.errors, ["/dash.js: not loaded after 3 reloads"]);
+  const { before, text, href, width } = JSON.parse(page.text);
+  assert.deepEqual([before, href, width > 0], [0, "/", true]);
+  const t = translator("ru");
+  assert.ok(text.includes(t("common.page_lost")) && text.includes(t("common.page_reload")) && !text.includes(translator("en")("common.page_lost")), text);
 });
 
 test("первые данные не приходят: человеку — понятная фраза, без словаря — на обоих языках; повтор её не перерисовывает", { skip, timeout: 180_000 }, async () => {
@@ -394,12 +414,10 @@ async function waitFor(check, what, ms = 60_000) {
   assert.fail(`не дождались: ${typeof what === "function" ? what() : what}`);
 }
 
-test("программа Liver входит заново сама: после ошибки — вторым запуском, после перезапуска сервера — по ответу 401", { skip, timeout: 240_000 }, async () => {
-  const { spawn } = await import("node:child_process");
-  const { createServer } = await import("node:http");
+/** Временные данные программы и её отчёт; панель — на порту port. open() — запустить программу, close() — убрать всё. */
+function liverProgram(port) {
   const home = mkdtempSync(join(tmpdir(), "ac-e2e-app-"));
-  const panelHome = join(home, "panel");
-  const report = join(home, "report.jsonl");
+  const panelHome = join(home, "panel"), report = join(home, "report.jsonl"), secret = "e2e-app-secret-0123456789abcdef";
   // Профиль и данные — временные (tests/helpers/clean-machine.mjs): программа не видит папки Liver
   // и аккаунтов этого компьютера, как на машине CI.
   const env = { ...cleanEnv(home), LIVER_NODE: process.execPath, LIVER_TEST_REPORT: report };
@@ -408,45 +426,89 @@ test("программа Liver входит заново сама: после о
   const fakeService = () => writeFileSync(join(panelHome, "runtime", "status.json"), JSON.stringify({ version: 1, supervisor: { pid: process.pid, mode: "headless", startedAt: new Date().toISOString() }, writtenAt: new Date().toISOString(), agents: [] }));
   fakeService();
   const serviceTimer = setInterval(fakeService, 5000);
-  const secret = "e2e-app-secret-0123456789abcdef";
-  // Порт сначала занят чужим: панель «не открылась» — программа показывает страницу ошибки.
-  const foreign = createServer((_req, res) => { res.writeHead(200, { "Content-Type": "application/json" }); res.end("{}"); });
-  await new Promise((r) => foreign.listen(0, "127.0.0.1", r));
-  const port = foreign.address().port;
   writeFileSync(join(panelHome, "web-panel.json"), JSON.stringify({ port, secret }));
   const events = () => (existsSync(report) ? readFileSync(report, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
-  const count = (event, url) => events().filter((e) => e.event === event && (!url || e.url === url)).length;
-  // Отказ говорит, на чём остановилась программа: её события, мс от первого.
-  const trail = (what) => () => `${what}; события программы: ${events().map(({ at, event, ...rest }) => `${at - events()[0].at} ${event}${Object.keys(rest).length ? ` ${JSON.stringify(rest)}` : ""}`).join(" | ") || "нет"}`;
+  let app = null;
+  return {
+    events,
+    count: (event, url) => events().filter((e) => e.event === event && (!url || e.url === url)).length,
+    // Отказ говорит, на чём остановилась программа: её события, мс от первого.
+    trail: (what) => () => `${what}; события программы: ${events().map(({ at, event, ...rest }) => `${at - events()[0].at} ${event}${Object.keys(rest).length ? ` ${JSON.stringify(rest)}` : ""}`).join(" | ") || "нет"}`,
+    serve: () => startServer({ env, port, secret, ...cleanPanelOptions(), startSupervisor: async () => {} }),
+    open() { app = spawn(ELECTRON, [DESKTOP, "--hidden"], { windowsHide: true, env, stdio: "ignore" }); },
+    /** Ярлык «Liver» ещё раз: вторая копия не запускается, первая входит заново. */
+    async openAgain() { const second = spawn(ELECTRON, [DESKTOP], { windowsHide: true, env, stdio: "ignore" }); await new Promise((r) => second.once("exit", r)); },
+    async close() { clearInterval(serviceTimer); app?.kill(); if (app) await exited(app); removeTestDir(home); },
+  };
+}
+const closeServer = async (server) => { server.server.closeAllConnections(); await new Promise((r) => server.server.close(r)); };
+/** Занять свободный порт. */
+async function portHolder() {
+  const holder = createServer((_req, res) => { res.writeHead(200, { "Content-Type": "application/json" }); res.end("{}"); });
+  await new Promise((r) => holder.listen(0, "127.0.0.1", r));
+  return holder;
+}
+
+test("страница без своего кода и без сессии: программа входит заново по просьбе page-load.js", { skip, timeout: 240_000 }, async () => {
+  const holder = await portHolder();
+  const { port } = holder.address();
+  await new Promise((r) => holder.close(r));
+  const { events, count, trail, serve, open, close } = liverProgram(port);
   const panelUrl = `http://127.0.0.1:${port}/`;
-  const desktop = join(ROOT, "desktop");
   let server = null;
-  const app = spawn(ELECTRON, [desktop, "--hidden"], { windowsHide: true, env, stdio: "ignore" });
   try {
+    server = await serve();
+    // app-api.js не отдаётся, и просить о входе, кроме page-load.js, некому; потом сервер забывает и сессию.
+    let lost = true, expired = false;
+    const [handle] = server.server.listeners("request");
+    server.server.removeListener("request", handle);
+    server.server.on("request", (request, response) => {
+      const { pathname } = new URL(request.url, panelUrl);
+      if (pathname === "/login" && expired) lost = expired = false;
+      if (lost && !expired && pathname === "/app-api.js") { response.writeHead(500); response.end(); return; }
+      if (expired) delete request.headers.cookie;
+      handle(request, response);
+    });
+    open();
+    await waitFor(() => count("load", panelUrl) >= 1, trail("первый вход"));
+    await sleep(11_000);   // раньше программа сочла бы просьбу отказом во входе (RELOGIN_MIN_MS)
+    assert.equal(count("relogin"), 0, "пока сервер знает сессию, просить не о чем");
+    expired = true;
+    await waitFor(() => count("relogin") >= 1 && count("login") >= 2 && count("load", panelUrl) >= 2, trail("вход заново"));
+    assert.deepEqual([count("error"), count("relogin"), lost], [0, 1, false], trail("без ошибок, одной просьбой")());
+  } finally {
+    await close();
+    if (server) await closeServer(server);
+  }
+});
+
+test("программа Liver входит заново сама: после ошибки — вторым запуском, после перезапуска сервера — по ответу 401", { skip, timeout: 240_000 }, async () => {
+  // Порт сначала занят чужим: панель «не открылась» — программа показывает страницу ошибки.
+  const foreign = await portHolder();
+  const { port } = foreign.address();
+  const { events, count, trail, serve, open, openAgain, close } = liverProgram(port);
+  const panelUrl = `http://127.0.0.1:${port}/`;
+  let server = null;
+  try {
+    open();
     await waitFor(() => count("load", "data:") >= 1, trail("страница ошибки"));
     assert.match(events().find((e) => e.event === "error").message, new RegExp(`${port}`), "в ошибке — порт и что не так");
     await new Promise((r) => foreign.close(r));
-    server = await startServer({ env, port, secret, ...cleanPanelOptions(), startSupervisor: async () => {} });
-    // Ярлык «Liver» ещё раз: вторая копия не запускается, первая входит заново.
-    const second = spawn(ELECTRON, [desktop], { windowsHide: true, env, stdio: "ignore" });
-    await new Promise((r) => second.once("exit", r));
+    server = await serve();
+    await openAgain();
     await waitFor(() => count("login") >= 1 && count("load", panelUrl) >= 1, trail("вход после второго запуска"));
     // Сервер перезапущен (обновление, сбой): прежней сессии он не знает, страница получает 401.
     await sleep(11_000);   // раньше программа сочла бы это отказом во входе (RELOGIN_MIN_MS)
-    server.server.closeAllConnections();
-    await new Promise((r) => server.server.close(r));
-    server = await startServer({ env, port, secret, ...cleanPanelOptions(), startSupervisor: async () => {} });
+    await closeServer(server);
+    server = await serve();
     await waitFor(() => count("relogin") >= 1 && count("login") >= 2 && count("load", panelUrl) >= 2, trail("вход заново после 401"));
     assert.equal(count("error"), 1, "после первой ошибки — без ошибок");
     // Заголовок окна самой программы — с версией и на странице ошибки, и на панели.
     const titles = events().filter((e) => e.event === "title").map((e) => e.title);
     assert.ok(titles.length >= 2 && titles.every((x) => x === `Liver ${formatVersion(currentVersion(ROOT))}`), `заголовки окна: ${titles.join(" | ")}`);
   } finally {
-    clearInterval(serviceTimer);
-    app.kill();
-    if (server) { server.server.closeAllConnections(); await new Promise((r) => server.server.close(r)); }
+    await close();
+    if (server) await closeServer(server);
     if (foreign.listening) await new Promise((r) => foreign.close(r));
-    await exited(app);
-    removeTestDir(home);
   }
 });

@@ -10,13 +10,15 @@ const read = (name) => readFileSync(new URL(`../web-panel/public/${name}`, impor
 const ORIGIN = "http://127.0.0.1:1";
 
 /** Страница: answers — статусы ответов сервера по очереди (последний повторяется, 0 — сервера нет); store — её sessionStorage. */
-function open({ app = true, answers = [200], store = new Map(), held = () => "" } = {}) {
-  const on = {}, timers = [], went = [], said = [];
+function open({ app = true, answers = [200], store = new Map(), held = () => "", reading = false } = {}) {
+  const on = {}, timers = [], went = [], said = [], banner = { hidden: true };
   let asked = 0;
   class Script { constructor(src) { this.src = src; } }
   const page = createContext({
     navigator: { userAgent: app ? "Mozilla/5.0 Electron/40" : "Mozilla/5.0" }, URL, HTMLScriptElement: Script, HTMLLinkElement: class {},
     console: { error: (text) => said.push(text) },
+    document: { readyState: reading ? "loading" : "complete", getElementById: (id) => (reading ? null : id === "page-lost" ? banner : null),
+      addEventListener: (type, run) => { on[type] = () => { reading = false; run(); }; } },
     location: { assign: (url) => went.push(url), reload: () => went.push("reload") },
     sessionStorage: { getItem: (key) => store.get(key) ?? null, setItem: (key, value) => store.set(key, value), removeItem: (key) => store.delete(key) },
     setTimeout: (run, ms) => timers.push({ run, ms }), addEventListener: (type, run) => { on[type] = run; },
@@ -26,7 +28,7 @@ function open({ app = true, answers = [200], store = new Map(), held = () => "" 
   page.window = page;
   runInContext(read("page-load.js"), page);
   return {
-    went, said, asked: () => asked, waiting: () => timers.length, relogin: () => runInContext("relogin()", page),
+    went, said, drawn: () => on.DOMContentLoaded(), tells: () => !banner.hidden, asked: () => asked, waiting: () => timers.length, relogin: () => runInContext("relogin()", page),
     lose: (name) => on.error({ target: new Script(`${ORIGIN}/${name}`) }), loaded: () => on.load(),
     /** Дождаться следующей попытки; → сколько её ждали. */
     async step() { const { run, ms } = timers.shift(); await run(); return ms; },
@@ -95,18 +97,23 @@ test("файл не приживается — три перезагрузки, 
   assert.deepEqual(waits, [1000, 2000, 4000], "каждый раз ждёт дольше");
   const tired = open({ store });
   tired.lose("dash.js"); tired.loaded();
-  assert.deepEqual([tired.waiting(), tired.said.length], [0, 1]);
+  assert.deepEqual([tired.waiting(), tired.said.length, tired.tells()], [0, 1, true], "и человек это видит");
+  const early = open({ store, reading: true });
+  early.lose("dash.js");
+  assert.equal(early.tells(), false, "строки на странице ещё нет");
+  early.drawn();
+  assert.equal(early.tells(), true);
   tired.lose("app.js");
   assert.equal(tired.waiting(), 1);
   open({ store }).loaded();
   const fresh = open({ store });
   fresh.lose("dash.js");
-  assert.equal(fresh.waiting(), 1);
+  assert.deepEqual([fresh.waiting(), fresh.tells()], [1, false]);
 });
 
 test("такого файла нет — сервер не спрашивают бесконечно", async () => {
   const page = open({ answers: [404] });
   page.lose("gone.js");
   while (page.waiting()) await page.step();
-  assert.deepEqual([page.asked(), page.went, page.said.length], [6, [], 1]);
+  assert.deepEqual([page.asked(), page.went, page.said.length, page.tells()], [6, [], 1, true]);
 });

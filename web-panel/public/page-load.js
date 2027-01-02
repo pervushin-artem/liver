@@ -5,7 +5,7 @@
 // слова почему. Случается и без перезапуска сервера: занятой Windows не хватает места для нового
 // соединения (ERR_NO_BUFFER_SPACE). Перечитывается, только когда потерянный файл снова отдают и на странице
 // нет незаконченного (unfinished.js); файл так и не прижился за RELOADS перезагрузок или его нет совсем —
-// страница остаётся как есть: перезагрузка по кругу ничего бы не дала.
+// страница остаётся как есть и говорит об этом (#page-lost): перезагрузка по кругу ничего бы не дала.
 "use strict";
 
 // Страница открыта в программе Liver (desktop/main.mjs), а не в браузере. Переходы на
@@ -26,6 +26,15 @@ function relogin() {
   location.assign("/liver-relogin");
 }
 
+/**
+ * Страница осталась без своего файла насовсем: строка под шапкой со ссылкой «Обновить страницу». Фразы вписал
+ * сервер на всех языках (server-static.mjs), словарь, если придёт, оставит свой язык.
+ */
+function showPageLost() {
+  const show = () => { document.getElementById("page-lost").hidden = false; };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", show); else show();
+}
+
 (function () {
   const FIRST_MS = 1000;
   const LONGEST_MS = 15_000;
@@ -43,10 +52,12 @@ function relogin() {
   const held = () => Boolean(window.LiverUnfinished?.held());
   function reloads() { try { return JSON.parse(sessionStorage.getItem(KEY)) ?? {}; } catch { return {}; } } // испорчено — счёт заново
 
+  function giveUp(why) { console.error(why); showPageLost(); }
+
   function lost(url) {
     const file = new URL(url).pathname;
     const done = reloads()[file] ?? 0;
-    if (done >= RELOADS) { console.error(`${file}: not loaded after ${done} reloads`); return; }
+    if (done >= RELOADS) { giveUp(`${file}: not loaded after ${done} reloads`); return; }
     let tries = done;
     let missing = 0;
     const wait = () => later(Math.min(FIRST_MS * 2 ** tries++, LONGEST_MS), again);
@@ -67,7 +78,7 @@ function relogin() {
         return;
       }
       missing = status === 404 ? missing + 1 : 0;
-      if (missing >= MISSING) { console.error(`${file}: no such file on the server`); return; }
+      if (missing >= MISSING) { giveUp(`${file}: no such file on the server`); return; }
       wait();
     }
     wait();

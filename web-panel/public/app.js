@@ -265,11 +265,34 @@ async function firstData() {
   }
 }
 
+/** sessionStorage: из-за page-load.js страница уже перечитана. */
+const REREAD_KEY = "liver_page_load_lost";
+/**
+ * Потерян сам page-load.js — он за собой не присмотрит, а без него нет и входа заново. Файл снова отдают —
+ * страница перечитывается, один раз; не помогло или его нет — об этом говорит #page-lost.
+ */
+async function rereadWithoutPageLoad() {
+  if (!sessionStorage.getItem(REREAD_KEY)) {
+    showStartError(new Error("page-load.js"));
+    for (;;) {
+      const { status = 0 } = await fetch("page-load.js", { credentials: "same-origin" }).catch(() => ({})); // сервера ещё нет
+      if (status === 200) { sessionStorage.setItem(REREAD_KEY, "1"); location.reload(); return; }
+      // Сессии нет: программа войдёт заново, браузеру сервер на любой адрес ответит страницей входа.
+      if (status === 401) { location.assign("/liver-relogin"); return; }
+      if (status === 404) break;
+      await new Promise((again) => setTimeout(again, START_RETRY_MS));
+    }
+  }
+  $view.replaceChildren();
+  document.getElementById("page-lost").hidden = false;
+}
+
 (async () => {
   try {
+    if (typeof relogin !== "function") { await rereadWithoutPageLoad(); return; }
+    sessionStorage.removeItem(REREAD_KEY);
     // Без учёта незаконченного панель не работает, и держать её нечему: программа войдёт заново.
     if (!window.LiverUnfinished) { showStartError(new Error("unfinished.js")); return; }
-    if (typeof relogin !== "function") { showStartError(new Error("page-load.js")); return; }
     // Без токена страницы (окно перезагрузили, вкладку открыли руками) программа входит
     // заново сама; браузер уходит на страницу «нужен вход» сервера.
     if (!csrf) { relogin(); return; }

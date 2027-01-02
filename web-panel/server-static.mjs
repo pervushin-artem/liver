@@ -25,6 +25,9 @@ const SIGNIN_STYLE = "body{margin:0;font:15px/1.5 system-ui,-apple-system,'Segoe
 /** Фраза «панель не ответила» на каждом языке словаря — странице, которая сам словарь не получила (app.js). */
 const startFailed = () => availableLanguages().map(({ id }) => { const tr = translator(id); return `<p lang="${escapeHtml(id)}">${escapeHtml(tr("common.start_failed"))}</p>`; }).join("");
 
+/** То же для строки «загрузилась не вся» (#page-lost): фразу на языке панели потом поставит словарь. */
+const everyLanguage = (key) => availableLanguages().map(({ id }) => `<span lang="${escapeHtml(id)}">${escapeHtml(translator(id)(key))}</span>`).join(" · ");
+
 /** assets — файлы страницы той же версии, что сервер (build-stamp.mjs readAssets). */
 export function createStatic({ env, tr, assets }) {
   function sendSignin(res, status, reasonKey = null) {
@@ -62,6 +65,7 @@ export function createStatic({ env, tr, assets }) {
       const page = body.toString("utf8").replace('<meta name="style-nonce" content="">', `<meta name="style-nonce" content="${nonce}">`)
         .replace("<title>Liver</title>", `<title>Liver ${formatVersion(RUNNING_VERSION)}</title>`)
         .replace('<template id="start-failed"></template>', () => `<template id="start-failed">${startFailed()}</template>`)
+        .replace(/(data-i18n="(common\.page_(?:lost|reload))">)(?=<)/g, (_all, tag, key) => `${tag}${everyLanguage(key)}`)
         .replace('<template id="window-view"></template>', () => `<template id="window-view">${escapeHtml(JSON.stringify({ view: readWindowView(env), keep: readNewWindow(env) }))}</template>`);
       const csp = securityHeaders["Content-Security-Policy"].replace("style-src 'self'", `style-src 'self' 'nonce-${nonce}'`);
       res.writeHead(200, { "Content-Type": TYPES[".html"], "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", ...securityHeaders, "Content-Security-Policy": csp });
