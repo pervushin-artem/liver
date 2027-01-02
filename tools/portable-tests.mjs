@@ -34,11 +34,15 @@ export function skippedCount(output) {
   return Number(/^(?:#|ℹ) skipped (\d+)\s*$/m.exec(String(output))?.[1] ?? 0);
 }
 
-/** Отказы файла для журнала прогона: блоки «not ok» целиком — по обрезанной ошибке причины не видно. */
+/**
+ * Отказы файла для журнала прогона: блоки «not ok» целиком — по обрезанной ошибке причины не видно. Блоков нет
+ * (файл упал сам или снят по сроку) — конец вывода: на чём он встал.
+ */
 export function failureText(output, limit = 200) {
   const blocks = [...String(output).matchAll(/^[ ]*not ok [^]*?^[ ]*\.\.\.[ ]*\r?$/gm)].map((found) => found[0]);
   const rest = String(output).split("\n").filter((line) => /предел времени|\[sandbox\]/.test(line));
-  const lines = (blocks.length ? [...blocks, ...rest].join("\n") : String(output)).split("\n");
+  const lines = (blocks.length ? [...blocks, ...rest].join("\n") : String(output).trimEnd()).split("\n");
+  if (!blocks.length) return [...(lines.length > limit ? [`… пропущено строк: ${lines.length - limit}`] : []), ...lines.slice(-limit)].join("\n");
   return [...lines.slice(0, limit), ...(lines.length > limit ? [`… ещё строк: ${lines.length - limit}`] : [])].join("\n");
 }
 

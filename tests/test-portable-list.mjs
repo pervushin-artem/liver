@@ -33,7 +33,9 @@ test("отказ в журнале прогона — с причиной цел
   const output = "ok 1 - a\n  ---\n  ...\nnot ok 2 - b\n  ---\n  error: |-\n    не дождались: демон\n    журнала нет\n  ...\nok 3 - c\n[sandbox] x\n";
   assert.equal(failureText(output), "not ok 2 - b\n  ---\n  error: |-\n    не дождались: демон\n    журнала нет\n  ...\n[sandbox] x");
   assert.equal(failureText("SyntaxError"), "SyntaxError");
-  assert.match(failureText("а\n".repeat(500)), /… ещё строк: 301$/);
+  assert.match(failureText(`not ok 1 - a\n${"  б\n".repeat(500)}  ...\n`), /^not ok 1 - a\n[^]*… ещё строк: 302$/);
+  const cut = failureText(`${Array.from({ length: 500 }, (_, i) => `строка ${i}`).join("\n")}\nпредел времени 600 с`).split("\n");
+  assert.deepEqual([cut.length, cut[0], cut.at(-1)], [201, "… пропущено строк: 301", "предел времени 600 с"], "блока отказа нет — конец вывода");
 });
 
 test("CI запускает все тесты на Linux и macOS через список, без послаблений", () => {
