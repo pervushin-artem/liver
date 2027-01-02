@@ -342,9 +342,10 @@ test("номер процесса оборванного обновления д
   let release = takeUpdateLock(at.root);
   assert.equal(typeof release, "function");
   release();
-  // Номер достался другой программе через секунду после смерти владельца (Windows раздаёт их сразу).
+  // Номер достался другой программе сразу после смерти владельца (Windows так и раздаёт). На macOS ps говорит время
+  // запуска до секунды вниз: программа, родившаяся в ту же секунду, от владельца не отличается.
   const birth = ownBirth();
-  const later = process.platform === "linux" ? birth.replace(/\d+$/, (ticks) => String(ticks - 100)) : String(birth - 1000);
+  const later = process.platform === "linux" ? birth.replace(/\d+$/, (ticks) => String(ticks - 100)) : String(birth - (process.platform === "darwin" ? 2000 : 1000));
   const holdBorn = (born, time) => writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date(time).toISOString(), born, token: "t" }));
   holdBorn(birth, born + 1500);
   await sleep(300);
