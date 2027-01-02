@@ -25,6 +25,7 @@ on:
       - "console-core/platform/desktop.mjs"
       - "console-core/platform/is-main.mjs"
       - "console-core/platform/programs.mjs"
+      - "console-core/platform/window-shell.mjs"
       - "tools/with-screen.sh"
       - "desktop/handover.mjs"
       - "console-core/window-runs.mjs"

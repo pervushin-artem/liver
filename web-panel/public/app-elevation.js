@@ -8,9 +8,27 @@ async function elevationCard() {
   if (!info?.supported) return null;
   const on = info.wanted === true;
   const card = h("div", { class: "card", "data-card": "elevation" });
-  const change = (want) => async (e) => {
+  const doing = h("p", { class: "callout", role: "status", "data-elevation-doing": "", hidden: true });
+  const refreshCard = async () => { if (card.isConnected) card.replaceWith(await elevationCard() ?? h("span")); };
+  let asked = false; // спросила эта карточка: чем кончилось, скажет ответ на её запрос
+  // Права меняются (хотя бы и из другого окна): кнопки ждут, а чего ждут — словами.
+  const show = (step) => {
+    for (const button of card.querySelectorAll("button")) button.disabled = true;
+    doing.hidden = false;
+    doing.textContent = t(`settings.elevation.doing_${step}`);
+  };
+  const follow = () => LiverPolls.later(1000, async () => {
+    if (!card.isConnected) return;
+    const now = await api("GET", "/api/elevation").catch(() => null); // не ответил — спросим в следующий раз
+    if (now?.doing) show(now.doing);
+    else if (now && !asked) { await refreshCard(); return; }
+    follow();
+  });
+  const change = (want) => async () => {
     if (!confirm(t(want ? "settings.elevation.confirm_on" : "settings.elevation.confirm_off"))) return;
-    e.currentTarget.disabled = true;
+    asked = true;
+    show("tasks");
+    follow();
     const before = await healthAnswer().catch(() => null); // без прежней метки ожидание перезапуска всё равно идёт
     try {
       const result = await withCode(() => api("PUT", "/api/elevation", { on: want }));
@@ -18,7 +36,7 @@ async function elevationCard() {
       else if (result.restartError) toast(t("settings.elevation.restart_failed", { reason: result.restartError }), true);
       else toast(t("settings.elevation.saved"));
     } catch (error) { toast(error.message, true); }
-    if (card.isConnected) card.replaceWith(await elevationCard() ?? h("span"));
+    await refreshCard();
   };
   const fix = ["missing", "restart"].includes(info.state)
     ? h("div", { class: "actions" }, h("button", { type: "button", class: "primary", "data-act": "elevation-fix", onclick: change(true) }, t("settings.elevation.fix")))
@@ -37,9 +55,11 @@ async function elevationCard() {
       h("button", { type: "button", "aria-pressed": on ? "true" : "false", onclick: on ? null : change(true) }, t("settings.elevation.on"))),
     h("p", { class: warn ? "callout danger" : "muted", "data-elevation": info.state }, t(`settings.elevation.state_${info.state}`)),
     fix,
+    doing,
     h("p", { class: "muted" }, t("settings.elevation.agents_note")),
     h("details", {}, h("summary", {}, t("settings.elevation.details")),
       h("p", { class: "muted" }, t("settings.elevation.how")),
       h("p", { class: "muted" }, t("settings.elevation.limits"))));
+  if (info.doing) { show(info.doing); follow(); }
   return card;
 }

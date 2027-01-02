@@ -13,7 +13,9 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
-use windows::Win32::Foundation::{ERROR_CANCELLED, ERROR_FILE_NOT_FOUND};
+use windows::Win32::Foundation::{
+    ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_TIMEOUT, WAIT_OBJECT_0,
+};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
 };
@@ -23,7 +25,7 @@ use windows::Win32::System::LibraryLoader::{
 use windows::Win32::System::TaskScheduler::{
     ITaskService, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN, TaskScheduler,
 };
-use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
@@ -42,6 +44,44 @@ const VIA_TASK: &str = "--liver-via-task";
 const LIMIT: usize = 16 * 1024;
 /// Другим программам — только читать: ни записать, ни переименовать, ни удалить.
 const SHARE_READ: u32 = 1;
+/// Коды выхода, которые ждёт console-core/platform/elevation.mjs; прочие — код ошибки Windows (HRESULT) как есть.
+const FAILED: i32 = 1;
+const BAD_PLAN: i32 = 2;
+/// Человек уже ответил «Да»: создать задачи — доли секунды, дольше — Планировщик завис.
+const WORK_MS: u32 = 60_000;
+
+/// Почему не вышло: код выхода и строка в stderr.
+#[derive(Debug)]
+struct Refusal {
+    code: i32,
+    text: String,
+}
+
+impl Refusal {
+    fn plan(text: String) -> Self {
+        Self {
+            code: BAD_PLAN,
+            text,
+        }
+    }
+
+    fn here(text: impl ToString) -> Self {
+        Self {
+            code: FAILED,
+            text: text.to_string(),
+        }
+    }
+}
+
+impl From<windows::core::Error> for Refusal {
+    fn from(error: windows::core::Error) -> Self {
+        let code = error.code();
+        Self {
+            code: if code.is_err() { code.0 } else { FAILED },
+            text: error.to_string(),
+        }
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,7 +105,8 @@ struct Task {
     description: String,
 }
 
-/// Код выхода, если просят задачи, а не окно: 0 — сделано, 1223 — человек ответил «Нет» в окне UAC, 1 — не вышло.
+/// Код выхода, если просят задачи, а не окно: 0 — сделано, 1223 — человек ответил «Нет» в окне UAC, 2 — негодный план,
+/// прочее — код ошибки Windows. У копии с правами он один и говорит, почему не вышло: её stderr не слышен.
 pub fn run(mut args: impl Iterator<Item = OsString>) -> Option<i32> {
     let as_admin = match args.next()?.to_str()? {
         "--tasks" => false,
@@ -75,31 +116,34 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Option<i32> {
     let encoded = args.next().and_then(|plan| plan.into_string().ok());
     Some(
         work(as_admin, &encoded.unwrap_or_default()).unwrap_or_else(|error| {
-            log::line(format_args!("tasks: {error}"));
-            1
+            log::line(format_args!("tasks: {}", error.text));
+            error.code
         }),
     )
 }
 
-fn work(as_admin: bool, encoded: &str) -> Result<i32, String> {
-    let program = std::env::current_exe().map_err(|error| error.to_string())?;
-    let folder = app_folder(&program).ok_or("the program is not inside a Liver folder")?;
-    let plan = read(encoded)?;
+fn work(as_admin: bool, encoded: &str) -> Result<i32, Refusal> {
+    let program = std::env::current_exe().map_err(Refusal::here)?;
+    let folder = app_folder(&program)
+        .ok_or_else(|| Refusal::here("the program is not inside a Liver folder"))?;
+    let plan = read(encoded).map_err(Refusal::plan)?;
     // До окна UAC: о негодном плане человека не спрашивают.
     let definitions = plan
         .create
         .iter()
         .map(|task| Ok((leaf(&task.name)?, definition(task, &folder)?)))
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Result<Vec<_>, String>>()
+        .map_err(Refusal::plan)?;
     let extra = plan
         .remove
         .iter()
         .map(|name| leaf(name))
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(Refusal::plan)?;
     if as_admin {
         return ask(&program, encoded);
     }
-    apply(&definitions, &extra).map_err(|error| error.to_string())?;
+    apply(&definitions, &extra)?;
     Ok(0)
 }
 
@@ -290,13 +334,13 @@ fn apply(definitions: &[(&str, String)], extra: &[&str]) -> windows::core::Resul
 }
 
 /// Запустить себя с правами администратора и дождаться ответа. Пока человек читает окно UAC, файл программы держится
-/// открытым: подменить её между проверкой и запуском нельзя.
-fn ask(program: &Path, encoded: &str) -> Result<i32, String> {
+/// открытым: подменить её между проверкой и запуском нельзя. Срока у самого окна нет: ответ человека не теряется.
+fn ask(program: &Path, encoded: &str) -> Result<i32, Refusal> {
     let _held = OpenOptions::new()
         .read(true)
         .share_mode(SHARE_READ)
         .open(program)
-        .map_err(|error| format!("{}: {error}", program.display()))?;
+        .map_err(|error| Refusal::here(format!("{}: {error}", program.display())))?;
     let file = HSTRING::from(program);
     let parameters = HSTRING::from(format!("--tasks {encoded}"));
     let mut info = SHELLEXECUTEINFOW {
@@ -308,26 +352,34 @@ fn ask(program: &Path, encoded: &str) -> Result<i32, String> {
         nShow: SW_HIDE.0,
         ..Default::default()
     };
-    let mut code = 1;
+    let mut code = 0;
     // SAFETY: структура и её строки живы до конца вызова; дескриптор процесса — наш и закроется вместе с программой.
     let done = unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED)
             .ok()
             .and_then(|()| ShellExecuteExW(&raw mut info))
             .and_then(|()| {
-                WaitForSingleObject(info.hProcess, INFINITE);
+                if WaitForSingleObject(info.hProcess, WORK_MS) != WAIT_OBJECT_0 {
+                    return Err(ERROR_TIMEOUT.to_hresult().into());
+                }
                 GetExitCodeProcess(info.hProcess, &raw mut code)
             })
     };
     match done {
-        Ok(()) => Ok(i32::from(code != 0)),
+        Ok(()) if code == 0 => Ok(0),
+        Ok(()) => Err(Refusal {
+            code: code.cast_signed(),
+            text: format!("as administrator: exit code 0x{code:08X}"),
+        }),
         Err(error) if error.code() == ERROR_CANCELLED.to_hresult() => Ok(ERROR_CANCELLED.0 as i32),
-        Err(error) => Err(error.to_string()),
+        Err(error) => Err(error.into()),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use windows::core::HRESULT;
+
     use super::*;
 
     const FOLDER: &str = r"C:\Program Files\Liver\app\desktop";
@@ -439,6 +491,16 @@ mod tests {
         for args in others {
             assert_eq!(run(args.iter().map(OsString::from)), None);
         }
-        assert_eq!(run(["--tasks", "00"].iter().map(OsString::from)), Some(1));
+        assert_eq!(
+            run(["--tasks", "00"].iter().map(OsString::from)),
+            Some(BAD_PLAN)
+        );
+    }
+
+    #[test]
+    fn the_exit_code_says_why() {
+        let refused = windows::core::Error::from(HRESULT(0x8007_0005_u32.cast_signed()));
+        assert_eq!(Refusal::from(refused).code, 0x8007_0005_u32.cast_signed());
+        assert_eq!(Refusal::plan(String::new()).code, BAD_PLAN);
     }
 }

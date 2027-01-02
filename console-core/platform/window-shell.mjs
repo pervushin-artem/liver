@@ -22,6 +22,15 @@ export function shellProgramIn(dir, platform = process.platform) {
 export const shellProgramsIn = (dir, platform = process.platform) =>
   (platform === "win32" ? WINDOWS_SHELL_NAMES.map((name) => win32.join(dir, name)) : [shellProgramIn(dir, platform)]);
 
+/** Имя файла программы окна: им помечена запись о её проверке. */
+export const shellName = (platform = process.platform) => (platform === "win32" ? win32 : posix).basename(shellProgramIn("", platform));
+
+/**
+ * О нынешней ли программе запись проверки. Код до номера 0.1.2 файла в ней не называл, а искал прежний: новой
+ * программы, которую он же и скачал, он не нашёл и записал негодной.
+ */
+export const recordsShell = (record, platform = process.platform) => (record?.program ?? (platform === "win32" ? WINDOWS_SHELL_NAMES[1] : shellName(platform))) === shellName(platform);
+
 /**
  * Окно оболочки этой копии Liver (root) — любого её номера: command — как в listElectronProcesses. Проверка
  * программы (--check) — не окно.

@@ -11,7 +11,7 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { elevationFacts, elevationState, removeTasks, setAutostartTask, setElevation } from "../console-core/elevation.mjs";
+import { elevationFacts, elevationState, refusalText, removeTasks, setAutostartTask, setElevation } from "../console-core/elevation.mjs";
 import { panelTranslator } from "../console-core/i18n.mjs";
 import { isMain } from "../console-core/platform/is-main.mjs";
 import { electronBinary } from "./install-desktop.mjs";
@@ -27,7 +27,8 @@ export async function runElevationCommand(argv, { appDir = APP_DIR, env = proces
   if (!facts.supported) { fail(t("server.elevation.unsupported")); return 3; }
   const report = (result, done) => {
     if (result.ok) { log(done); return 0; }
-    fail(t(`server.elevation.${result.reason ?? "failed"}`, { code: result.code ?? "", detail: result.detail ?? "" }));
+    if (result.detail) fail(result.detail);
+    fail(refusalText(t, result));
     return 1;
   };
   if (command === "status") { log(t("install.elevation.status", { state: elevationState(facts) })); return 0; }

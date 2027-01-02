@@ -37,6 +37,8 @@ const LIMIT_MS = 60_000;
 const SETTLE_MS = 10_000;
 /** Сколько ждать, пока ту же программу проверяет сервер панели: дольше он держит её, только ставя движок страниц. */
 const CHECK_WAIT_MS = 30_000;
+/** Распаковать и проверить на месте: проверка сама укладывается в минуту. */
+const PLACE_MS = 90_000;
 const POLL_MS = 100;
 /** Завершённой программе — выйти; дольше её держит только драйвер. */
 const EXIT_MS = 10_000;
@@ -127,16 +129,20 @@ async function closeShells(root) {
 }
 
 /** Открывать ли новым окном: человек его выбрал, и его программа этому компьютеру годится или ещё не проверена. */
-const chosenNew = (env) => readNewWindow(env) && ["ready", "unchecked"].includes(windowShellStatus().state);
+const fit = ({ state, fetched }) => ["ready", "unchecked"].includes(state) || Boolean(fetched);
+const chosenNew = (env) => readNewWindow(env) && fit(windowShellStatus());
 
 /**
  * Программа выбранного окна: { program }, { reason } — не годится или {} — ещё неизвестно. Не проверена (её поставили
- * без экрана или установщиком) — проверка на месте и без сети. Её уже проверяет сервер панели — ждать его ответа.
+ * без экрана или установщиком) или только скачана (обновил прежний код) — проверка на месте и без сети. Её уже проверяет сервер панели — ждать его ответа.
  */
 export async function readyShell(env, { known = windowShellStatus, ensure = ensureWindowShell, placed = placedShell, waitMs = CHECK_WAIT_MS } = {}) {
   let status = known();
-  if (status.state === "unchecked") status = await whileBusy(() => ensure({ engine: null, env }), waitMs);
-  if (status.state === "busy") return {};
+  if (status.state === "unchecked" || status.fetched) {
+    const signal = AbortSignal.timeout(PLACE_MS);
+    status = await whileBusy(() => ensure({ engine: null, env, signal }), waitMs);
+  }
+  if (["busy", "cancelled"].includes(status.state)) return {};
   return status.state === "ready" ? { program: placed() } : { reason: [status.reason ?? status.state, status.detail].filter(Boolean).join(": ") };
 }
 

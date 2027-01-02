@@ -2,17 +2,18 @@
 // остановить агентов, службу и панель, убрать значки, автозапуск и задачи Планировщика заданий. Папку программы удаляет
 // сам установщик, данные (Liver/data) остаются: поставил снова — всё на месте.
 //
-//   node install/uninstall.mjs
+//   node install/uninstall.mjs [<файл>]   в файл — что человеку осталось сделать самому; нечего — файла нет
 // Не остановилось — код 1 и причина: удалять файлы под работающими агентами нельзя.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, readlinkSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { consoleHome, secretaryRoot } from "../console-core/paths.mjs";
-import { removeTasks } from "../console-core/elevation.mjs";
+import { refusalText, removeTasks } from "../console-core/elevation.mjs";
+import { panelTranslator } from "../console-core/i18n.mjs";
 import { elevationSupported, legacyAutostartLink } from "../console-core/platform/elevation.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 import { closeDesktopApp, desktopFolder, electronBinary, launcherPlan } from "./install-desktop.mjs";
@@ -38,7 +39,7 @@ export function removeLaunchers({ repo = REPO, platform = process.platform, home
   return removed;
 }
 
-async function main() {
+async function main(notice) {
   const log = (line) => console.log(line);
   const app = await closeDesktopApp({ log });
   if (app.left.length) throw new Error(`Liver is still running (pid ${app.left.join(", ")})`);
@@ -48,10 +49,16 @@ async function main() {
   // Автозапуск Windows — ярлык и задачи Планировщика (повышение прав); Linux и macOS — служба пользователя.
   if (elevationSupported()) {
     rmSync(legacyAutostartLink(), { force: true });
-    // Задачи Планировщика заданий (права администратора, автозапуск). Созданные с правами
-    // администратора Windows может дать убрать только через окно UAC; не убрались —
-    // удаление идёт дальше: задача без программы ничего не запускает.
-    try { if (!(await removeTasks({ appDir: join(REPO, "desktop") })).ok) log("! Task Scheduler: Liver tasks are left"); } catch (error) { log(`! Task Scheduler: ${error.message}`); }
+    // Задачи Планировщика заданий (права администратора, автозапуск). Созданные с правами администратора Windows
+    // может дать убрать только через окно UAC. Не убрались — удаление идёт дальше, но человек об этом узнаёт: задача
+    // с правами запустит что угодно, что положат на место её программы.
+    const result = await removeTasks({ appDir: join(REPO, "desktop") }).catch((error) => ({ ok: false, detail: error.message }));
+    if (!result.ok) {
+      const text = refusalText(panelTranslator(), { ...result, reason: result.tasks ? "left" : "left_unknown" });
+      log(`! ${text}`);
+      if (result.detail) log(`! ${result.detail}`);
+      if (notice) writeFileSync(notice, text);
+    }
   } else {
     try { execFileSync(process.execPath, [join(REPO, "install", "autostart.mjs"), "off"], { windowsHide: true, stdio: "ignore" }); } catch { /* не было */ }
   }
@@ -59,5 +66,5 @@ async function main() {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try { await main(); } catch (error) { console.error(error.message); process.exitCode = 1; }
+  try { await main(process.argv[2]); } catch (error) { console.error(error.message); process.exitCode = 1; }
 }
