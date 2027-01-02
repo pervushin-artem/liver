@@ -111,6 +111,12 @@ function inboundText(text) {
 
 const shortName = (name) => String(name ?? "").split("__").filter(Boolean).at(-1) ?? "";
 
+/** Запись о вызове инструмента. step(имя, ввод) — те же слова, что в ленте «Работы агента» (activity-feed.mjs). */
+function toolEntry(at, name, input, step) {
+  const words = step?.(name, input);
+  return { at, role: "assistant", kind: "tool", name: oneLine(shortName(name), 80), text: toolSummary(input), ...(words ? { step: words } : {}) };
+}
+
 /** Что делает вызов инструмента — одной строкой: команда, файл, адрес или ввод целиком. */
 function toolSummary(input) {
   if (!input || typeof input !== "object") return "";
@@ -127,13 +133,13 @@ function resultText(content) {
 }
 
 /**
- * Записи разговора для окна: { at, role, kind, text, name?, error? }.
+ * Записи разговора для окна: { at, role, kind, text, name?, step?, error? }.
  *   role — user (что получила сессия), assistant (что она делала), system;
  *   kind — text, reply (ответ в Telegram), tool (вызов инструмента), result (его итог,
  *          коротко), thinking, image, system, error.
  * Текст — данные, а не разметка: окно вставляет его как текст.
  */
-export function transcriptEntries(lines) {
+export function transcriptEntries(lines, { step = null } = {}) {
   const out = [];
   for (const line of lines) {
     let entry;
@@ -167,7 +173,7 @@ export function transcriptEntries(lines) {
           const name = shortName(block.name);
           // Ответ в Telegram — главное, что сделал агент: текст целиком, а не «вызов reply».
           if (name === "reply" && typeof block.input?.text === "string") out.push({ at, role: "assistant", kind: "reply", name, text: clip(block.input.text, TEXT_CHARS) });
-          else out.push({ at, role: "assistant", kind: "tool", name: oneLine(name, 80), text: toolSummary(block.input) });
+          else out.push(toolEntry(at, block.name, block.input, step));
         }
       }
     } else if (entry?.type === "system" && typeof entry.content === "string" && entry.content.trim()) {
@@ -182,14 +188,14 @@ export function transcriptEntries(lines) {
  * available: false — у чата ещё нет сессии или её файла на этом компьютере. session — id
  * сессии, к которой относится after: чат начали заново — after чужого файла не действует.
  */
-export function chatTranscript({ stateDir, engine, key, projectsRoot, after = null, session = null, find = findSessionTranscript, env = process.env }) {
+export function chatTranscript({ stateDir, engine, key, projectsRoot, after = null, session = null, step = null, find = findSessionTranscript, env = process.env }) {
   const sessionId = chatSessionId(stateDir, key, { engine });
   if (!sessionId) return { available: false, sessionId: null, cursor: 0, reset: true, entries: [] };
   const codex = isCodex(engine);
   const file = codex ? findCodexThreadRollout(sessionId, codexSessionRoots(stateDir, env)) : find(projectsRoot, sessionId);
   if (!file) return { available: false, sessionId, cursor: 0, reset: true, entries: [] };
   const chunk = readTranscriptChunk(file, session && session !== sessionId ? null : after);
-  return { available: true, sessionId, cursor: chunk.cursor, reset: chunk.reset, entries: (codex ? codexTranscriptEntries : transcriptEntries)(chunk.lines).slice(-MAX_ENTRIES) };
+  return { available: true, sessionId, cursor: chunk.cursor, reset: chunk.reset, entries: (codex ? codexTranscriptEntries : transcriptEntries)(chunk.lines, { step }).slice(-MAX_ENTRIES) };
 }
 
 const codexText = (content) => (Array.isArray(content) ? content : [])
@@ -209,7 +215,7 @@ function codexReply(text) {
  * Ввод человека rollout пишет дважды (response_item с вставками обвязки и event_msg user_message):
  * есть второй — берётся он. Ответ в Telegram — финальный и промежуточный JSON моста, kind reply.
  */
-export function codexTranscriptEntries(lines) {
+export function codexTranscriptEntries(lines, { step = null } = {}) {
   const records = [];
   for (const line of lines) { try { records.push(JSON.parse(line)); } catch { /* оборванная строка */ } }
   const userEvents = records.some((r) => r?.type === "event_msg" && r.payload?.type === "user_message");
@@ -239,9 +245,9 @@ export function codexTranscriptEntries(lines) {
     } else if (p.type === "function_call" || p.type === "custom_tool_call") {
       let input = p.type === "custom_tool_call" ? { input: p.input } : p.arguments;
       if (typeof input === "string") { try { input = JSON.parse(input); } catch { input = { input }; } }
-      out.push({ at, role: "assistant", kind: "tool", name: oneLine(shortName(p.name), 80), text: toolSummary(input) });
+      out.push(toolEntry(at, p.name, input, step));
     } else if (p.type === "local_shell_call") {
-      out.push({ at, role: "assistant", kind: "tool", name: "shell", text: oneLine([].concat(p.action?.command ?? []).join(" "), SHORT_CHARS) });
+      out.push({ ...toolEntry(at, "shell", { command: p.action?.command }, step), text: oneLine([].concat(p.action?.command ?? []).join(" "), SHORT_CHARS) });
     } else if (p.type === "function_call_output" || p.type === "custom_tool_call_output") {
       const output = typeof p.output === "string" ? p.output : resultText(p.output?.content ?? p.output);
       out.push({ at, role: "user", kind: "result", text: clip(output, SHORT_CHARS), ...(p.output?.success === false ? { error: true } : {}) });

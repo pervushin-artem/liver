@@ -779,6 +779,8 @@ body { padding-bottom: var(--term-dock, 0px); }
 .act-row.nested b, .act-row.act-now b { padding-left: 10px; color: var(--muted); font-weight: 600; }
 .act-tree { margin-right: 5px; color: var(--faint); font-weight: 400; }
 .act-text { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); }
+/* Сама команда под словами о ней: одна строка, целиком — в подсказке. */
+.act-cmd { display: block; max-width: 100%; margin-top: 1px; color: var(--muted); font-family: var(--font-mono); font-size: 11px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .act-row.nested .act-text { color: var(--ink-2); }
 .act-row.k-turn { padding-top: 10px; }
 .act-row.alert { margin: 2px -8px; padding: 7px 8px; border-radius: 6px; border-bottom-color: transparent; background: var(--accent-soft); }

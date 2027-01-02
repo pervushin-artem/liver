@@ -103,7 +103,7 @@ scene("toast-error", { act: () => toast(t("server.supervisor_not_running"), true
 const feed = {
   "GET /api/agents/*/activity": alone((d, _, W) => ({ cursor: "1", reset: true, now: { kind: "step", text: W.say("Читает таблицу заказов", "Reading the order table"), since: W.ago(1) }, entries: [
     { id: "1", time: W.ago(9), kind: "turn", text: W.say("Сообщение от Анны", "A message from Anna"), turn: 1 }, { id: "2", time: W.ago(9), kind: "in", text: W.say("Где мой заказ 1042?", "Where is my order 1042?"), turn: 1 },
-    { id: "3", time: W.ago(8), kind: "step", text: W.say("Ищет заказ 1042", "Looks for order 1042"), turn: 1 }, { id: "4", time: W.ago(8), kind: "out", text: W.say("Заказ в пути, приедет завтра.", "It is on the way and arrives tomorrow."), turn: 1 },
+    { id: "3", time: W.ago(8), kind: "step", text: W.say("Ищет заказ 1042", "Looks for order 1042"), detail: "cd shop && grep -rn 1042 orders --include=*.csv | sort | head -20", turn: 1 }, { id: "4", time: W.ago(8), kind: "out", text: W.say("Заказ в пути, приедет завтра.", "It is on the way and arrives tomorrow."), turn: 1 },
     { id: "5", time: W.ago(3), kind: "turn", text: W.say("Таймер «Новые заказы»", "Timer “New orders”"), turn: 2 }, { id: "6", time: W.ago(2), kind: "error", text: t("activity.error.unknown"), turn: 2 }] })),
   "GET /api/agents/*/chats": alone((d, _, W) => ({ chats: [
     { key: "dm-100000001", owner: true, state: "idle", stateLabel: t("state.idle.label"), queue: 0, lastActivity: W.ago(12) },

@@ -13,6 +13,9 @@
 // (какой ход идёт, в каком чате). Файл источника сменился (новый поток, чат начат заново) или
 // стал короче курсора — reset: true и свежий хвост.
 //
+// Шаг — что агент делает, словами (stepText); сама команда — рядом, в detail: её показывает только
+// лента «Работы агента», а не «Сейчас».
+//
 // Текст модели и людей идёт как есть (обрезанный); всё, что пишет сама панель, — ключами
 // activity.* в locales/<язык>/web.json.
 
@@ -20,10 +23,12 @@ import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, stat
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 
-import { codexSessionRoots, findCodexRolloutFile, findCodexThreadRollout } from "./agent-status.mjs";
+import { redactCommand } from "./agent-memory.mjs";
+import { codexSessionRoots, findCodexRolloutFile, findCodexThreadRollout, maskSecrets } from "./agent-status.mjs";
 import { chatSessionId, routerChats } from "./chat-transcript.mjs";
 import { chatLogRoot, CHAT_LOG_DIR } from "./chat-log.mjs";
 import { codexLoginRefusal } from "./codex-login.mjs";
+import { commandWords } from "./command-words.mjs";
 import { sharedSessionId } from "./durable-schedule.mjs";
 import { engineOf } from "./engines.mjs";
 import { stripBom } from "./fsutil.mjs";
@@ -137,6 +142,16 @@ const TELEGRAM_TOOLS = new Set(["reply", "react", "edit_message", "send_poll", "
 const READ_TOOLS = new Set(["Read", "NotebookRead", "view_image", "read_file"]);
 const EDIT_TOOLS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit", "apply_patch", "write_file"]);
 const SHELL_TOOLS = new Set(["Bash", "PowerShell", "shell", "shell_command", "exec_command", "local_shell", "container.exec", "unified_exec"]);
+const SEARCH_TOOLS = new Set(["Grep", "Glob", "grep_files"]);
+/** Остальные инструменты: что это значит для человека. Первое подошедшее; внутреннее имя не показывается никогда. */
+const TOOL_WORDS = [
+  [/^(?:BashOutput|TaskOutput|AgentOutputTool|write_stdin|wait|wait_agent|Monitor|ScheduleWakeup)$/, "wait"],
+  [/^(?:KillShell|KillBash|TaskStop|close_agent)$/, "stop"], [/^(?:SendMessage|send_input|resume_agent)$/, "agent_talk"],
+  [/^(?:TodoWrite|update_plan|TaskCreate|TaskUpdate|TaskList|TaskGet|EnterPlanMode|ExitPlanMode)$/, "plan"], [/^(?:AskUserQuestion|request_user_input)$/, "ask"],
+  [/^Skill$/, "skill"], [/^(?:ToolSearch|tool_search|list_mcp\w*|ListMcp\w*)$/, "tools"], [/make_pdf$/, "pdf"], [/download_attachment$/, "attachment"], [/chat_history$/, "chat"],
+  [/computer/i, "computer"], [/browser|chrome|playwright|puppeteer/i, "browser"], [/gmail|outlook|mail/i, "mail"], [/calendar/i, "calendar"], [/timer|cron/i, "timers"],
+  [/drive|docs|sheets|notion|artifact/i, "documents"],
+];
 
 /** Команда оболочки одной строкой: ["bash","-lc","ls"] → «ls». */
 function shellCommand(command) {
@@ -148,36 +163,64 @@ function shellCommand(command) {
   return String(command ?? "");
 }
 
-/** Команда, которая только читает файл (cat, Get-Content, sed -n …) — файл; иначе null. */
-function readsFile(command) {
-  const m = /^\s*(?:cat|type|Get-Content|gc|head|tail|less|more|nl|bat|sed\s+-n\s+\S+)\s+(?:-{1,2}[\w-]+(?:\s+\d+)?\s+)*["']?([^\s"'|;&<>]+)["']?\s*$/i.exec(command);
-  return m ? m[1] : null;
+const commandOf = (args) => shellCommand(args.command ?? args.cmd ?? args.script ?? "");
+/** Файлы заплатки Codex («*** Update File: …»); null — это не заплатка. */
+const patchFiles = (text) => (/\*\*\* Begin Patch/.test(text) ? [...text.matchAll(/\*\*\* (?:Update|Add|Delete) File: (.+)/g)].map((m) => m[1].trim()) : null);
+
+/**
+ * Слова модели о своём шаге (description) — для показа: без секретов, вместо пути — имя файла, вместо адреса — сайт.
+ */
+function ownWords(text) {
+  const short = redactCommand(oneLine(text)).replace(/`/g, "")
+    .replace(/\bhttps?:\/\/([^\s/?#"'»)]+)[^\s"'»)]*/gi, "$1")
+    .replace(/(?:\b[A-Za-z]:[\\/]|~[\\/]|(?<![\p{L}\p{N}_.])\.{0,2}[\\/])[^\s"'«»,;:()]+/gu, (path) => fileName(path))
+    .replace(/(?<![\p{L}\p{N}_])[\w.-]+(?:[\\/][\w.-]+){2,}/gu, (path) => fileName(path));
+  return clip(short, STEP_CHARS);
+}
+/** На языке ли панели текст: по-русски — с кириллицей, на остальных — без неё. */
+const inLanguage = (text, lang) => /[а-яё]/i.test(text) === (lang === "ru");
+
+/** Команда словами: описание самого агента, если оно на языке панели; иначе разбор (command-words.mjs); не разобрали — описание как есть. */
+function commandStep(command, description, t, lang) {
+  const said = ownWords(description ?? "");
+  if (said && inLanguage(said, lang)) return said;
+  const words = commandWords(command, t);
+  return said && !words.sure ? said : words.text;
 }
 
+const fileStep = (key, path, t) => (path ? t(`activity.step.${key}`, { file: clip(maskSecrets(fileName(String(path).trim())), 60) }) : t(`activity.step.${key}_some`));
+/** Что ищут — если это слова, а не выражение для программиста. */
+const plainQuery = (text) => { const s = maskSecrets(oneLine(text)); return /^[\p{L}\p{N}][\p{L}\p{N} _.,!?-]{0,59}$/u.test(s) ? s : ""; };
+const siteOf = (url) => { try { return new URL(String(url)).hostname; } catch { return ""; } };
+
 /** Шаг инструмента одной строкой на языке t; null — не шаг (ответ в Telegram, пустое). */
-export function stepText(name, input, t) {
+export function stepText(name, input, t, lang = "ru") {
   const tool = shortTool(name);
   const args = input && typeof input === "object" ? input : {};
-  if (TELEGRAM_TOOLS.has(tool)) return null;
-  if (READ_TOOLS.has(tool)) return t("activity.step.read", { file: fileName(args.file_path ?? args.path ?? args.notebook_path ?? "") });
-  if (EDIT_TOOLS.has(tool)) {
-    const patched = typeof input === "string" ? /\*\*\* (?:Update|Add|Delete) File: (.+)/.exec(input)?.[1] : null;
-    const file = patched ?? args.file_path ?? args.path ?? args.notebook_path ?? "";
-    return file ? t("activity.step.edit", { file: fileName(file.trim()) }) : t("activity.step.edit_some");
-  }
-  if (SHELL_TOOLS.has(tool)) {
-    const command = oneLine(shellCommand(args.command ?? args.cmd ?? args.script ?? ""));
-    const file = readsFile(command);
-    if (file) return t("activity.step.read", { file: fileName(file) });
-    return t("activity.step.command", { command: clip(command, STEP_CHARS) });
-  }
-  if (tool === "Grep" || tool === "Glob" || tool === "grep_files" || tool === "list_dir") return t("activity.step.search", { query: clip(args.pattern ?? args.query ?? args.path ?? "", STEP_CHARS) });
-  if (tool === "WebFetch") return t("activity.step.web", { url: clip(args.url ?? "", STEP_CHARS) });
-  if (tool === "WebSearch" || tool === "web_search") return t("activity.step.web_search", { query: clip(args.query ?? "", STEP_CHARS) });
-  if (tool === "Task" || tool === "Agent") return t("activity.step.agent", { task: clip(args.description ?? args.prompt ?? "", STEP_CHARS) });
-  if (tool === "TodoWrite" || tool === "update_plan") return t("activity.step.plan");
-  if (!tool) return null;
-  return t("activity.step.tool", { name: clip(tool, 60) });
+  if (!tool || TELEGRAM_TOOLS.has(tool)) return null;
+  if (READ_TOOLS.has(tool)) return fileStep("read", args.file_path ?? args.path ?? args.notebook_path, t);
+  const patched = patchFiles(typeof input === "string" ? input : String(args.input ?? args.patch ?? (SHELL_TOOLS.has(tool) ? commandOf(args) : "")));
+  if (patched || EDIT_TOOLS.has(tool)) return fileStep("edit", patched ? patched.length === 1 && patched[0] : args.file_path ?? args.path ?? args.notebook_path, t);
+  if (SHELL_TOOLS.has(tool)) return commandStep(commandOf(args), args.description ?? args.justification, t, lang);
+  if (tool === "list_dir") return t("activity.step.list", { file: fileName(args.path ?? args.dir_path ?? "") });
+  if (SEARCH_TOOLS.has(tool)) { const query = plainQuery(args.pattern ?? args.query ?? ""); return query ? t("activity.step.search", { query }) : t("activity.step.search_some"); }
+  if (tool === "WebFetch") return t("activity.step.web", { url: siteOf(args.url) });
+  if (tool === "WebSearch" || tool === "web_search") return t("activity.step.web_search", { query: clip(maskSecrets(args.query ?? ""), STEP_CHARS) });
+  if (tool === "Task" || tool === "Agent" || tool === "spawn_agent") { const task = ownWords(args.description ?? ""); return task ? t("activity.step.agent", { task }) : t("activity.step.agent_some"); }
+  const words = TOOL_WORDS.find(([pattern]) => pattern.test(tool)) ?? TOOL_WORDS.find(([pattern]) => pattern.test(String(name)));
+  return t(`activity.step.${words?.[1] ?? "tool"}`);
+}
+
+/** Сама команда шага — для ленты «Работы агента»: одной строкой, без секретов; "" — шаг не команда. */
+export function stepDetail(name, input) {
+  return SHELL_TOOLS.has(shortTool(name)) && input && typeof input === "object" ? redactCommand(oneLine(commandOf(input))) : "";
+}
+/** Запись ленты о шаге или null. */
+function stepEntry(name, input, t, lang) {
+  const text = stepText(name, input, t, lang);
+  if (!text) return null;
+  const detail = stepDetail(name, input);
+  return { kind: "step", text, ...(detail ? { detail } : {}) };
 }
 
 function jsonArgs(raw) {
@@ -224,8 +267,8 @@ function claudeEntries(lines, ctx, { t, lang = "ru", id, fixedChat = null }) {
       if (rec.isApiErrorMessage) { push(failureEntry(textBlocks(content), time, "claude", t, lang)); continue; }
       (Array.isArray(content) ? content : []).forEach((block, n) => {
         if (block?.type !== "tool_use") return;
-        const step = stepText(block.name, block.input, t);
-        if (step) push({ kind: "step", text: step }, n);
+        const step = stepEntry(block.name, block.input, t, lang);
+        if (step) push(step, n);
       });
     } else if (rec.type === "system" && rec.subtype === "compact_boundary") {
       push({ kind: "system", text: t("activity.system.compacted") });
@@ -266,13 +309,12 @@ function codexEntries(lines, ctx, { t, lang = "ru", id, fixedChat = null }) {
         // Вставки обвязки (<environment_context>, <user_instructions>) — не ход.
         if (body.trim() && !body.trimStart().startsWith("<")) startTurn(body);
       } else if (p.type === "function_call" || p.type === "custom_tool_call") {
-        const step = stepText(p.name, p.type === "custom_tool_call" ? p.input : jsonArgs(p.arguments), t);
-        if (step) push({ kind: "step", text: step });
+        const step = stepEntry(p.name, p.type === "custom_tool_call" ? p.input : jsonArgs(p.arguments), t, lang);
+        if (step) push(step);
       } else if (p.type === "local_shell_call") {
-        const step = stepText("local_shell", { command: p.action?.command }, t);
-        if (step) push({ kind: "step", text: step });
+        push(stepEntry("local_shell", { command: p.action?.command }, t, lang));
       } else if (p.type === "web_search_call") {
-        push({ kind: "step", text: t("activity.step.web_search", { query: clip(p.action?.query ?? "", STEP_CHARS) }) });
+        push({ kind: "step", text: t("activity.step.web_search", { query: clip(maskSecrets(p.action?.query ?? ""), STEP_CHARS) }) });
       }
     }
   }
@@ -429,7 +471,7 @@ export function buildActivity({ sources, after = null, chat = null, t, lang = "r
   let entries = result.entries;
   if (chat) entries = entries.filter((e) => e.chat === chat);
   entries.sort((a, b) => a.time.localeCompare(b.time) || a.order - b.order);
-  entries = entries.slice(-(reset ? tail : ACTIVITY_MAX)).map(({ id, time, kind, text, chat: key, turn }) => ({ id, time, kind, text, chat: key ?? null, turn: turn ?? null }));
+  entries = entries.slice(-(reset ? tail : ACTIVITY_MAX)).map(({ id, time, kind, text, detail, chat: key, turn }) => ({ id, time, kind, text, ...(detail ? { detail } : {}), chat: key ?? null, turn: turn ?? null }));
   const last = entries.at(-1) ?? (reset ? null : cursorLast(after));
   return { cursor: encodeCursor(result.state, last), reset: Boolean(reset && after), entries, last };
 }

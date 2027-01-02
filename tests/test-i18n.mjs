@@ -68,6 +68,7 @@ export const UI_FILES = [
   "console-core/service-text.mjs",
   "console-core/usage-limit.mjs",
   "console-core/activity-feed.mjs",
+  "console-core/command-words.mjs",
   "console-core/agent-history.mjs",
   "console-core/computer-lease.mjs",
   "console-core/computer-lease-file.mjs",

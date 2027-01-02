@@ -57,7 +57,9 @@
       let text;
       if (entry.kind === "image") text = h("span", { class: "muted" }, t("chatview.image"));
       else if (entry.kind === "thinking") text = h("details", {}, h("summary", {}, entry.text.slice(0, 140)), h("span", {}, entry.text));
-      else if (entry.kind === "tool") text = h("span", {}, h("code", {}, entry.name || "?"), entry.text ? ` ${entry.text}` : "");
+      else if (entry.kind === "tool") text = entry.step
+        ? h("span", {}, entry.step, entry.text ? h("code", { class: "act-cmd", title: entry.text }, entry.text) : null)
+        : h("span", {}, h("code", {}, entry.name || "?"), entry.text ? ` ${entry.text}` : "");
       else text = h("span", {}, entry.text);
       return h("li", { class: `cv-${view.cls}` }, time, label, text);
     }

@@ -1,7 +1,7 @@
 // Лента «Что происходит» ящика «Работа агента» (terminals.js): ходы агента, шаги между
 // сообщениями, сбои и лимиты — словами, а не сырым экраном консоли. Данные —
 // GET /api/agents/<id>/activity?after=<курсор>&chat=<ключ чата>:
-//   { cursor, reset, entries: [{ id, time, kind, text, chat, turn }], now: { kind, text, since } }
+//   { cursor, reset, entries: [{ id, time, kind, text, detail, chat, turn }], now: { kind, text, since } }
 // Разбор записей — AgentDash.activityRows (dash-agent.js), подписи — activity.kind.<вид>.
 // Опирается на код страницы (app-*.js: api, h, t, clock). Опрашивает не сама: когда — решает ящик (и карточка
 // агента, card.js, для «Переписки» — та же лента, только сообщения: kinds ["in", "out"]).
@@ -33,7 +33,9 @@
       return h("li", { class: `act-row k-${r.kind}${r.nested ? " nested" : ""}${r.alert ? " alert" : ""}`, "data-kind": r.kind },
         h("time", {}, timeText(r.time)),
         h("b", {}, r.nested ? h("span", { class: "act-tree", "aria-hidden": "true" }, "└") : null, t(r.label)),
-        h("span", { class: "act-text" }, r.text, toChat ? " " : null, toChat));
+        h("span", { class: "act-text" }, r.text, toChat ? " " : null, toChat,
+          // Сама команда — для тех, кому она нужна: одной строкой, целиком — в подсказке.
+          r.detail ? h("code", { class: "act-cmd", title: r.detail }, r.detail) : null));
     }
     function nowRow() {
       if (!now?.text) return null;

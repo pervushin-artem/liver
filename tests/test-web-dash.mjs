@@ -379,7 +379,7 @@ test("ящик рисует подписи после загрузки слов�
   assert.match(terminals, /function paintBar\(\) \{\s*if \(!ready\) return;/, "строка ящика — только со словарём");
   assert.match(terminals, /function paint\(\) \{\s*if \(!ready\) return;/);
   assert.match(terminals, /i18nReady\.then\(\(\) => \{\s*ready = true;\s*poll\(\);\s*\/\/[^\n]*\n\s*window\.LiverPolls\.every\(POLL_MS, poll\);/, "опрос — когда словарь загружен");
-  assert.match(read("web-panel/public/app-i18n.js"), /translateStatic\(\);\s*i18nLoaded\(\);/);
+  assert.match(read("web-panel/public/app-i18n.js"), /translateStatic\(\);\s*(?:document\.body[^\n]*\s*)?i18nLoaded\(\);/);
 });
 
 test("ящик: печать под кодом — строка с объяснением и «Ввести код» у места ввода; где открывать агентов — в «Настройках»; пустой экран — с пояснением", () => {
@@ -698,7 +698,7 @@ test("карточка агента читает общий выбор, не д�
   assert.match(code, /class: "ac-tabs", role: "tablist"/);
   assert.match(code, /role: "tabpanel"/);
   assert.match(code, /tabsEl\.querySelector\('\[aria-selected="true"\]'\)\?\.focus\(/, "фокус — в карточку");
-  assert.match(code, /function close\(\) \{[\s\S]*?\.agent-row\[data-id=[\s\S]*?\.focus\(/, "и обратно на строку");
+  assert.match(code, /function close\(\) \{[\s\S]*?\.agent-row\$\{row\}[\s\S]*?\.focus\(/, "и обратно на строку");
   // «Переписка»: ChatView как есть, выбор чата — в общий выбор; ящик чат не выбирает.
   assert.match(code, /window\.ChatView\.create\(\{ agentId: row\.id, selected: sel\.chat, onSelect: \(k\) => window\.LiverSelection\?\.select\(row\.id, \{ chat: k \}\), onShow: \(\) => paintChatActs\(\), actions: chatActs \}\)/);
   assert.match(code, /window\.AgentActivity\.create\(\{ agentId: row\.id, kinds: \["in", "out"\]/, "у остальных — сообщения из ленты");

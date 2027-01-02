@@ -70,6 +70,7 @@ test("транскрипт → записи окна: получено, дума
   assert.equal(entries[0].at, "2026-12-01T10:00:00.000Z");
   assert.equal(entries[2].text, "Нужно прочитать файл отчёта");
   assert.deepEqual({ name: entries[4].name, text: entries[4].text }, { name: "Read", text: "C:/w/report.md" });
+  assert.equal(transcriptEntries(FIXTURE.map(line), { step: (name) => `шаг ${name}` })[4].step, "шаг Read", "слова о шаге — рядом с самим вызовом");
   assert.ok(entries[5].text.length <= 301, "длинный итог инструмента обрезан");
   assert.equal(entries[6].error, true, "итог с ошибкой отмечен");
   assert.deepEqual({ name: entries[7].name, text: entries[7].text }, { name: "reply", text: "Готово, отчёт в файле." }, "ответ в Telegram — текстом");

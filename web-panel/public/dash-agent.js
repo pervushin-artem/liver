@@ -204,7 +204,7 @@
       const turn = entry?.turn === undefined || entry?.turn === null || entry?.turn === "" ? null : String(entry.turn);
       if (kind === "turn" && turn !== null) seen.add(turn);
       return {
-        id: entry?.id ?? null, time: entry?.time ?? "", kind, text: String(entry?.text ?? ""), chat: entry?.chat ? String(entry.chat) : "",
+        id: entry?.id ?? null, time: entry?.time ?? "", kind, text: String(entry?.text ?? ""), detail: String(entry?.detail ?? ""), chat: entry?.chat ? String(entry.chat) : "",
         nested: kind !== "turn" && turn !== null && seen.has(turn), alert: kind === "error" || kind === "limit", label: `activity.kind.${kind}`,
       };
     });

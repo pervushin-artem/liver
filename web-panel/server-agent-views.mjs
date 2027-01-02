@@ -5,7 +5,7 @@ import { agentLogTail } from "../console-core/index.mjs";
 import { engineOf, perChatAgent } from "../console-core/engines.mjs";
 import { FALLBACK, panelTranslator, readLanguage } from "../console-core/i18n.mjs";
 import { chatTranscript, routerChats } from "../console-core/chat-transcript.mjs";
-import { activityNow, agentActivitySources, buildActivity } from "../console-core/activity-feed.mjs";
+import { activityNow, agentActivitySources, buildActivity, stepText } from "../console-core/activity-feed.mjs";
 import { describeEvent, readEvents } from "../console-core/agent-history.mjs";
 import { readNotices } from "../console-core/notices.mjs";
 import { claudeProjectsRoot } from "../console-core/session-state.mjs";
@@ -35,8 +35,10 @@ export function createAgentViews({ env, tr, findAgent }, { fleet, ownerUserIdOf 
       if (!routerChats(stateDir, { engine }).some((c) => c.key === key)) throw new HttpError(404, tr("server.no_chat"));
       const raw = url.searchParams.get("after");
       const after = raw !== null && /^\d{1,15}$/.test(raw) ? Number(raw) : null;
+      const t = panelTranslator(env);
+      const lang = readLanguage(env) ?? FALLBACK;
       const session = String(url.searchParams.get("session") ?? "").toLowerCase() || null;
-      return { key, ...chatTranscript({ stateDir, engine, key, projectsRoot: claudeProjectsRoot(env), after, session, env }) };
+      return { key, ...chatTranscript({ stateDir, engine, key, projectsRoot: claudeProjectsRoot(env), after, session, step: (name, input) => stepText(name, input, t, lang), env }) };
     }],
     // Лента «Что происходит» агента — только чтение (console-core/activity-feed.mjs): ходы,
     // шаги, сообщения, сбои. after — непрозрачный курсор прошлого ответа, chat — ключ чата.

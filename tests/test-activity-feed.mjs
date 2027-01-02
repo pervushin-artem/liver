@@ -50,14 +50,37 @@ const ROLLOUT = [
 
 test("шаги — по-человечески: файл, команда, правка, поиск; ответ в Telegram — не шаг", () => {
   assert.equal(stepText("Read", { file_path: "C:/work/notes/menu.md" }, ru), ru("activity.step.read", { file: "menu.md" }));
-  assert.equal(stepText("Bash", { command: "Get-Content .\\menu.md" }, ru), ru("activity.step.read", { file: "menu.md" }), "чтение файла командой — тоже «смотрит»");
-  assert.equal(stepText("Bash", { command: "npm test" }, en), en("activity.step.command", { command: "npm test" }));
+  assert.equal(stepText("Bash", { command: "Get-Content .\\menu.md" }, ru), ru("command.read_file", { file: "menu.md" }), "чтение файла командой — тоже «смотрит»");
+  assert.equal(stepText("Bash", { command: "npm test" }, en), en("command.test"), "без описания — разбор команды");
   assert.equal(stepText("Edit", { file_path: "/w/a/plan.md" }, ru), ru("activity.step.edit", { file: "plan.md" }));
   assert.equal(stepText("Grep", { pattern: "TODO" }, ru), ru("activity.step.search", { query: "TODO" }));
   assert.equal(stepText("mcp__plugin_telegram_telegram__reply", { text: "привет" }, ru), null);
   assert.equal(stepText("mcp__chat__react", {}, ru), null);
-  assert.equal(stepText("mcp__panel__timers", {}, ru), ru("activity.step.tool", { name: "timers" }));
+  assert.equal(stepText("mcp__panel__timers", {}, ru), ru("activity.step.timers"));
   assert.equal(stepText("Bash", { command: `echo ${"x".repeat(400)}` }, ru).length < 200, true, "длинная команда обрезана");
+});
+
+test("описание агента важнее разбора, если оно на языке панели; секреты, пути и адреса не показаны", () => {
+  const bash = (command, description, t = ru, lang = "ru") => stepText("Bash", { command, description }, t, lang);
+  assert.equal(bash("cd x; rm -f y", "Убрать старые черновики"), "Убрать старые черновики");
+  assert.equal(bash("npm test", "Run the unit tests", en, "en"), "Run the unit tests");
+  assert.equal(bash("npm test", "Run the unit tests"), ru("command.test"), "описание на другом языке — сначала разбор");
+  assert.equal(bash("frobnicate --all", "Tidy the shop"), "Tidy the shop", "не разобрали — описание как есть");
+  const key = ["sk", "proj", "Ab1".repeat(12)].join("-");
+  const said = bash("x", `Проверить ключ ${key} в C:\\work\\shop\\menu.md и ~/orders/new.csv на https://shop.example/a?b=c`);
+  assert.ok(!said.includes(key), said);
+  assert.match(said, /menu\.md и new\.csv на shop\.example$/);
+  assert.equal(bash("npm test", "x".repeat(500), en, "en").length <= 121, true);
+});
+
+test("инструменты — без внутренних имён, адресов и выражений", () => {
+  assert.equal(stepText("mcp__shop__sync_everything", {}, ru), ru("activity.step.tool"));
+  assert.equal(stepText("mcp__plugin_telegram_telegram__chat_history", {}, ru), ru("activity.step.chat"));
+  assert.equal(stepText("mcp__computer__computer_click", {}, ru), ru("activity.step.computer"));
+  assert.equal(stepText("TodoWrite", {}, ru), ru("activity.step.plan"));
+  assert.equal(stepText("Grep", { pattern: "^\\s*foo(" }, ru), ru("activity.step.search_some"));
+  assert.equal(stepText("WebFetch", { url: "https://shop.example/a?token=1" }, ru), ru("activity.step.web", { url: "shop.example" }));
+  assert.equal(stepText("Read", {}, ru), ru("activity.step.read_some"));
 });
 
 test("кто начал ход: человек в канале Claude, человек у Codex, таймер, письмо агента", () => {
@@ -102,8 +125,8 @@ test("Codex: ходы и шаги из rollout, сбои и лимит из laun
     assert.deepEqual(view.slice(0, 7), [
       ["in", "Что в меню?"],
       ["turn", ru("activity.turn.from", { name: "Анна" })],
-      ["step", ru("activity.step.read", { file: "menu.md" })],
-      ["step", ru("activity.step.command", { command: "npm test" })],
+      ["step", ru("command.read_file", { file: "menu.md" })],
+      ["step", ru("command.test")],
       ["step", ru("activity.step.edit", { file: "menu.md" })],
       ["out", "Суп и салат."],
       ["limit", view[6][1]],
@@ -118,7 +141,7 @@ test("Codex: ходы и шаги из rollout, сбои и лимит из laun
     assert.ok(feed.entries.filter((e) => e.kind === "step").every((e) => e.turn === turn.id), "шаги — внутри хода");
     assert.deepEqual([...new Set(feed.entries.filter((e) => ["in", "out"].includes(e.kind)).map((e) => e.chat))], ["dm-42"]);
     assert.equal(new Set(feed.entries.map((e) => e.id)).size, feed.entries.length, "id уникальны");
-    for (const e of feed.entries) assert.deepEqual(Object.keys(e), ["id", "time", "kind", "text", "chat", "turn"]);
+    for (const e of feed.entries) assert.deepEqual(Object.keys(e), ["id", "time", "kind", "text", ...(e.detail ? ["detail"] : []), "chat", "turn"]);
 
     // Только новое: после курсора — дописанное, повтор того же курсора — пусто.
     appendFileSync(rollout, line({ timestamp: "2026-12-27T10:01:00.000Z", type: "event_msg", payload: { type: "user_message", message: "[Таймер панели агентов] Сработал таймер «Почта» (t1)." } }));
@@ -194,7 +217,8 @@ test("Claude общего режима: ходы по каналу с чатом
       ["turn", "dm-42"], ["step", "dm-42"], ["step", "dm-42"], ["turn", "grp-1007"], ["limit", "grp-1007"], ["error", "grp-1007"], ["system", "grp-1007"],
     ]);
     assert.equal(feed.entries[0].text, en("activity.turn.from", { name: "Оля" }));
-    assert.equal(feed.entries[2].text, en("activity.step.command", { command: "npm run build" }));
+    assert.equal(feed.entries[2].text, en("command.build"));
+    assert.equal(feed.entries[2].detail, "npm run build", "сама команда — рядом, для «Работы агента»");
     assert.match(feed.entries[4].text, /Claude/);
     assert.equal(feed.entries[5].text, en("activity.error.api", { text: "API Error: 529 Overloaded" }));
     const own = buildActivity({ sources: [transcriptSource(file)], chat: "dm-42", t: en });
