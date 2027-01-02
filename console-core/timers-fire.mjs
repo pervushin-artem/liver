@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { isPaused, pausedWithin, readPause } from "./agent-pause.mjs";
 import { ScheduleStore } from "./schedule-store.mjs";
 import { knownEngine } from "./engines.mjs";
+import { registryOrNull } from "./config.mjs";
 import { readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
 import { TextError } from "./i18n.mjs";
 import { isValidId } from "./ids.mjs";
@@ -108,6 +109,8 @@ export function tick({ env = process.env, now = new Date(), adapterSet = adapter
     if (timer.lastResult?.status === "failed" && timer.lastResult.detail === why.detail) return;
     record(timer, { status: "failed", at: now.toISOString(), ...why }, env);
   };
+  let config; // реестр — один раз на обход и только когда есть что запускать
+  const registry = () => (config ??= registryOrNull(env));
   const sleepers = sleepersOnce(env, now);
   mutate(env, (data) => {
     for (const timer of data.timers) {
@@ -134,7 +137,7 @@ export function tick({ env = process.env, now = new Date(), adapterSet = adapter
         continue;
       }
       timer.lastFiredAt = now.toISOString();
-      const outcome = fire(timer, scheduledFor, { env, now, adapterSet, sleepers });
+      const outcome = fire(timer, scheduledFor, { env, now, adapterSet, config: registry(), sleepers });
       summary[outcome.bucket].push(timer.id);
       if (outcome.startRequest) summary.startRequests.push(timer.agent);
     }
@@ -173,8 +176,8 @@ export function tick({ env = process.env, now = new Date(), adapterSet = adapter
   return summary;
 }
 
-function fire(timer, scheduledFor, { env, now, adapterSet, sleepers, manual = false }) {
-  const agent = resolveAgent(timer.agent, env);
+function fire(timer, scheduledFor, { env, now, adapterSet, config, sleepers, manual = false }) {
+  const agent = resolveAgent(timer.agent, env, { config });
   const base = { at: now.toISOString(), scheduledFor, manual };
   if (!agent) {
     record(timer, { ...base, status: "failed", ...detailOf("timer.detail.agent_gone") }, env);

@@ -169,7 +169,7 @@ test("агент не запущен: skip — видно «пропущено»
   } finally { s.done(); }
 });
 
-test("обход читает список спящих один раз: пропавший посреди обхода файл ответа не меняет", () => {
+test("обход читает список спящих и реестр один раз: пропавший посреди обхода файл ответа не меняет", () => {
   const s = sandbox();
   try {
     for (const id of ["mail", "other"]) addTimer(hourly(id), { env: s.env, caller: OPERATOR, now: T0 });
@@ -177,7 +177,7 @@ test("обход читает список спящих один раз: про�
     const states = [];
     const status = (...args) => {
       const where = adapters.claude.status(...args);
-      rmSync(panelStateFile(s.env), { force: true });
+      for (const file of [panelStateFile(s.env), join(s.env.AGENT_CONSOLE_HOME, "config.json")]) rmSync(file, { force: true });
       states.push(where.state);
       return where;
     };
