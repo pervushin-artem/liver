@@ -24,7 +24,7 @@ import { readJsonOrDefault, retryBusy, writeFileAtomic } from "./fsutil.mjs";
 import { RUNTIME_DIR } from "./platform/bundled.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 import { WEBVIEW_SETUP, assertMicrosoftSigned, installWebview, sweepWebviewFolders, webviewByInstaller, webviewFolder, webviewVersion } from "./platform/webview2.mjs";
-import { programRunning, screenKnown, shellProgramIn, shellProgramsIn } from "./platform/window-shell.mjs";
+import { programRunning, recordsShell, screenKnown, shellName, shellProgramIn, shellProgramsIn } from "./platform/window-shell.mjs";
 import { fetchPart, packageParts, partFiles, partTarget, unpack } from "./runtime-parts.mjs";
 import { lockOwnerAlive } from "./update-journal.mjs";
 
@@ -75,6 +75,16 @@ function notDownloaded(error, { network, http }) {
 }
 
 const recordFile = (home, version) => join(home, `${version}.json`);
+/** Что известно о программе этого номера или null. */
+function recordOf(home, version, platform) {
+  const record = readJsonOrDefault(recordFile(home, version));
+  return recordsShell(record, platform) ? record : null;
+}
+function writeRecord(home, version, platform, now, result) {
+  const record = { ...result, program: shellName(platform), version, at: new Date(now()).toISOString() };
+  writeFileAtomic(recordFile(home, version), `${JSON.stringify(record)}\n`);
+  return record;
+}
 
 /** Что программа сказала о себе. Ответ — последняя строка stdout: { ok, version, protocol, engine | reason }. */
 function judge({ code, stdout, stderr }, { version, protocol }) {
@@ -207,13 +217,14 @@ async function sweep(home, keep, platform) {
 /**
  * Поставить и проверить программу окна. parts — таблица версии, на которую переходят (по умолчанию — этой
  * копии); fresh — заново, по просьбе человека; clean — убрать прежние номера; engine null — движок страниц не
- * трогать (обновление: программу проверит запуск панели); signal — отмена и срок. Не бросает: { state: "ready" |
+ * трогать (обновление: программу проверит запуск панели); judge false — только поставить: она нужна не для окна,
+ * и записанная причина, почему окну она не годится, остаётся; signal — отмена и срок. Не бросает: { state: "ready" |
  * "unchecked" (экрана или движка нет — проверит тот, у кого они будут) | "failed" (reason, detail) |
  * "unsupported" (для этой системы сборки нет) | "busy" (ставит другой процесс) | "cancelled" }.
  */
 export async function ensureWindowShell({
   parts = null, home = SHELL_HOME, platform = process.platform, target = partTarget(platform), env = process.env, fetchImpl, freeBytes,
-  check = checkShell, engine = WEBVIEW, fresh = false, clean = false, signal = new AbortController().signal, now = Date.now,
+  check = checkShell, judge = true, engine = WEBVIEW, fresh = false, clean = false, signal = new AbortController().signal, now = Date.now,
 } = {}) {
   let release = null;
   try {
@@ -226,16 +237,15 @@ export async function ensureWindowShell({
     const archive = join(home, basename(file[0]));
     if (clean) await sweep(home, [part.version, basename(archive), `${basename(archive)}.part`], platform);
     if (clean) await sweepEngine(home, platform, engine);
-    return await provide({ part, file, archive, home, platform, env, fetchImpl, freeBytes, check, engine, fresh, signal, now });
+    return await provide({ part, file, archive, home, platform, env, fetchImpl, freeBytes, check, judge, engine, fresh, signal, now });
   } catch (error) {
     return signal.aborted ? { state: "cancelled" } : unfit(error);
   } finally { release?.(); }
 }
 
-async function provide({ part, file: [url, sha256], archive, home, platform, env, fetchImpl, freeBytes, check, engine, fresh, signal, now }) {
+async function provide({ part, file: [url, sha256], archive, home, platform, env, fetchImpl, freeBytes, check, judge, engine, fresh, signal, now }) {
   const dir = join(home, part.version);
-  const record = recordFile(home, part.version);
-  const known = readJsonOrDefault(record);
+  const known = recordOf(home, part.version, platform);
   const placed = existsSync(shellProgramIn(dir, platform)) && !(fresh && known?.state === "failed");
   // Окно не открылось — проверка это не снимет: она его не открывает. Снимает человек (fresh) или новый номер.
   if (placed && (known?.state === "ready" || known?.reason === "window")) return known;
@@ -249,9 +259,10 @@ async function provide({ part, file: [url, sha256], archive, home, platform, env
       catch (error) { throw notDownloaded(error, { network: "download", http: "absent" }); }
       await unpack(archive, work, platform);
     }
-    if (engine) await ensureEngine({ home, platform, tried, fetchImpl, engine, signal, now });
-    if (engine) tried = null;
-    result = await judged({ program: shellProgramIn(placed ? dir : work, platform), part, platform, env, check, engine, signal });
+    if (judge && engine) await ensureEngine({ home, platform, tried, fetchImpl, engine, signal, now });
+    if (judge && engine) tried = null;
+    const program = shellProgramIn(placed ? dir : work, platform);
+    result = judge ? await judged({ program, part, platform, env, check, engine, signal }) : { state: "unchecked" };
     if (!placed) {
       await flushTree(work); // папка с номером не должна пережить пропажу питания без своих файлов
       if (existsSync(dir)) await renameSoon(dir, join(home, `.old-${part.version}-${Date.now()}`));
@@ -264,9 +275,8 @@ async function provide({ part, file: [url, sha256], archive, home, platform, env
     result = unfit(error);
     tried = error.tried ?? tried;
   } finally { await tidy(work); }
-  result = { ...result, ...(tried ? { tried } : {}), version: part.version, at: new Date(now()).toISOString() };
-  writeFileAtomic(record, `${JSON.stringify(result)}\n`);
-  return result;
+  if (!judge && known?.state === "failed" && !retryLater(known)) return result;
+  return writeRecord(home, part.version, platform, now, { ...result, ...(tried ? { tried } : {}) });
 }
 
 /** Проверка, если есть чем: экран виден, а движок, которого программе не хватило, не оставлен запуску панели. */
@@ -287,25 +297,31 @@ export async function whileBusy(ask, waitMs) {
   }
 }
 
-/** Что известно о программе окна этой копии, без запуска программ: как у ensureWindowShell и "absent" — ещё не ставили. */
+/**
+ * Что известно о программе окна этой копии, без запуска программ: как у ensureWindowShell и "absent" — ещё не ставили
+ * (fetched — архив уже здесь, сеть не нужна).
+ */
 export function windowShellStatus({ parts = null, home = SHELL_HOME, platform = process.platform, target = partTarget(platform) } = {}) {
   const part = (parts ?? packageParts()).shell;
-  if (!partFiles(part, target).length) return { state: "unsupported" };
-  const known = readJsonOrDefault(recordFile(home, part.version));
+  const [file] = partFiles(part, target);
+  if (!file) return { state: "unsupported" };
+  const known = recordOf(home, part.version, platform);
   if (known?.state === "failed") return known;
-  if (!existsSync(shellProgramIn(join(home, part.version), platform))) return { state: "absent" };
+  if (!existsSync(shellProgramIn(join(home, part.version), platform))) return { state: "absent", fetched: existsSync(join(home, basename(file[0]))) };
   return known ?? { state: "unchecked" };
 }
 
 /** Программа окна нынешнего номера или null; any — нет её, годится любая: она только передаст команду открытому окну. */
-export function placedShell({ parts = null, home = SHELL_HOME, platform = process.platform, any = false } = {}) {
+export function placedShell({ parts = null, home = SHELL_HOME, platform = process.platform, any = false, programs = shellProgramsIn } = {}) {
   const versions = [(parts ?? packageParts()).shell.version, ...(any && existsSync(home) ? readdirSync(home).filter((name) => VERSION.test(name)) : [])];
-  return versions.flatMap((version) => shellProgramsIn(join(home, version), platform)).find((program) => existsSync(program)) ?? null;
+  return versions.flatMap((version) => programs(join(home, version), platform)).find((program) => existsSync(program)) ?? null;
 }
 
+/** Программа, которая меняет задачи Планировщика заданий: умеет это та, что названа по-нынешнему. */
+export const placedTaskProgram = (options = {}) => placedShell({ ...options, programs: (dir, platform) => [shellProgramIn(dir, platform)] });
+
 /** Запомнить, что окно программы нынешнего номера не открылось: до «Проверить снова» или нового номера её не берут. */
-export function noteWindowFailure(detail, { parts = null, home = SHELL_HOME, now = Date.now } = {}) {
+export function noteWindowFailure(detail, { parts = null, home = SHELL_HOME, platform = process.platform, now = Date.now } = {}) {
   const { version } = (parts ?? packageParts()).shell;
-  const record = { state: "failed", reason: "window", detail: String(detail).slice(0, 600), version, at: new Date(now()).toISOString() };
-  writeFileAtomic(recordFile(home, version), `${JSON.stringify(record)}\n`);
+  writeRecord(home, version, platform, now, { state: "failed", reason: "window", detail: String(detail).slice(0, 600) });
 }

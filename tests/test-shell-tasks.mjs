@@ -52,8 +52,22 @@ test("библиотеки рядом с программой не берутс�
   assert.ok(names.size > 5, [...names].join(", "));
   for (const name of names) writeFileSync(join(dir, name), "not a library");
   const answer = spawnSync(liver, ["--tasks", "00"], { encoding: "utf8", windowsHide: true, timeout: 30_000 });
-  assert.equal(answer.status, 1, answer.stderr);
+  assert.equal(answer.status, 2, answer.stderr);
   assert.match(answer.stderr, /tasks: plan/);
+});
+
+test("чужой манифест и папка перенаправления рядом с программой ничего не подменяют", { skip }, () => {
+  const { dir, liver } = liverCopy("redirect");
+  const names = new Set(readFileSync(liver).toString("latin1").match(/\b[\w-]{2,40}\.dll\b/gi).map((name) => name.toLowerCase()));
+  const folder = join(dir, "Liver.exe.local");
+  mkdirSync(folder);
+  for (const place of [dir, folder]) for (const name of names) writeFileSync(join(place, name), "not a library");
+  writeFileSync(join(dir, "Liver.exe.manifest"), `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+${[...names].map((name) => `  <file name="${name}"/>`).join("\n")}
+</assembly>`);
+  const answer = spawnSync(liver, ["--tasks", "00"], { encoding: "utf8", windowsHide: true, timeout: 30_000 });
+  assert.equal(answer.status, 2, `${answer.error ?? ""} ${answer.stderr}`);
 });
 
 test("настоящие задачи: создать, заменить, прочитать, удалить; чужую программу и чужую папку не пускает", { skip }, async () => {
@@ -64,14 +78,16 @@ test("настоящие задачи: создать, заменить, про�
   const task = { name, sid: token.sid, program: electron, highest: false, logon: false, enabled: false, description: "Liver: проверка <&> \"x\" (удаляет сам тест)" };
   // Ответ программы — в журнал теста: код выхода причины не говорит.
   const run = async (program, args, options) => {
-    const answer = spawnSync(program, args, { ...options, stdio: "pipe", encoding: "utf8" });
+    const answer = spawnSync(program, args, { ...options, windowsHide: true, stdio: "pipe", encoding: "utf8" });
     if (answer.stderr) console.log(answer.stderr.trim());
     return answer;
   };
   const as = (fields, options = {}) => applyTasks({ create: [{ ...task, ...fields }] }, { liver, run, ...options });
   try {
     for (const program of [join(process.env.SystemRoot, "System32", "cmd.exe"), join(dirname(electron), "..\\..\\..\\..\\..\\x.exe")]) {
-      assert.deepEqual(await as({ program }), { ok: false, elevated: false, declined: false, code: 1 }, program);
+      const { ok, reason, detail } = await as({ program });
+      assert.deepEqual([ok, reason], [false, "plan"], program);
+      assert.match(detail, /is not in/, program);
     }
     assert.equal((await as({ name: "\\Other\\x" })).ok, false);
     assert.equal(queryTask(name), null);

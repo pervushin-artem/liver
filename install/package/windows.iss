@@ -104,6 +104,7 @@ Type: filesandordirs; Name: "{app}\app"
 [Code]
 var
   Ready: Boolean;
+  LeftToDo: String;
 
 function Prepared: Boolean;
 begin
@@ -243,12 +244,15 @@ begin
   Result := True;
   if not FileExists(ExpandConstant('{app}\app\runtime\node\node.exe')) then exit;
   LogFile := ExpandConstant('{tmp}\liver-uninstall.log');
-  Result := RunNode(ExpandConstant('{app}\app'), 'uninstall.mjs', LogFile);
+  { Осталось сделать человеку самому — показывается в конце удаления. }
+  Result := RunNodeArgs(ExpandConstant('{app}\app'), 'uninstall.mjs', '"' + ExpandConstant('{tmp}\liver-left.txt') + '"', LogFile);
+  LeftToDo := LastLines(ExpandConstant('{tmp}\liver-left.txt'));
   if not Result then SuppressibleMsgBox(FmtMessage(CustomMessage('Stopping'), [LastLines(LogFile)]), mbError, MB_OK, IDOK);
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 begin
+  if (Step = usPostUninstall) and (LeftToDo <> '') then SuppressibleMsgBox(LeftToDo, mbInformation, MB_OK, IDOK);
   if (Step = usPostUninstall) and DirExists(ExpandConstant('{app}\data')) then
     SuppressibleMsgBox(FmtMessage(CustomMessage('DataKept'), [ExpandConstant('{app}\data')]), mbInformation, MB_OK, IDOK);
 end;

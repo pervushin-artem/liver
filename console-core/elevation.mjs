@@ -18,20 +18,29 @@
 
 import { existsSync, rmSync } from "node:fs";
 
+import { readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
 import { readRunAsAdmin, writeRunAsAdmin } from "./i18n.mjs";
-import { VIA_TASK_ARG, applyTasks, elevationSupported, legacyAutostartLink, markStarted, ownToken, queryTask, runTask, taskNames, waitStarted } from "./platform/elevation.mjs";
+import { consoleHome } from "./paths.mjs";
+import { VIA_TASK_ARG, applyTasks, deleteTask, elevationSupported, legacyAutostartLink, markStarted, ownToken, queryTask, runTask, taskNames, waitStarted } from "./platform/elevation.mjs";
 import { taskProgram } from "./task-program.mjs";
+import { placedTaskProgram } from "./window-shell.mjs";
 
 export { VIA_TASK_ARG, elevationSupported, runTask };
 
 /** applyTasks с программой, которая это делает; нет её — { ok: false, reason, detail }. */
 async function changeTasks(plan, options) {
-  const { program, ...missing } = await taskProgram();
-  return program ? applyTasks(plan, { ...options, liver: program }) : { ok: false, declined: false, ...missing };
+  const { program, ...missing } = await taskProgram({ onWait: () => options.onStep?.("program") });
+  return program ? applyTasks(plan, { ...options, liver: program }) : { ok: false, ...missing };
+}
+
+/** Убрать задачи при удалении Liver: программой любого поставленного номера, ничего не скачивая. */
+async function dropTasks(names, { elevate }) {
+  const program = placedTaskProgram({ any: true });
+  if (program) await applyTasks({ remove: names }, { liver: program, elevate });
 }
 
 const REAL = {
-  readToken: ownToken, queryTask, runTask, applyTasks: changeTasks, waitStarted,
+  readToken: ownToken, queryTask, runTask, applyTasks: changeTasks, dropTasks, deleteTask, waitStarted,
   legacyLink: (env) => (existsSync(legacyAutostartLink(env)) ? legacyAutostartLink(env) : null), removeFile: (path) => rmSync(path, { force: true }),
 };
 
@@ -76,13 +85,28 @@ export function elevationState({ supported, wanted, token, task }) {
   return "restart";
 }
 
+// О чём спросили человека в окне UAC: { on, autostart }. Он может ответить, когда панели, которая спрашивала, уже
+// нет (перезапуск, сбой): задачи изменятся без неё, а выключатель приведёт к ним следующий, кто их прочтёт.
+const askedFile = (env) => join(consoleHome(env), "runtime", "elevation-asked.json");
+
+/** Задачи встали: записать выключатель. Прежний ярлык автозагрузки поднял бы панель без прав — убрать. */
+function settle(on, { env, autostart, deps }) {
+  const legacy = autostart && deps.legacyLink(env);
+  if (legacy) deps.removeFile(legacy);
+  writeRunAsAdmin(env, on);
+  rmSync(askedFile(env), { force: true });
+}
+
 /** Всё, что нужно решениям, одним разом. appDir — папка desktop/. */
 export function elevationFacts({ appDir, env = process.env, platform = process.platform, deps = REAL }) {
   const supported = available(env, platform);
   const token = supported ? deps.readToken() : null;
   if (!supported || !token) return { supported, wanted: supported && readRunAsAdmin(env), token: null, task: null, logon: null, names: null };
   const names = taskNames(appDir, token.sid);
-  return { supported, wanted: readRunAsAdmin(env), token, task: deps.queryTask(names.main), logon: deps.queryTask(names.logon), names };
+  const [task, logon] = [deps.queryTask(names.main), deps.queryTask(names.logon)];
+  const asked = readJsonOrDefault(askedFile(env), null);
+  if (asked && alreadyAs({ main: task, logon, token, highest: asked.on, autostart: asked.autostart })) settle(asked.on, { env, autostart: asked.autostart, deps });
+  return { supported, wanted: readRunAsAdmin(env), token, task, logon, names };
 }
 
 /**
@@ -140,8 +164,8 @@ export function tasksPlan({ names, sid, program, highest, autostart, describe = 
   return { create, remove: autostart ? [] : [names.logon] };
 }
 
-/** Почему не вышло: «Нет» человека, нет программы, которая меняет задачи (task-program.mjs), или её отказ. */
-const refusal = ({ declined, code, reason, detail }) => ({ ok: false, declined, code, reason: declined ? "declined" : reason ?? "failed", ...(detail ? { detail } : {}) });
+/** Отказ словами для человека; t — переводчик. */
+export const refusalText = (t, { reason, code = "", detail = "", tasks = "" }) => t(`server.elevation.${reason ?? "failed"}`, { code, detail, tasks });
 
 /** Задачи уже такие, как нужно: менять нечего (и окна UAC не нужно). */
 const alreadyAs = ({ main, logon, token, highest, autostart }) => ours(main, token) && main.highest === highest
@@ -152,10 +176,11 @@ const alreadyAs = ({ main, logon, token, highest, autostart }) => ours(main, tok
  * выключатель. autostart — null: оставить как есть (задача входа или прежний ярлык
  * «Автозагрузки» уже есть — да; ярлык после успеха убирается: он поднял бы панель без прав).
  * Задачи уже такие — их не трогать; выключить, когда задач нет, — только выключатель.
- * → { ok, declined, code, reason, detail }; выключатель меняется, только если задачи встали.
+ * → { ok: true } или { ok: false, reason, code, detail } (applyTasks, task-program.mjs); выключатель меняется, только
+ * если задачи встали. onStep — чего ждём: "program" — программа ставится, "answer" — человек отвечает в окне UAC.
  * program — electron.exe; appDir — папка desktop/.
  */
-export async function setElevation(on, { appDir, program, env = process.env, platform = process.platform, autostart = null, describe, deps = REAL }) {
+export async function setElevation(on, { appDir, program, env = process.env, platform = process.platform, autostart = null, describe, onStep, deps = REAL }) {
   if (!available(env, platform)) return { ok: false, reason: "unsupported" };
   const token = deps.readToken();
   if (!token) return { ok: false, reason: "unknown" };
@@ -163,19 +188,21 @@ export async function setElevation(on, { appDir, program, env = process.env, pla
   const names = taskNames(appDir, token.sid);
   const main = deps.queryTask(names.main);
   const logonTask = deps.queryTask(names.logon);
-  const legacy = deps.legacyLink(env);
-  const logon = autostart ?? Boolean(logonTask || legacy);
+  const logon = autostart ?? Boolean(logonTask || deps.legacyLink(env));
   const nothing = !on && !main && !logonTask && autostart === null;
-  if (!nothing && !alreadyAs({ main, logon: logonTask, token, highest: on, autostart: logon })) {
+  const changes = !nothing && !alreadyAs({ main, logon: logonTask, token, highest: on, autostart: logon });
+  if (changes) {
     const plan = tasksPlan({ names, sid: token.sid, program, highest: on, autostart: logon, describe });
     // Наивысшие права без повышенного процесса не дать: сразу окно UAC. Снять их — сначала
     // без него (вдруг Windows разрешит), не вышло — то же окно.
-    const result = await deps.applyTasks(plan, { elevate: token.adminCapable, needsAdmin: on && !token.elevated });
-    if (!result.ok) return refusal(result);
-    if (legacy && logon) deps.removeFile(legacy);
+    writeFileAtomic(askedFile(env), JSON.stringify({ on, autostart: logon }));
+    const result = await deps.applyTasks(plan, { elevate: token.adminCapable, needsAdmin: on && !token.elevated, ...(onStep ? { onStep } : {}) });
+    // Программа могла ответить отказом, а Планировщик — всё же сделать (не дождалась его): судят по задачам.
+    const applied = result.ok || (result.reason !== "declined" && alreadyAs({ main: deps.queryTask(names.main), logon: deps.queryTask(names.logon), token, highest: on, autostart: logon }));
+    if (!applied) { rmSync(askedFile(env), { force: true }); return result; }
   }
-  writeRunAsAdmin(env, on);
-  return { ok: true, code: 0 };
+  settle(on, { env, autostart: changes && logon, deps });
+  return { ok: true };
 }
 
 /**
@@ -188,21 +215,28 @@ export async function setAutostartTask(on, { appDir, program, env = process.env,
   if (!token) return { ok: false, reason: "unknown" };
   const wanted = readRunAsAdmin(env) && token.adminCapable;
   const names = taskNames(appDir, token.sid);
-  if (alreadyAs({ main: deps.queryTask(names.main), logon: deps.queryTask(names.logon), token, highest: wanted, autostart: on })) return { ok: true, code: 0 };
+  if (alreadyAs({ main: deps.queryTask(names.main), logon: deps.queryTask(names.logon), token, highest: wanted, autostart: on })) return { ok: true };
   const plan = tasksPlan({ names, sid: token.sid, program, highest: wanted, autostart: on, describe });
-  const result = await deps.applyTasks(plan, { elevate: token.adminCapable, needsAdmin: wanted && !token.elevated });
-  return result.ok ? { ok: true, code: 0 } : refusal(result);
+  return deps.applyTasks(plan, { elevate: token.adminCapable, needsAdmin: wanted && !token.elevated });
 }
 
-/** Убрать задачи этой папки этого человека (удаление Liver). */
+/**
+ * Убрать задачи этой папки этого человека (удаление Liver). Задача с наивысшими правами без Liver опасна: папка её
+ * программы открыта человеку на запись. Поэтому нет программы окна — удаляет сама Windows, а осталась — { ok: false,
+ * reason: "left", tasks }: убрать её сможет только человек.
+ */
 export async function removeTasks({ appDir, env = process.env, platform = process.platform, deps = REAL }) {
   if (!available(env, platform)) return { ok: true };
   const token = deps.readToken();
   if (!token) return { ok: false, reason: "unknown" };
   const names = taskNames(appDir, token.sid);
-  if (!deps.queryTask(names.main) && !deps.queryTask(names.logon)) return { ok: true };
-  const result = await deps.applyTasks({ create: [], remove: [names.main, names.logon] }, { elevate: token.adminCapable, needsAdmin: false });
-  return result?.ok === false ? refusal(result) : { ok: true };
+  rmSync(askedFile(env), { force: true });
+  const left = () => [names.main, names.logon].filter((name) => deps.queryTask(name));
+  let tasks = left();
+  if (tasks.length) await deps.dropTasks(tasks, { elevate: token.adminCapable });
+  for (const name of tasks = left()) deps.deleteTask(name);
+  if (tasks.length) tasks = left();
+  return tasks.length ? { ok: false, reason: "left", tasks: tasks.join(", ") } : { ok: true };
 }
 
 /** Этот процесс — с правами администратора (Windows; иначе false). */

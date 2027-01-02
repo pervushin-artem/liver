@@ -6,7 +6,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import vm from "node:vm";
 
@@ -14,9 +14,10 @@ import { killAndWait, removeTestDir } from "./helpers/cleanup.mjs";
 import { tryFileLock } from "../console-core/file-lock.mjs";
 import { systemTar } from "../console-core/platform/programs.mjs";
 import { WEBVIEW_SETUP, assertMicrosoftSigned, installWebview, parseWebviewVersion, sweepWebviewFolders, webviewByInstaller, webviewFolder, webviewVersion } from "../console-core/platform/webview2.mjs";
-import { screenKnown, shellProgramIn, webviewCommand } from "../console-core/platform/window-shell.mjs";
+import { recordsShell, screenKnown, shellProgramIn, webviewCommand } from "../console-core/platform/window-shell.mjs";
 import { packageParts, partTarget } from "../console-core/runtime-parts.mjs";
-import { SHELL_REASONS, checkShell, ensureWindowShell, noteWindowFailure, placedShell, retryLater, windowShellStatus } from "../console-core/window-shell.mjs";
+import { SHELL_REASONS, checkShell, ensureWindowShell, noteWindowFailure, placedShell, placedTaskProgram, retryLater, windowShellStatus } from "../console-core/window-shell.mjs";
+import { readyShell } from "../desktop/handover.mjs";
 import { PROTOCOL } from "../shell/host.mjs";
 import { createWindowShell } from "../web-panel/server-window.mjs";
 import { VIEW_KEY, readWindowView } from "../web-panel/window-view.mjs";
@@ -246,6 +247,43 @@ test("окно не открылось — этот номер больше не
   assert.equal(placedShell({ parts: next, home, any: true }), shellProgramIn(join(home, "1.0.0")), "открытому окну команду передаст и прежняя");
   assert.equal((await ensure(next)).state, "ready");
   assert.equal((await ensure(parts, { fresh: true })).state, "ready");
+}));
+
+test("обновил прежний код, который искал программу под прежним именем: его приговор не в счёт, новое окно — сразу и без сети", () => withWorld(async ({ home, calls, net, table, ensure, status }) => {
+  const parts = table("1.2.0");
+  await ensure(parts, { check: async () => { throw Object.assign(new Error("ENOENT"), { reason: "start" }); } });
+  assert.equal(status(parts).state, "failed", "свой приговор — в силе");
+  const record = join(home, "1.2.0.json");
+  const { program, ...old } = JSON.parse(readFileSync(record, "utf8"));
+  assert.equal(program, basename(shellProgramIn("")));
+  // До 0.1.2 имени в записи не было; имя сменилось только на Windows.
+  writeFileSync(record, JSON.stringify(process.platform === "win32" ? old : { ...old, program: "before" }));
+  assert.deepEqual(status(parts), { state: "absent", fetched: true });
+  net.online = false;
+  const opened = await readyShell({}, { known: () => status(parts), ensure: (options) => ensure(parts, options), placed: () => placedShell({ parts, home }) });
+  assert.deepEqual(opened, { program: shellProgramIn(join(home, "1.2.0")) });
+  assert.equal(calls.length, 1);
+  assert.deepEqual([["win32", {}], ["win32", { program: "Liver.exe" }], ["linux", {}], ["darwin", { program: "liver-shell" }]].map(([platform, known]) => recordsShell(known, platform)), [false, true, true, true]);
+}));
+
+test("программа нужна не для окна: ставится без проверки, а причина, почему окну она не годится, остаётся", () => withWorld(async ({ home, net, table, ensure, status }) => {
+  const parts = table("1.0.0");
+  const unfit = async () => { throw Object.assign(new Error("no lib"), { reason: "library" }); };
+  await ensure(parts, { check: unfit });
+  assert.equal(placedTaskProgram({ parts, home }), null);
+  assert.equal((await ensure(parts, { judge: false, check: () => assert.fail("не проверяется") })).state, "unchecked");
+  assert.equal(placedTaskProgram({ parts, home }), shellProgramIn(join(home, "1.0.0")));
+  assert.deepEqual([status(parts).state, status(parts).reason], ["failed", "library"]);
+  const next = table("1.1.0");
+  net.online = false;
+  assert.equal((await ensure(next, { judge: false })).reason, "download");
+  assert.equal(status(next).reason, "download", "нет сети — пройдёт само, это не приговор");
+  net.online = true;
+  await ensure(next, { judge: false });
+  assert.equal(status(next).state, "unchecked");
+  // Прежний номер задачи менять умеет, только если его программа названа по-нынешнему.
+  assert.equal(placedTaskProgram({ parts: table("2.0.0"), home, any: true }) !== null, true);
+  assert.equal(placedTaskProgram({ parts: table("2.0.0"), home }), null);
 }));
 
 test("ставит другой процесс — не мешать, повторить позже", () => withWorld(async ({ home, table, ensure }) => {

@@ -31,6 +31,13 @@ export const VIA_TASK_ARG = "--liver-via-task";
 const HIGH_INTEGRITY = 12288;
 /** Код Windows «Операция отменена пользователем» — человек сказал «Нет» в окне UAC. */
 export const DECLINED = 1223;
+/** Liver.exe не приняла план (shell/src/platform/tasks.rs). */
+const BAD_PLAN = 2;
+/** Не разрешила система: нет прав; политика; защита приложений; антивирус. */
+const FORBIDDEN = new Set([0x80070005, 0x800704ec, 0x800711c7, 0x800700e1]);
+/** Код выхода Liver.exe — словом для людей: server.elevation.* словаря. Код Windows (HRESULT) — с единицы в старшем бите. */
+const reasonOf = (code) => (code === DECLINED ? "declined" : code === BAD_PLAN ? "plan" : FORBIDDEN.has(code) ? "policy" : code >>> 28 === 8 ? "scheduler" : "failed");
+const codeText = (code) => (code > 0xffff ? `0x${code.toString(16).toUpperCase()}` : String(code));
 
 /** Есть ли у этой системы повышение прав для панели. Только Windows. */
 export function elevationSupported(platform = process.platform) {
@@ -66,13 +73,13 @@ export function parseToken(text) {
   return { sid, elevated: Number(level[1]) >= HIGH_INTEGRITY, adminCapable: sids.includes("S-1-5-32-544") };
 }
 
-/** Маркер этого процесса (whoami.exe из System32, ~30 мс) или null — не узнать. */
 /** Маркер этого процесса один раз за его жизнь (он не меняется). */
 export function ownToken() {
   if (ownToken.value === undefined) ownToken.value = readToken();
   return ownToken.value;
 }
 
+/** Маркер этого процесса (whoami.exe из System32, ~30 мс) или null — не узнать. */
 export function readToken({ run = execFileSync } = {}) {
   try {
     return parseToken(run(windowsProgram("whoami.exe"), ["/user", "/groups", "/fo", "csv", "/nh"], { encoding: "latin1", windowsHide: true, timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] }));
@@ -143,14 +150,20 @@ export function runTask(name, { run = spawnSync } = {}) {
   return result.status === 0;
 }
 
-/** Запуск без ожидания цикла событий: окно UAC ждёт человека минутами, сервер панели работает. → { status } */
-export function spawnAsync(program, args, options) {
+/** Запуск без ожидания цикла событий: окно UAC ждёт человека минутами, сервер панели работает. → { status, stderr } */
+export function spawnAsync(program, args, { timeout }) {
   return new Promise((done) => {
-    const child = spawn(program, args, { ...options, windowsHide: true });
-    const timer = setTimeout(() => { try { child.kill(); } catch { /* уже вышел */ } }, options.timeout ?? 60_000);
-    child.once("error", () => { clearTimeout(timer); done({ status: 1 }); });
-    child.once("exit", (code) => { clearTimeout(timer); done({ status: code ?? 1 }); });
+    let stderr = "";
+    const child = spawn(program, args, { windowsHide: true, timeout, stdio: ["ignore", "ignore", "pipe"] });
+    child.stderr?.setEncoding("utf8").on("data", (text) => { stderr = (stderr + text).slice(-2000); });
+    child.once("error", (error) => done({ status: 1, stderr: error.message }));
+    child.once("close", (code) => done({ status: code ?? 1, stderr }));
   });
+}
+
+/** Удалить задачу самой Windows, без окна UAC: для удаления Liver, когда его программы уже нет. */
+export function deleteTask(name, { run = spawnSync } = {}) {
+  run(SCHTASKS(), ["/delete", "/tn", name, "/f"], { windowsHide: true, timeout: 15_000, stdio: "ignore" });
 }
 
 /** План для командной строки: JSON в шестнадцатеричной записи — кавычки и пробелы её не разорвут. */
@@ -160,18 +173,20 @@ export const encodePlan = (plan) => Buffer.from(JSON.stringify(plan), "utf8").to
  * Привести задачи к нужному виду: create — [{ name, sid, program, highest, logon, enabled, description }], remove —
  * имена. Делает это liver — программа окна (shell/src/platform/tasks.rs): что ещё есть в задаче и что в неё не
  * пустить, решает она. Сначала без прав администратора (задачу без наивысших прав человек создаёт сам); не вышло и
- * elevate — то же одним окном UAC. → { ok, elevated, declined, code }.
- * Окно UAC ждёт человека до пяти минут; ответ позже применится целиком (план — в самой команде),
- * но выключатель панели тогда не записан — «Настройки» покажут, что вышло.
+ * elevate — то же одним окном UAC (перед ним — onStep). → { ok: true } или { ok: false, reason, code, detail }: слово
+ * словаря, код и что сказала программа — для журнала.
+ * Ответ человека в окне UAC ждут без срока: снятая программа окна не закрыла бы, и «Да» изменило бы задачи без Liver.
  */
-export async function applyTasks({ create = [], remove = [] }, { liver, elevate = false, needsAdmin = false, run = spawnAsync } = {}) {
+export async function applyTasks({ create = [], remove = [] }, { liver, elevate = false, needsAdmin = false, onStep = () => {}, run = spawnAsync } = {}) {
   const plan = encodePlan({ create, remove });
-  const ask = async (mode, timeout) => (await run(liver, [mode, plan], { windowsHide: true, timeout, stdio: "ignore" }))?.status ?? 1;
+  const ask = async (mode, timeout) => {
+    const { status, stderr } = await run(liver, [mode, plan], { timeout });
+    return status === 0 ? { ok: true } : { ok: false, reason: reasonOf(status), code: codeText(status), detail: String(stderr ?? "").trim() };
+  };
   if (!needsAdmin) {
-    const code = await ask("--tasks", 60_000);
-    if (code === 0) return { ok: true, elevated: false, declined: false, code };
-    if (!elevate) return { ok: false, elevated: false, declined: false, code };
+    const result = await ask("--tasks", 60_000);
+    if (result.ok || !elevate) return result;
   }
-  const code = await ask("--tasks-as-admin", 5 * 60_000);
-  return { ok: code === 0, elevated: true, declined: code === DECLINED, code };
+  onStep("answer");
+  return ask("--tasks-as-admin", 0);
 }

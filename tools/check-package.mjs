@@ -355,9 +355,19 @@ if (win) {
   assert.equal(offline.status, 1, offline.stdout);
   assert.ok(offline.stderr.includes(panelTranslator()("server.elevation.program_download")), offline.stderr);
   assert.equal(facts().task, null, "программы нет, а задача есть");
-  for (const args of [["on"], ["autostart", "on"]]) { const done = ask(args); assert.equal(done.status, 0, done.stderr); }
-  const { task, logon } = facts();
-  assert.ok(task?.highest && logon?.highest, JSON.stringify({ task, logon }));
+  const turnOn = () => {
+    for (const args of [["on"], ["autostart", "on"]]) { const done = ask(args); assert.equal(done.status, 0, done.stderr); }
+    const { task, logon } = facts();
+    assert.ok(task?.highest && logon?.highest, JSON.stringify({ task, logon }));
+  };
+  turnOn();
+  // Удаление без программы окна и без сети: задачу с правами убирает сама Windows.
+  rmSync(join(app, "runtime", "shell"), { recursive: true });
+  const removed = ask(["remove"], { HTTPS_PROXY: "http://127.0.0.1:9", NO_PROXY: "" });
+  assert.equal(removed.status, 0, removed.stderr);
+  assert.deepEqual([facts().task, facts().logon], [null, null], "задачи остались без программы");
+  assert.ok(!existsSync(join(app, "runtime", "shell")), "ради удаления программа не скачивается");
+  turnOn();
   console.log("ok: права администратора включены, задачи на месте");
 }
 console.log(`ok: ${base}`);
