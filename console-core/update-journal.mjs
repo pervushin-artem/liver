@@ -37,6 +37,8 @@ const LOCK_STALE_MS = 60_000;
 const REUSED_PID_MS = 60_000;
 /** Узнанного владельца помнить столько: он мог закончить, а номер — тут же достаться другой программе. */
 const OWNER_KNOWN_MS = 10_000;
+/** «Не узнали» — столько: система занята, и спрашивать её на каждой попытке взять замок — только занимать дальше. */
+const OWNER_UNKNOWN_MS = 3_000;
 
 export function updatePaths(root) {
   const dir = join(root, ".liver-update");
@@ -46,28 +48,29 @@ export function updatePaths(root) {
 /** Запись незаконченного обновления или null. Не читается (занята) — исключение: «не знаю» — не «нет». */
 export const readUpdateRecord = (root) => readJsonState(updatePaths(root).record, { valid: (r) => typeof r?.from === "string" && typeof r.to === "string" && Array.isArray(r.parts) });
 
-/** «pid время» замка → { owner, at }: его ли это процесс. Ждущий спрашивает раз за разом, а на Windows это PowerShell. */
+/** «pid время» замка → { owner, at }: его ли это процесс, null — не узнали. Ждущий спрашивает раз за разом, а на Windows это PowerShell. */
 const owners = new Map();
 
 function olderThanLock(pid, at) {
   const created = processIdentity(pid)?.created;
   return Number.isFinite(created) ? created - Date.parse(at) <= REUSED_PID_MS : null;
 }
+const askOwner = (pid, { at, born }) => (born ? bornAs(pid, born) : olderThanLock(pid, at));
 
 /**
  * Жив ли владелец замка: его номер мог достаться другой программе (Windows раздаёт освободившиеся
- * сразу), поэтому сверяется и его запуск (bornAs). Не узнали, он ли это, — «жив», но спросим снова.
+ * сразу), поэтому сверяется и его запуск (bornAs). Не узнали, он ли это, — «жив», но вскоре спросим снова.
  * Для tryFileLock с ownerOnly.
  */
-export function lockOwnerAlive(pid, { at, born }) {
+export function lockOwnerAlive(pid, { at, born }, isOwner = askOwner) {
   if (!pidAlive(pid)) return false;
   const key = `${pid} ${at}`;
   const known = owners.get(key);
-  if (known && (!known.owner || Date.now() - known.at < OWNER_KNOWN_MS)) return known.owner;
-  const owner = born ? bornAs(pid, born) : olderThanLock(pid, at);
-  if (owner === null) return pidAlive(pid); // процесс кончился, пока о нём спрашивали
+  if (known?.owner === false) return false;
+  if (known && Date.now() - known.at < (known.owner ? OWNER_KNOWN_MS : OWNER_UNKNOWN_MS)) return true;
+  const owner = isOwner(pid, { at, born });
   owners.set(key, { owner, at: Date.now() });
-  return owner;
+  return owner ?? pidAlive(pid); // процесс мог кончиться, пока о нём спрашивали
 }
 
 /**

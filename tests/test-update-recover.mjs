@@ -16,7 +16,7 @@ import { noticeAfter, noticeCommand } from "../console-core/platform/notice.mjs"
 import { clearLoginOnce, loginOncePlan, setLoginOnce } from "../console-core/platform/login-once.mjs";
 import { ownBirth, processIdentity } from "../console-core/platform/processes.mjs";
 import { LIBS_LEFT, nodePrograms, openGate } from "../console-core/update-gate.mjs";
-import { dismissProblems, noteProblem, openUpdateRecord, readProblems, settleProblem, takeUpdateLock, updatePaths } from "../console-core/update-journal.mjs";
+import { dismissProblems, lockOwnerAlive, noteProblem, openUpdateRecord, readProblems, settleProblem, takeUpdateLock, updatePaths } from "../console-core/update-journal.mjs";
 import { applyUpdate } from "../console-core/update.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { exited, removeTestDir } from "./helpers/cleanup.mjs";
@@ -360,6 +360,19 @@ test("номер процесса оборванного обновления д
   setTimeout(release, 500);
   await updateWith(at, {});
   assert.deepEqual(state(at.root), NEW);
+});
+
+test("кто держит замок, не узнать — замок занят, а систему не спрашивают на каждой попытке; узнали — ответ верен", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const answers = [null, null, false];
+  let asked = 0;
+  const alive = () => lockOwnerAlive(process.pid, { at: "неизвестный владелец" }, () => { asked++; return answers.shift(); });
+  for (let i = 0; i < 20; i++) assert.equal(alive(), true);
+  assert.equal(asked, 1);
+  t.mock.timers.tick(5_000);
+  assert.deepEqual([alive(), alive(), asked], [true, true, 2], "спросили снова");
+  t.mock.timers.tick(5_000);
+  assert.deepEqual([alive(), alive(), asked], [false, false, 3], "не он — насовсем");
 });
 
 test("библиотеки держит другая программа (Windows): обновление отказывает, прежние целы", { skip: process.platform !== "win32" && "открытый файл не мешает переименованию" }, async () => {
