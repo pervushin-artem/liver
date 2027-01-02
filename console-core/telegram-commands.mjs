@@ -10,6 +10,7 @@
 import { join } from "node:path";
 
 import { engineOf } from "./engines.mjs";
+import { StaleCodeError, lazyImport } from "./lazy-import.mjs";
 import { serviceText } from "./service-text.mjs";
 import {
   CALLBACK_PREFIX, CONFIRM_MS, GROUP_REFUSAL_MS, commandNameOf, commandOwnerOf, commandTargetOf, commandTranslator, commandVerdict,
@@ -19,7 +20,7 @@ import { sameSecret } from "./signature.mjs";
 import { RESTART_FILE, RESTART_RESULT_MS, createRestartCommand } from "./telegram-restart.mjs";
 
 // Настройки агента — отдельным модулем и только при первой такой команде (реестр, каталоги моделей).
-const setting = (name) => async (ctx) => (await import("./telegram-agent-setting.mjs")).createSettingCommand(ctx, name);
+const setting = (name) => async (ctx) => (await lazyImport(() => import("./telegram-agent-setting.mjs"), { t: ctx.t, log: ctx.log })).createSettingCommand(ctx, name);
 
 /**
  * Команды по порядку меню. file — запрос с кнопками в каталоге состояния бота; refusal — отказ
@@ -58,6 +59,7 @@ export function createPanelCommands({
   };
   const tn = (key, params = {}) => t(key, { name: agentId, ...params });
   const say = (text) => serviceText(text, t);
+  const loadFailure = (error) => (error instanceof StaleCodeError ? error.message : tn("telegram.command.failed"));
   const quiet = (what) => (error) => log(`команды: ${what}: ${error?.message ?? error}`);
   const edit = (record, text) => call("editMessageText", { chat_id: record.chatId, message_id: record.messageId, text });
   const stores = new Map(PANEL_COMMANDS.map((c) => [c.name, createButtonStore({
@@ -102,7 +104,7 @@ export function createPanelCommands({
     let run;
     try { run = await handler(name); } catch (error) {
       log(`команды: /${name} не загрузилась: ${error?.message ?? error}`);
-      await reply(say(tn("telegram.command.failed")));
+      await reply(say(loadFailure(error)));
       return;
     }
     await run.start(message, reply);
@@ -144,7 +146,7 @@ export function createPanelCommands({
     let run;
     try { run = await handler(name); } catch (error) {
       log(`команды: /${name} не загрузилась: ${error?.message ?? error}`);
-      await answer(tn("telegram.command.failed"));
+      await answer(loadFailure(error));
       return;
     }
     await run.press(choice, record, answer);

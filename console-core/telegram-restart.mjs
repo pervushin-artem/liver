@@ -13,6 +13,7 @@
 import { enqueueCommand, readCommandResult, readFleetStatus } from "./agent-status.mjs";
 import { callbackData, newToken } from "./telegram-command-base.mjs";
 import { messageOf } from "./i18n.mjs";
+import { lazyImport } from "./lazy-import.mjs";
 import { serviceText } from "./service-text.mjs";
 
 /**
@@ -22,7 +23,7 @@ import { serviceText } from "./service-text.mjs";
  * здесь, при вызове (он сам импортирует этот).
  */
 export async function createPanelRestart(options) {
-  const commands = (await import("./telegram-commands.mjs")).createPanelCommands(options);
+  const commands = (await lazyImport(() => import("./telegram-commands.mjs"), { log: options.log })).createPanelCommands(options);
   return commands && { ...commands, menu: (names = []) => commands.menu(names, { only: ["restart"] }) };
 }
 

@@ -16,14 +16,18 @@ import { constants as osConstants, setPriority } from "node:os";
 import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { StaleCodeError, lazyImport } from "../console-core/lazy-import.mjs";
 import { AUDIO_INPUT_ARGS } from "../console-core/media-input.mjs";
 import { bundledPath } from "../console-core/platform/bundled.mjs";
 import { pidAlive } from "../console-core/platform/processes.mjs";
+import { tr } from "./bridge-texts.mjs";
 import { delay } from "./bridge-util.mjs";
 import { childEnv } from "./child-env.mjs";
 
 export const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "transcribe_voice.py");
 export const TIMEOUT_MS = 10 * 60 * 1000;
+/** Модули распознавания — по первому голосовому; обновились под живым процессом — так и сказано. */
+const late = (load) => lazyImport(load, { t: tr });
 const LANGUAGE_RE = /^([a-z]{2,3}|auto)$/;
 
 export function defaultPython(platform = process.platform) {
@@ -73,21 +77,28 @@ export function sweepTempWav(dir, { now = Date.now(), maxAgeMs = 3_600_000 } = {
 
 // --- whisper.cpp ----------------------------------------------------------------------------
 
-/** Установленный панелью whisper.cpp: {cliPath, modelPath, libDir, dir} или null. Не бросает. */
+/** Установленный панелью whisper.cpp: {cliPath, modelPath, libDir, dir} или null. Бросает только
+ *  StaleCodeError: whisper.cpp стоит, но агенту нужен перезапуск, — искать Python незачем. */
 export async function installedWhisper(env = process.env) {
   try {
-    const { voiceStatus } = await import("../console-core/voice-runtime.mjs");
+    const { voiceStatus } = await late(() => import("../console-core/voice-runtime.mjs"));
     const status = voiceStatus({ env });
     if (status.state !== "installed") return null;
     // Программа та же, что поставила панель (sha из installed.json): подменённую не запускаем.
     return (await sameProgram(status.cliPath, status.cliSha256)) ? status : null;
-  } catch { return null; }
+  } catch (error) {
+    if (error instanceof StaleCodeError) throw error;
+    return null;
+  }
 }
 const verified = new Set();
 
 async function defaultLockFile(env) {
-  try { const { runtimeDir } = await import("../console-core/paths.mjs"); return join(runtimeDir("voice", env), "voice.lock"); }
-  catch { return null; }
+  try { const { runtimeDir } = await late(() => import("../console-core/paths.mjs")); return join(runtimeDir("voice", env), "voice.lock"); }
+  catch (error) {
+    if (error instanceof StaleCodeError) throw error;
+    return null;
+  }
 }
 
 const DIRECT = new Set([".wav", ".mp3", ".flac"]);
@@ -141,20 +152,21 @@ function withPath(env, extend) {
  * программу для видеокарты не запускаем (sha из gpu.json).
  */
 async function defaultPlan(engine) {
-  const { voiceRun } = await import("../console-core/voice-gpu.mjs");
+  const { voiceRun } = await late(() => import("../console-core/voice-gpu.mjs"));
   return voiceRun(engine, { verify: sameProgram });
 }
 /** План не сложился (папку видеокарты как раз ставят заново, модуль не загрузился) — процессор. */
 async function safePlan(plan, engine) {
-  try { return await plan(engine); } catch {
-    const { chooseRun, voiceThreads } = await import("../console-core/voice-gpu.mjs");
+  try { return await plan(engine); } catch (error) {
+    if (error instanceof StaleCodeError) throw error;
+    const { chooseRun, voiceThreads } = await late(() => import("../console-core/voice-gpu.mjs"));
     return chooseRun({ status: engine, gpu: { state: "missing" }, threads: voiceThreads() });
   }
 }
 async function sameProgram(path, sha) {
   const stamp = `${path}:${statSync(path).mtimeMs}`;
   if (verified.has(stamp)) return true;
-  const { sha256File } = await import("../console-core/download.mjs");
+  const { sha256File } = await late(() => import("../console-core/download.mjs"));
   if (sha && (await sha256File(path)) !== sha) return false;
   verified.add(stamp);
   return true;
@@ -163,7 +175,7 @@ async function sameProgram(path, sha) {
 /** Сборка для видеокарты упала: запомнить (следующие — сразу на процессор) и что шло последним. */
 async function noteRun(engine, run, { failedWith = null } = {}) {
   try {
-    const gpu = await import("../console-core/voice-gpu.mjs");
+    const gpu = await late(() => import("../console-core/voice-gpu.mjs"));
     if (failedWith) gpu.markGpuFailed(engine.dir, { backend: run.backend, error: failedWith });
     gpu.noteLastRun(engine.dir, failedWith ? { ...run.fallback, fellBack: true } : run);
   } catch { /* отметку не записать — следующая расшифровка решит заново, текст важнее */ }
@@ -173,7 +185,7 @@ async function whisperText(path, engine, { language, timeoutMs, env, plan = defa
   let input = path;
   let temp = null;
   if (!DIRECT.has(extname(path).toLowerCase())) {
-    const { oggOpusToWav } = await import("./ogg-opus.mjs");
+    const { oggOpusToWav } = await late(() => import("./ogg-opus.mjs"));
     temp = `${path}.16k.wav`;
     await oggOpusToWav(path, temp);
     input = temp;

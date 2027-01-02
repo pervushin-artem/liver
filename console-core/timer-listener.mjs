@@ -26,6 +26,7 @@ import { join } from "node:path";
 // timer-listener-flags.mjs.
 import { writeFileAtomic } from "./fsutil.mjs";
 import { idIssue } from "./id-rules.mjs";
+import { lazyImport } from "./lazy-import.mjs";
 import { appendLog } from "./log-file.mjs";
 import { agentStateDir } from "./paths.mjs";
 import { pidAlive } from "./platform/processes.mjs";
@@ -161,7 +162,7 @@ let timers = null;   // console-core/timers.mjs — при первом собы
  */
 async function loadTimers() {
   if (timers) return true;
-  try { timers = await import("./timers.mjs"); return true; }
+  try { timers = await lazyImport(() => import("./timers.mjs"), { log }); return true; }
   catch (error) { log(`код таймеров не загрузился (${error.message}) — выхожу`); return false; }
 }
 
