@@ -6,7 +6,7 @@
 //   4–10. сканеры исходников: решения по системе — через console-core/platform/; PowerShell
 //      из Node — полным путём и с windowsPowerShellEnv(); один адрес Bot API; readJson и
 //      pidAlive — в одном месте; пустой catch — с причиной; решения — по коду состояния;
-//   11–12. размер файла кода; экспорты без потребителей.
+//   11–12. размер файла кода; экспорты без потребителей и лишние экспорты.
 //
 // Отступления, которые ещё не исправлены, записаны здесь же списком исключений, у каждого —
 // причина. Список только сокращается: запись, которая больше ничего не находит, — ошибка.
@@ -854,4 +854,75 @@ test("экспорт без потребителей в продукте — у�
     ["b.mjs", 'import { used } from "./a.mjs"; // gone\nexport { Listed } from "./a.mjs";\nexport const fromPs = (await import("./a.mjs")).dynamic;\n'],
     ["c.ps1", "node -e 'import(\"./b.mjs\").then((m) => m.fromPs)'"],
   ])), ["a.mjs gone", "a.mjs Listed"]);
+});
+
+// Лишний экспорт: имя нужно только своему файлу (его нет ни в одном другом файле, включая тесты), или
+// файл отдаёт дальше чужое имя, а в продукте его отсюда никто не берёт (тест берёт у родного модуля).
+// Сверяются имена, как и выше: совпало с чужим — пропускается, нужное лишним не назовут. Старые —
+// числом на файл, только уменьшаются.
+const EXTRA_EXPORTS = new Map(Object.entries({
+  "claude-router/album.mjs": 1,
+  "claude-router/chat-profiles.mjs": 2,
+  "claude-router/computer.mjs": 17,
+  "claude-router/loop-guard.mjs": 1,
+  "claude-router/router.mjs": 4,
+  "claude-router/session-runner.mjs": 8,
+  "claude-router/video-meta.mjs": 1,
+  "codex-bridge/app-server-restart.mjs": 3,
+  "codex-bridge/bridge-instance-lease.mjs": 1,
+  "codex-bridge/chat-router-status.mjs": 2,
+  "codex-bridge/group-chat.mjs": 1,
+  "codex-bridge/local-model.mjs": 5,
+  "codex-bridge/ogg-opus.mjs": 1,
+  "codex-bridge/state-file.mjs": 1,
+  "codex-bridge/state-safety.mjs": 1,
+  "codex-bridge/telegram-chat-tools.mjs": 5,
+  "codex-bridge/telegram-file-reply.mjs": 4,
+  "codex-bridge/telegram-receipt-store.mjs": 4,
+  "console-core/model-server/engine.mjs": 6,
+  "console-core/model-server/index.mjs": 2,
+  "console-core/platform/elevation.mjs": 2,
+  "console-core/service/fleet.mjs": 1,
+  "console-core/service/service.mjs": 2,
+  "console-core/service/sleep.mjs": 1,
+  "console-host/holder.mjs": 2,
+  "console-host/runtime.mjs": 1,
+  "desktop/tray-menu.mjs": 2,
+  "secretary-bridge/compose.mjs": 1,
+  "shell/host.mjs": 1,
+}));
+const bracedNames = (list) => list.split(",").map((part) => part.trim()).filter(Boolean).map((part) => part.split(/\s+as\s+/).pop());
+
+/** Лишние экспорты: product и tests — Map «файл → текст». Возвращает «файл имя». */
+export function extraExports(product, tests = new Map()) {
+  const code = new Map([...product, ...tests].map(([file, text]) => [file, isJs(file) ? codeOnly(text, { strings: false }) : text]));
+  const words = new Map([...code].map(([file, text]) => [file, new Set(text.match(/[A-Za-z_$][\w$]*/g) ?? [])]));
+  const neededBy = (files, file, name) => files.some((other) => other !== file && words.get(other).has(name));
+  const everywhere = [...code.keys()];
+  return [...product.keys()].filter(isJs).flatMap((file) => {
+    const text = code.get(file);
+    const own = [...text.matchAll(EXPORT_RE)].map((m) => m[1]).filter((name) => !neededBy(everywhere, file, name));
+    const imported = new Set([...text.matchAll(/^import\s[^;"']*?\{([^}]*)\}\s*from/gm)].flatMap((m) => bracedNames(m[1])));
+    const passed = [...text.matchAll(/^export\s*\{([^}]*)\}(\s*from)?/gm)].flatMap((m) => bracedNames(m[1]).filter((name) => m[2] || imported.has(name)));
+    const callers = passed.length ? [...product.keys()].filter((other) => code.get(other).includes(posix.basename(file))) : [];
+    return [...own, ...passed.filter((name) => !neededBy(callers, file, name))].map((name) => `${file} ${name}`);
+  });
+}
+
+test("лишний экспорт — убрать слово export или повтор чужого имени; старые — храповиком", () => {
+  const files = (pick) => new Map(repoFiles(pick).filter((f) => !VENDORED(f)).map((f) => [f, source(f)]));
+  const extra = extraExports(files((f) => /\.(mjs|js|cjs|ps1|psm1|cmd|sh|html|iss|rs)$/.test(f) && !f.startsWith("tests/")), files((f) => /^tests\/.+\.(mjs|js|cjs|ps1)$/.test(f)));
+  const found = new Map();
+  for (const entry of extra) { const file = entry.split(" ")[0]; found.set(file, (found.get(file) ?? 0) + 1); }
+  const { grew, stale } = ratchet(found, EXTRA_EXPORTS);
+  assert.deepEqual(grew, [], `экспортируется только то, что зовут снаружи (docs/ЭТАЛОН-КОДА.md, «Размер и форма модулей»): ${extra.filter((entry) => grew.some((g) => g.startsWith(`${entry.split(" ")[0]}:`))).join(", ")}`);
+  assert.deepEqual(stale, [], "лишний экспорт убрали — поправить EXTRA_EXPORTS");
+  // Негатив-контроль: нужно только своему файлу; повтор, который берёт только тест, — лишние.
+  // Нужное тесту, сценарию PowerShell и через динамический импорт — нет.
+  assert.deepEqual(extraExports(new Map([
+    ["a.mjs", "export const inner = 1;\nexport const forTest = inner;\nexport const forPs = 2;\nexport const late = 3;\n"],
+    ["b.mjs", 'import { late, forPs } from "./a.mjs";\nexport { forTest } from "./a.mjs";\nexport { late, forPs };\n'],
+    ["c.mjs", 'const { late } = await import("./b.mjs"); // forPs\n'],
+    ["d.ps1", "node -e 'import(\"./a.mjs\").then((m) => m.forPs)'"],
+  ]), new Map([["tests/t.mjs", 'import { forTest } from "../b.mjs";']])), ["a.mjs inner", "b.mjs forTest", "b.mjs forPs"]);
 });
