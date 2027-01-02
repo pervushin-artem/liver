@@ -269,6 +269,7 @@ async function firstData() {
   try {
     // Без учёта незаконченного панель не работает, и держать её нечему: программа войдёт заново.
     if (!window.LiverUnfinished) { showStartError(new Error("unfinished.js")); return; }
+    if (typeof relogin !== "function") { showStartError(new Error("page-load.js")); return; }
     // Без токена страницы (окно перезагрузили, вкладку открыли руками) программа входит
     // заново сама; браузер уходит на страницу «нужен вход» сервера.
     if (!csrf) { relogin(); return; }

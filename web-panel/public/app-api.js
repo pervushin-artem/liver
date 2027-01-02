@@ -1,5 +1,5 @@
 // Страница панели: сессия и запросы к серверу. Токен страницы (CSRF), вход заново и api() —
-// единственный путь страницы к /api/*. Опирается на t (app-i18n.js) и toast (app-dom.js) — при вызове.
+// единственный путь страницы к /api/*. Опирается на relogin (page-load.js), t (app-i18n.js) и toast (app-dom.js) — при вызове.
 "use strict";
 
 // Токен сессии страницы. Приходит один раз во фрагменте адреса после входа
@@ -17,23 +17,6 @@ let state = null;
 // Название с версией для заголовка окна: сервер вписал его в <title> страницы (server-static.mjs).
 let appName = document.title || "Liver";
 
-// Страница открыта в программе Liver (desktop/main.mjs), а не в браузере. Переходы на
-// /liver-relogin и /liver-quit перехватывает программа: войти заново по свежей ссылке и
-// закрыться. В браузере этих адресов нет.
-const IN_LIVER_APP = /\bElectron\//.test(navigator.userAgent);
-/**
- * Сервер не знает сессию (перезапуск, срок): в программе — войти заново, сразу; во вкладке
- * браузера — страница сервера «нужен вход» (/signin) на языке панели: как открыть Liver заново.
- */
-function relogin() {
-  if (!IN_LIVER_APP) { location.assign("/signin"); return; }
-  // Просьба уже у программы: вторая пришла бы сразу после входа и выглядела бы его отказом.
-  if (Date.now() < reloginUntil) return;
-  reloginUntil = Date.now() + RELOGIN_WAIT_MS;
-  location.assign("/liver-relogin");
-}
-const RELOGIN_WAIT_MS = 30_000;
-let reloginUntil = 0;
 /** Номер сессии страницы: 401 на запрос прежней сессии — не повод входить ещё раз. */
 let sessionNumber = 0;
 

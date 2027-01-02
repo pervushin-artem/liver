@@ -163,7 +163,7 @@ test("сессия умерла — программа входит заново
   assert.ok(main.indexOf("const testReport") < main.indexOf("const relaunched"));
   assert.match(main, /else if \(action === "relogin"\) relogin\(\);/);
   const app = appCode();
-  assert.ok(app.includes(`location.assign("${RELOGIN_PATH}")`), "страница просит войти заново тем же адресом");
+  assert.ok(source("web-panel/public/page-load.js").includes(`location.assign("${RELOGIN_PATH}")`), "страница просит войти заново тем же адресом");
   assert.match(app, /if \(response\.status === 401 && session === sessionNumber\) relogin\(\);/);
   assert.doesNotMatch(app, /Sign-in required/, "текст о входе — от сервера, на языке панели");
   // Перезапуск без браузера и с повторным запуском программы — tests/test-restart.mjs.

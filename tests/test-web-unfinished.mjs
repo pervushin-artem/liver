@@ -240,7 +240,7 @@ const entryOf = (name) => `${name.split(".")[0]}.*`;
 const known = (file, name) => [HELD[file], FREE[file]].some((table) => table && [name, name.split(".")[0], entryOf(name)].some((key) => key in table));
 
 test("код страницы: о каждом состоянии в памяти решено, держит ли оно страницу", () => {
-  const files = pageScripts().filter((name) => !["polls.js", "unfinished.js", "dash.js", "dash-agent.js", "i18n.js", "memory.js"].includes(name));
+  const files = pageScripts().filter((name) => !["page-load.js", "polls.js", "unfinished.js", "dash.js", "dash-agent.js", "i18n.js", "memory.js"].includes(name));
   const unknown = files.flatMap((file) => [...stateNames(read(file))].filter((name) => !known(file, name)).map((name) => `${file}: ${name}`));
   assert.deepEqual(unknown, [], "новое состояние: объявить в LiverUnfinished или назвать в таблице, почему терять нечего");
   const stale = files.flatMap((file) => {
@@ -275,6 +275,21 @@ const HELPERS = `
   const held = (want, what) => { const got = LiverUnfinished.held(); if (got !== want) fail(what + ": держит «" + got + "», а не «" + want + "»"); };
   const type = (field, value) => { field.focus(); field.dispatchEvent(new InputEvent("beforeinput", { bubbles: true })); field.value = value; field.dispatchEvent(new InputEvent("input", { bubbles: true })); };
 `;
+
+test("страница без своего скрипта не перечитывается, пока на ней изменённое поле", { skip, timeout: 180_000 }, async () => {
+  const pages = await inApp(["/new-agent"], { lang: "ru", width: 1280, height: 900, afterRoute: `(async () => {${HELPERS}
+    if (!await until(() => document.querySelector(".wz-card .choice"))) { fail("мастер не открылся"); return; }
+    const field = document.createElement("input");
+    document.querySelector("main").append(field);
+    type(field, "набранное");
+    held("field", "изменено поле");
+    window.__same = true;
+    document.querySelector('script[src="dash.js"]').dispatchEvent(new Event("error"));
+    await pause(4000);
+    if (!window.__same || !field.isConnected || field.value !== "набранное") fail("набранное пропало");
+  })()` });
+  assert.deepEqual(problems(pages), []);
+});
 
 test("мастер: черновик держит страницу с любого шага, и с первого тоже; «Отмена» его выбрасывает", { skip, timeout: 180_000 }, async () => {
   const pages = await inApp(["/new-agent"], { lang: "ru", width: 1280, height: 900, afterRoute: `(async () => {${HELPERS}
