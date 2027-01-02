@@ -219,7 +219,7 @@ test("оболочку запустили саму: открывается Liver
     { input: `${JSON.stringify(input)}\n`, encoding: "utf8", windowsHide: true, env: { ...process.env, LIVER_TEST_REPORT: "", LIVER_WINDOW_HANDOVER: "", ...env } }));
   const args = (name) => JSON.parse(readFileSync(join(dir, name), "utf8"));
   assert.deepEqual(ask("start", { hidden: true, viaTask: true }), { do: "exit" });
-  assert.deepEqual(args("opened"), ["--hidden", "--liver-via-task"], "параметры доходят до программы");
+  assert.deepEqual(args("opened"), ["--hidden"], "от задачи Планировщика — тоже окно: метка задачи велела бы его не открывать");
   mkdirSync(join(dir, ".liver-update"));
   writeFileSync(join(dir, ".liver-update", "update.json"), JSON.stringify({ node: process.execPath }));
   writeFileSync(join(dir, ".liver-update", "resume.mjs"), `import { writeFileSync } from "node:fs";

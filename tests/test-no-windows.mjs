@@ -32,6 +32,7 @@ const NODE_WINDOWS = [
   { file: "web-panel/open-panel.mjs", call: "electronBinary(dir, platform)", why: "окно самой программы Liver: его открывает владелец значком; скрытие спрятало бы и первое окно программы" },
   { file: "desktop/handover.mjs", call: "spawn(program, [folder", why: "новое окно Liver, выбранное владельцем в «Настройках»: его открывает сама программа, скрытие спрятало бы первое окно" },
   { file: "tools/check-update.mjs", call: "electronBinary(desktop)", why: "проверка настоящего обновления, только на машине GitHub: открывает Liver, как значок, и снимает его окно" },
+  { file: "tools/check-window-rights.mjs", call: "spawn(electronBinary(DESKTOP), [DESKTOP", why: "проверка прав окна, только на машине GitHub: открывает Liver «от имени администратора»" },
   { file: "tools/check-package.mjs", call: '"/usr/bin/liver"', why: "проверка установленного пакета, только на машине GitHub: открывает Liver, как значок, и снимает экран" },
   { file: "tools/check-package.mjs", call: "LIVER_CAPTURE", why: "проверка установленного пакета, только на машине GitHub: открывает Liver, как значок, и снимает его окно" },
 ];
@@ -42,6 +43,7 @@ const POWERSHELL_WINDOWS = [
   { file: "panel/supervisor-launch.ps1", text: "Start-ScrubbedProcess $terminal.Source", why: "вкладка Windows Terminal: агенты в окнах — режим, выбранный владельцем в «Настройках»" },
   { file: "panel/supervisor-launch.ps1", text: "Start-ScrubbedProcess (Join-Path ([Environment]::SystemDirectory) 'cmd.exe')", why: "cmd без окна (наследует скрытую консоль службы); окно открывает его `start` — агент в режиме «В Windows Terminal», когда wt не запустился" },
   { file: "panel/supervisor-launch.ps1", text: "Start-ScrubbedConsoleProcess 'powershell.exe' $commandLine", why: "то же окно агента в режиме «В Windows Terminal», когда wt не запустился" },
+  { file: "tools/check-window-rights.ps1", text: "Start-Process mstsc.exe", why: "проверка прав окна, только на машине GitHub: сеанс обычного администратора на ней же" },
   { file: "tests/Test-AgentConsoleIsolation.ps1", text: "Start-ScrubbedProcess 'powershell.exe' $args", why: "негатив-контроль: потомок наследует консоль самого теста, нового окна нет" },
   { file: "tests/Test-AgentConsoleIsolation.ps1", text: "Start-ScrubbedConsoleProcess 'powershell.exe' $args", why: "проверка настоящего окна агента — только на GitHub (GITHUB_ACTIONS) или с LIVER_TEST_WINDOWS=1" },
 ];

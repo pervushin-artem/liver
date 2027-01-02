@@ -1,34 +1,33 @@
-// Права администратора для Liver на Windows: вся панель —
-// программа, сервер, служба и агенты — работает с повышенными правами (высокий уровень
-// целостности). Иначе Windows (UIPI) не пускает ввод агентов к «Диспетчеру задач» и окнам
-// «от имени администратора».
+// Права администратора для Liver на Windows: сервер панели, служба и агенты работают с повышенными
+// правами (высокий уровень целостности). Иначе Windows (UIPI) не пускает ввод агентов к «Диспетчеру
+// задач» и окнам «от имени администратора». Окно Liver — всегда с обычными правами человека
+// (desktop/rights.mjs): та же UIPI не пускала бы к нему программы человека.
 //
 // Как без окна UAC на каждом запуске: задача Планировщика заданий этого человека с
 // «Выполнять с наивысшими правами» (RunLevel HighestAvailable, LogonType InteractiveToken —
-// окна и значок в трее появляются в его сеансе). Запуск задачи (`schtasks /run`) окна UAC не
+// в его сеансе). Запуск задачи (`schtasks /run`) окна UAC не
 // показывает; создать или изменить её — нужны права администратора, один раз.
-// Две задачи на одну папку программы: «запуск» (без триггеров, её запускают значок и
-// перезапуск) и «вход в систему» (триггер входа, программа только значком в трее), если
-// включён автозапуск. Имя — от пути папки программы: у копии в другой папке — свои задачи.
+// Две задачи на одну папку программы: «запуск» (без триггеров; поднимает сервер и службу, окна не
+// открывает) и «вход в систему» (триггер входа, обычные права: окно значком в трее, а сервер оно
+// поднимает первой задачей), если включён автозапуск. Имя — от пути папки программы: у копии в другой папке — свои задачи.
 //
 // Здесь — только Windows: на macOS и Linux нет UIPI, а работа от root там вредна
-// (elevationSupported — false, остальное не зовётся). Решения «перезапускаться ли через
-// задачу» — console-core/elevation.mjs.
+// (elevationSupported — false, остальное не зовётся). Решения — console-core/elevation.mjs.
 
 import { createHash } from "node:crypto";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 import { windowsProgram } from "./exec-search.mjs"; // и не искать программы в текущей папке
 
 /** Папка задач Liver в Планировщике заданий. */
 export const TASK_FOLDER = "\\Liver\\";
-/** Аргумент, с которым программу запускает задача: такой запуск не перезапускается снова. */
+/** Аргумент, с которым программу запускает задача: такой запуск в задачу уже не уходит. */
 export const VIA_TASK_ARG = "--liver-via-task";
 /** Высокий уровень целостности (S-1-16-12288) и выше — процесс с повышенными правами. */
-const HIGH_INTEGRITY = 12288;
+export const HIGH_INTEGRITY = 12288;
 /** Код Windows «Операция отменена пользователем» — человек сказал «Нет» в окне UAC. */
 export const DECLINED = 1223;
 /** Liver.exe не приняла план (shell/src/platform/tasks.rs). */
@@ -91,6 +90,15 @@ export function readToken({ run = execFileSync } = {}) {
 }
 
 /**
+ * Включён ли UAC. Выключен (EnableLUA = 0) — обычных прав у администратора нет ни у одной программы, и у Проводника
+ * тоже. Не прочли — включён, как в Windows по умолчанию.
+ */
+export function uacOn({ run = spawnSync } = {}) {
+  const { stdout } = run(windowsProgram("reg.exe"), ["query", "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "/v", "EnableLUA"], { windowsHide: true, timeout: 10_000, encoding: "latin1", stdio: ["ignore", "pipe", "ignore"] });
+  return !/EnableLUA\s+REG_DWORD\s+0x0\s/.test(`${stdout ?? ""}\n`);
+}
+
+/**
  * Что задача делает, по её XML из `schtasks /query /xml`: { highest, enabled, viaTask } или
  * null. Только теги и постоянные слова: вывод schtasks идёт в кодовой странице консоли, и
  * путь с кириллицей в нём искажён — путь не сверяется (имя задачи и так от пути папки).
@@ -134,29 +142,6 @@ export function taskAbsent(name, { run = spawnSync, stat = statSync } = {}) {
   const { status } = run(SCHTASKS(), ["/query", "/tn", name, "/hresult"], { windowsHide: true, timeout: 15_000, stdio: "ignore" });
   if (status === null || ![0x80070002, 0x80070003].includes(status >>> 0)) return false;
   try { stat(join(dirname(SCHTASKS()), "Tasks", name)); return false; } catch (error) { return error.code === "ENOENT"; }
-}
-
-/**
- * Метка «программа, запущенная задачей, поднялась» (desktop/main.mjs пишет её первым делом):
- * Планировщик отвечает «запущено» сразу, а процесса может так и не быть (сбой, политика).
- * Во временной папке человека, по имени задачи.
- */
-export const startedMarkFile = (name, dir = tmpdir()) => join(dir, `liver-task-${createHash("sha256").update(String(name)).digest("hex").slice(0, 12)}.started`);
-
-export function markStarted(name, { dir = tmpdir(), now = Date.now() } = {}) {
-  writeFileSync(startedMarkFile(name, dir), String(now));
-}
-
-/** Ждать метку не старше since (синхронно: окно ещё не создано). true — программа задачи поднялась. */
-export function waitStarted(name, since, { timeoutMs = 15_000, dir = tmpdir(), now = () => Date.now(), sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) } = {}) {
-  const deadline = now() + timeoutMs;
-  for (;;) {
-    let at = 0;
-    try { at = Number(readFileSync(startedMarkFile(name, dir), "utf8")); } catch { /* ещё нет */ }
-    if (at >= since) return true;
-    if (now() >= deadline) return false;
-    sleep(200);
-  }
 }
 
 /** Запустить задачу (окна UAC нет: права даёт сама задача). true — Планировщик её запустил. */

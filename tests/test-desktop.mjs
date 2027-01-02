@@ -159,10 +159,8 @@ test("сессия умерла — программа входит заново
   assert.equal(isReloginRequest(`http://127.0.0.1:9999${RELOGIN_PATH}`, origin), false, "другой порт — не панель");
   const main = source("desktop/main.mjs");
   assert.match(main, /app\.on\("second-instance", [^\n]+\r?\n[^\n]+\r?\n  if \(!argv\.includes\("--hidden"\)\) \{ asked = true; show\(\); \}\r?\n  load\(\);\r?\n\}\)/, "ярлык «Liver» при открытой программе — свежий вход; копия автозапуска окно не показывает");
-  // Права администратора на Windows (console-core/elevation.mjs): через задачу — до замка «одна
-  // копия» (иначе копия с правами стала бы второй), проверочная копия задачи не трогает.
-  assert.match(main, /const viaTask = process\.argv\.includes\(VIA_TASK_ARG\);\r?\nif \(viaTask && !testReport\) noteStartedByTask\(\{ appDir: here, hidden \}\);\r?\nconst relaunched = !testReport && relaunchThroughTask\(\{ appDir: here, viaTask, hidden, log: [^\n]+\);\r?\nconst primary = !relaunched && app\.requestSingleInstanceLock\(\{ testCommand \}\);\r?\nif \(!primary\) app\.quit\(\);/);
-  assert.ok(main.indexOf("const testReport") < main.indexOf("const relaunched"));
+  // Права администратора на Windows (desktop/rights.mjs): решаются до main.mjs, где замок «одна копия».
+  assert.match(source("desktop/start.mjs"), /if \(await settleRights\(\{ args: process\.argv\.slice\(2\) \}\)\) app\.exit\(0\);\r?\n    else await import\("\.\/main\.mjs"\);/);
   assert.match(main, /else if \(action === "relogin"\) relogin\(\);/);
   const app = appCode();
   assert.ok(source("web-panel/public/page-load.js").includes(`location.assign("${RELOGIN_PATH}")`), "страница просит войти заново тем же адресом");

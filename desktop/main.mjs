@@ -40,7 +40,7 @@ import { handOverWindow } from "./handover.mjs";
 import { panelLoginUrl } from "./panel-link.mjs";
 import { createServerWatch, probeDelay } from "./server-watch.mjs";
 import { activeStopMark, startTimeInBackground } from "../console-core/panel-stop-mark.mjs";
-import { VIA_TASK_ARG, noteStartedByTask, processElevated, relaunchThroughTask } from "../console-core/elevation.mjs";
+import { processElevated } from "../console-core/elevation.mjs";
 import { appIconFile, taskbarIdentity } from "../console-core/platform/desktop.mjs";
 import { openUrl } from "../console-core/platform/open-url.mjs";
 import { joinShortcuts } from "./shortcuts.mjs";
@@ -87,15 +87,7 @@ let lastLogin = 0;
 // себя как открытое окно: ей страница — сразу.
 let pageDeferred = hidden && !testReport;
 
-// Windows: права администратора (console-core/elevation.mjs). Запущена без них, а нужны —
-// запускается задача Планировщика заданий с наивысшими правами (окна UAC нет), эта копия
-// выходит до замка «одна копия»: замок взяла бы она, и копия с правами стала бы второй.
-// Любой сбой — работаем как есть. Проверочная копия (LIVER_TEST_REPORT) задачи не трогает.
-// Запуск задачей — сразу метка «поднялась»: запускавшая копия ждёт её и без неё остаётся сама.
-const viaTask = process.argv.includes(VIA_TASK_ARG);
-if (viaTask && !testReport) noteStartedByTask({ appDir: here, hidden });
-const relaunched = !testReport && relaunchThroughTask({ appDir: here, viaTask, hidden, log: (line) => console.error(line) });
-const primary = !relaunched && app.requestSingleInstanceLock({ testCommand });
+const primary = app.requestSingleInstanceLock({ testCommand });
 if (!primary) app.quit();
 // Вторая копия значком — показать окно; копия автозапуска (--hidden) окно не показывает.
 app.on("second-instance", (_event, argv, _folder, data) => {
@@ -243,8 +235,8 @@ function watchServer() {
   for (const event of ["show", "restore"]) win.on(event, () => { probe(); });
 }
 
-// Ссылка наружу — в браузере владельца. Окно с правами администратора (Windows) открывает её
-// через Проводник: иначе браузер запустился бы тоже с правами, а ссылки бывают и от агентов.
+// Ссылка наружу — в браузере владельца. Окно с правами администратора (Windows с выключенным UAC или без
+// Проводника, desktop/rights.mjs) открывает её через Проводник: иначе браузер запустился бы тоже с правами, а ссылки бывают и от агентов.
 const elevatedWindow = processElevated();
 function openOutside(target) {
   if (!target) return;
@@ -299,8 +291,7 @@ async function handedOver() {
   if (testReport || process.env.LIVER_CAPTURE) return false;
   const given = await handOverWindow({
     hidden, asked: () => asked, log: (line) => console.error(line),
-    // Сервер панели — ещё этой программой и до окна: перезапуск с правами администратора ждёт его полминуты
-    // (web-panel/restart.mjs, startViaTask), а проверка и запуск оболочки могут занять больше.
+    // До окна: у оболочки на открытие страницы — свой срок, и подъём сервера его бы съел.
     server: () => panelLoginUrl({ electronPath: process.execPath }),
   });
   untold = given.untold;

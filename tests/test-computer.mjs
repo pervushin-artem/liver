@@ -13,7 +13,7 @@ import {
   COMPUTER_TOOLS, COMPUTER_TOOL_DEFS, PLACE_TOLERANCE_PX, focusMoved, focusPlan, STOPPED_TEXT, computerInstructions,
   createComputer, humanPath, linuxDriver, macDriver, ownerGuard, platformDriver, processDriver, uiTexts,
 } from "../claude-router/computer.mjs";
-import { inputBlocked, inputBlockedText, raiseFailedText, windowLabel } from "../claude-router/computer-uipi.mjs";
+import { inputBlocked, inputBlockedText, pointBlockedText, raiseFailedText, windowLabel } from "../claude-router/computer-uipi.mjs";
 import { MAC_ACCESS_TEXT, MAC_EVENTS_JXA, MAC_KEYCODES, MAC_SCREEN_TEXT, macKeys } from "../claude-router/computer-mac.mjs";
 import { fit, parseModifiers, relativeSteps } from "../claude-router/computer-input.mjs";
 import { xKey } from "../claude-router/computer-linux.mjs";
@@ -1502,6 +1502,30 @@ test("Windows UIPI: окно под точкой прошедшего клика
     await assert.rejects(computer.call("computer_key", { keys: "enter" }), (e) => e.message === inputBlockedText(translator("en"), admin));
     assert.ok(!ops.some((o) => o.op === "target" || o.op === "raise"), "после computer_done окно забыто");
   } finally { computer.close(); }
+});
+
+test("Windows UIPI: в фокусе обычное окно, под точкой — окно администратора: мышь не шлётся, ответ говорит об этом", async () => {
+  const word = { id: "200", title: "Документ", app: "WINWORD", pid: 7, level: 0x2000, denied: false, own: false };
+  // Окно администратора — правая половина экрана; курсор — там же.
+  const { driver, ops, admin, setFg } = focusDriver({ target: (op) => (op.x >= 500 ? admin : word) });
+  const call = driver.call;
+  driver.call = async (op) => ({ ...await call(op), ...(op.op === "screens" ? { cx: 700, cy: 10 } : {}) });
+  setFg(word);
+  const computer = focusComputer(driver);
+  const t = translator("en");
+  const refused = (e) => e.message === pointBlockedText(t, admin) && /«Диспетчер задач» \(Taskmgr\)/.test(e.message);
+  try {
+    await computer.call("computer_screenshot", {});
+    ops.length = 0;
+    for (const [tool, args] of [
+      ["computer_click", { x: 700, y: 10 }], ["computer_scroll", { x: 700, y: 10, amount: 3 }], ["computer_drag", { x: 700, y: 10, to_x: 10, to_y: 10 }],
+      ["computer_drag", { x: 10, y: 10, to_x: 700, to_y: 10 }], ["computer_hold", { button: "left" }], ["computer_hold", { button: "left", duration_ms: 1 }], ["computer_sequence", { actions: [{ action: "click" }] }],
+    ]) await assert.rejects(computer.call(tool, args), refused, `${tool} ${JSON.stringify(args)}`);
+    for (const op of ["click", "scroll", "drag", "down", "raise"]) assert.ok(!ops.some((o) => o.op === op), `${op} не отправлен`);
+    await computer.call("computer_click", { x: 10, y: 10, screenshot: false });
+    assert.ok(ops.some((o) => o.op === "click"), "в обычное окно рядом — идёт");
+  } finally { computer.close(); }
+  for (const lang of ["ru", "en"]) assert.doesNotMatch(pointBlockedText(translator(lang), {}), /\{window\}|—  —/, lang);
 });
 
 test("macOS и Linux: UIPI нет — названное окно и клавиши не спрашивают ни фокус, ни окно, ни вывод вперёд", () => withFake({}, async ({ computer, ops }) => {

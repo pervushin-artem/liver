@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { panelTranslator } from "../console-core/i18n.mjs";
+import { VIA_TASK_ARG } from "../console-core/platform/elevation.mjs";
 import { bundledNode } from "../console-core/platform/bundled.mjs";
 
 export const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -29,9 +30,10 @@ export function nodeCommand({ electronPath = null, env = process.env, bundled = 
   return { program: node, fallback: electronPath ? { program: electronPath, env: { ELECTRON_RUN_AS_NODE: "1" } } : null };
 }
 
-function runOpen(program, extraEnv, { repo, env, timeoutMs }) {
+/** open.mjs с параметрами args; → его вывод. */
+function runOpen(program, extraEnv, { args, repo, env, timeoutMs }) {
   return new Promise((resolveRun, reject) => {
-    const child = spawn(program, [join(repo, "web-panel", "open.mjs"), "--print-url"], {
+    const child = spawn(program, [join(repo, "web-panel", "open.mjs"), ...args], {
       cwd: repo, env: { ...env, ...extraEnv }, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
     });
     let out = "";
@@ -42,20 +44,31 @@ function runOpen(program, extraEnv, { repo, env, timeoutMs }) {
     child.on("error", (error) => { clearTimeout(timer); reject(error); });
     child.on("close", (code) => {
       clearTimeout(timer);
-      const url = parseLoginUrl(out);
-      if (code === 0 && url) resolveRun(url);
+      if (code === 0) resolveRun(out);
       else reject(new Error(err.trim().split(/\r?\n/).at(-1) || panelTranslator(env)("desktop.link.no_url", { code })));
     });
   });
 }
 
-/** Поднять панель (если не поднята) и получить одноразовую ссылку входа. */
-export async function panelLoginUrl({ repo = REPO, env = process.env, electronPath = null, timeoutMs = 60_000 } = {}) {
+/** Больше, чем open.mjs ждёт сервер от задачи Планировщика и потом от себя (web-panel/open-panel.mjs). */
+const OPEN_MS = 90_000;
+
+async function open(args, { repo = REPO, env = process.env, electronPath = null, timeoutMs = OPEN_MS } = {}) {
   const { program, fallback } = nodeCommand({ electronPath, env });
   try {
-    return await runOpen(program, {}, { repo, env, timeoutMs });
+    return await runOpen(program, {}, { args, repo, env, timeoutMs });
   } catch (error) {
     if (error.code !== "ENOENT" || !fallback) throw error;
-    return runOpen(fallback.program, fallback.env, { repo, env, timeoutMs });
+    return runOpen(fallback.program, fallback.env, { args, repo, env, timeoutMs });
   }
 }
+
+/** Поднять панель (если не поднята) и получить одноразовую ссылку входа. */
+export async function panelLoginUrl(options = {}) {
+  const url = parseLoginUrl(await open(["--print-url"], options));
+  if (!url) throw new Error(panelTranslator(options.env)("desktop.link.no_url", { code: 0 }));
+  return url;
+}
+
+/** Поднять сервер и службу правами этого процесса: его запустила задача Планировщика (desktop/rights.mjs). */
+export const raisePanel = (options = {}) => open(["--no-browser", VIA_TASK_ARG], options);

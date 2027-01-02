@@ -89,6 +89,12 @@ export function inputBlockedText(t, fg) {
   return window ? t(key, { window }) : t(`${key}_unnamed`);
 }
 
+/** Окно администратора под точкой мыши, а в фокусе другое: что сказать агенту. */
+export function pointBlockedText(t, target) {
+  const window = windowLabel(target);
+  return window ? t("computer.input.point_blocked", { window }) : t("computer.input.point_blocked_unnamed");
+}
+
 /**
  * Окно администратора в фокусе, окно target вывести вперёд не вышло (Windows держит фокус: владелец
  * трогал мышь и клавиатуру недавно) — что сказать агенту.

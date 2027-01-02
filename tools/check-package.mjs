@@ -143,6 +143,8 @@ console.log(execFileSync(bundledCodexPath(), ["--version"], { windowsHide: true,
   const { windowsProgram } = await load("console-core/platform/exec-search.mjs");
   const { windowsPowerShellEnv } = await load("console-core/winps.mjs");
   const pause = (ms) => new Promise((later) => { setTimeout(later, ms); });
+  // Второй запуск успевает дойти до окна; на Windows он сначала узнаёт свои права и права Проводника (desktop/rights.mjs).
+  const SECOND_START_MS = win ? 12_000 : 3_000;
   const settled = (shells, electron) => () => listShellPids(app).length === shells && (desktopAppPids({}).length > shells) === electron;
   const until = async (what, ready) => {
     for (const limit = Date.now() + 120_000; !ready();) {
@@ -159,11 +161,11 @@ console.log(execFileSync(bundledCodexPath(), ["--version"], { windowsHide: true,
   await until("окно открыла своя оболочка", settled(1, false));
   const [first] = listShellPids(app);
   await openProgram(app);
-  await new Promise((later) => { setTimeout(later, 3_000); });
+  await pause(SECOND_START_MS);
   await until("второй запуск — то же окно", settled(1, false));
   writeNewWindow(process.env, false);
   await openProgram(app);
-  await new Promise((later) => { setTimeout(later, 3_000); });
+  await pause(SECOND_START_MS);
   await until("выбрано прежнее, открыто новое — второго окна нет", settled(1, false));
   assert.deepEqual(listShellPids(app), [first]);
   await close();
@@ -358,7 +360,7 @@ if (win) {
   const turnOn = () => {
     for (const args of [["on"], ["autostart", "on"]]) { const done = ask(args); assert.equal(done.status, 0, done.stderr); }
     const { task, logon } = facts();
-    assert.ok(task?.highest && logon?.highest, JSON.stringify({ task, logon }));
+    assert.ok(task?.highest && logon && !logon.highest, JSON.stringify({ task, logon }));
   };
   turnOn();
   // Удаление без программы окна и без сети: задачу с правами убирает сама Windows.

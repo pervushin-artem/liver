@@ -12,12 +12,11 @@
 //    (обновлялась сама программа) — открывается. Браузер не открывается.
 // Агентов перезапуск службы не трогает.
 //
-// Windows, права администратора (console-core/elevation.mjs): помощник наследует права
-// сервера. Нужны другие (выключатель включили, а панель без прав, или выключили, а она с
-// ними) — шаги 4–6 делает задача Планировщика заданий: помощник закрывает окно Liver
-// (иначе новое стало бы его второй копией), останавливает службу и запускает задачу;
-// программа задачи поднимает сервер и службу со своими правами. Сервер не встал за срок —
-// как обычно, без задачи, и окно — с VIA_TASK_ARG (не уходить в задачу снова).
+// Windows, права администратора (console-core/elevation.mjs): помощник наследует права сервера. Нужны
+// другие (выключатель включили, а панель без прав, или выключили, а она с ними) — сервер и службу
+// поднимает задача Планировщика заданий, её зовёт openPanel; прежнюю службу помощник останавливает до
+// неё. Окну права не нужны, и перезапуск его не закрывает — кроме окна, которое ещё работает с правами
+// администратора (его открыл код до нынешнего): оно закрывается и открывается обычным.
 //
 // Каждый шаг и каждая ошибка — в журнале restart.log каталога консоли (рядом с service.log):
 // вывода у помощника нет (запущен без окна и без stdio), и без журнала его сбой не виден.
@@ -44,12 +43,13 @@ async function defaultDeps() {
   const open = await import("./open-panel.mjs");
   const { restartReadyFile } = await import("./restart-launch.mjs");
   const elevation = await import("../console-core/elevation.mjs");
+  const { closeElevatedWindow } = await import("./elevated-window.mjs");
   return {
     readFleetStatus: core.readFleetStatus, enqueueCommand: core.enqueueCommand, waitForCommandResult: core.waitForCommandResult,
-    ensureSupervisor: core.ensureSupervisor, openPanel: open.openPanel, panelRunning: open.panelRunning,
+    ensureSupervisor: core.ensureSupervisor, openPanel: open.openPanel,
     desktopAppInstalled: open.desktopAppInstalled, openDesktopApp: open.openDesktopApp, readyFile: restartReadyFile,
     relaunchTarget: (env) => elevation.relaunchTarget({ appDir: open.DESKTOP_DIR, env }),
-    runTask: elevation.runTask, viaTaskArg: elevation.VIA_TASK_ARG, closeDesktopApp: open.closeDesktopWindow,
+    closeElevatedWindow,
   };
 }
 
@@ -87,24 +87,7 @@ async function restartSteps({ env, argv, log, d, serverWaitMs, exitWaitMs }) {
     } catch (error) { log("error: ready mark", detail(error)); }
   }
 
-  // Через задачу или нет — решается до ожидания: окно закрывается сразу, пока его сторож
-  // (desktop/server-watch.mjs) не поднял сервер сам с прежними правами.
   const withWindow = !argv.includes("--no-browser");
-  let viaTask = null;
-  if (withWindow && d.relaunchTarget) {
-    try { viaTask = d.relaunchTarget(env); } catch (error) { log("error: elevation", detail(error)); }
-  }
-  if (viaTask) {
-    log("via task", viaTask);
-    try {
-      const { left } = await d.closeDesktopApp();
-      log(left.length ? "app still running" : "app closed", left.join(", "));
-      // Окно не закрылось — оно держит замок одной копии, и окно задачи сразу вышло бы:
-      // перезапуск как раньше, без задачи (права — со следующим запуском).
-      if (left.length) { viaTask = null; log("via task: skipped, the window is still open"); }
-    } catch (error) { viaTask = null; log("error: app close", detail(error)); }
-  }
-
   const pid = Number(arg("--wait-pid"));
   if (Number.isInteger(pid) && pid > 0) {
     const deadline = Date.now() + exitWaitMs;
@@ -115,16 +98,18 @@ async function restartSteps({ env, argv, log, d, serverWaitMs, exitWaitMs }) {
     log("old server gone", String(pid));
   }
 
+  // Другие права — другая служба: прежняя мешала бы той, что поднимет задача.
+  let viaTask = null;
+  try { viaTask = d.relaunchTarget?.(env) ?? null; } catch (error) { log("error: elevation", detail(error)); }
   if (viaTask) {
+    log("via task", viaTask);
     await stopService({ env, log, d });
-    if (await startViaTask(viaTask, { env, log, d, serverWaitMs })) { log("done"); return true; }
-    log("via task: no server, starting without the task");
   }
 
   let up = false;
   for (let attempt = 1; attempt <= 2 && !up; attempt++) {
     try {
-      await d.openPanel({ env, supervise: false, openBrowser: false, waitMs: serverWaitMs });
+      await d.openPanel({ env, supervise: Boolean(viaTask), openBrowser: false, waitMs: serverWaitMs, log: (line) => log("server", line) });
       up = true;
       log("server up");
     } catch (error) {
@@ -135,15 +120,19 @@ async function restartSteps({ env, argv, log, d, serverWaitMs, exitWaitMs }) {
 
   // Новый сервер не поднялся — прежняя служба остаётся: без неё агентами не управлял бы никто.
   if (!up) log("service: left running (no new server)");
-  else await stopService({ env, log, d });
-  if (up) {
+  else if (!viaTask) await stopService({ env, log, d });
+  if (up && !viaTask) {
     try { log("service", String(await d.ensureSupervisor({ env }))); } catch (error) { log("error: service start", detail(error)); }
   }
 
   if (withWindow) {
     try {
-      // После неудачи с задачей — окно без неё: иначе оно снова ушло бы в ту же задачу.
-      if (d.desktopAppInstalled()) { d.openDesktopApp({ env, args: viaTask ? [d.viaTaskArg] : [] }); log("app opened"); }
+      if (d.desktopAppInstalled()) {
+        const closed = await d.closeElevatedWindow?.({ log }) ?? [];
+        if (closed.length) log("app with administrator rights closed", closed.join(", "));
+        d.openDesktopApp({ env });
+        log("app opened");
+      }
     } catch (error) { log("error: app", detail(error)); }
   }
   log(up ? "done" : "failed: server not started");
@@ -161,20 +150,6 @@ async function stopService({ env, log, d }) {
       log(d.readFleetStatus(env).running ? "service: still running" : "service: stopped");
     } else log("service: was not running");
   } catch (error) { log("error: service quit", detail(error)); }
-}
-
-/** Запустить задачу и дождаться сервера, который поднимет её программа. true — поднялся. */
-async function startViaTask(name, { env, log, d, serverWaitMs }) {
-  try {
-    if (!d.runTask(name)) { log("error: task did not start", name); return false; }
-  } catch (error) { log("error: task", detail(error)); return false; }
-  log("task started", name);
-  const deadline = Date.now() + serverWaitMs;
-  while (Date.now() < deadline) {
-    try { if (await d.panelRunning({ env })) { log("server up (task)"); return true; } } catch (error) { log("error: probe", detail(error)); }
-    await sleep(500);
-  }
-  return false;
 }
 
 if (isMain(import.meta.url)) {

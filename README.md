@@ -126,7 +126,7 @@ On Windows it carries Microsoft WebView2 and installs it only if it is missing; 
 in Settings → Licenses.
 
 > [!IMPORTANT]
-> On Windows, Liver and its agents run with administrator rights by default, so that agents can
+> On Windows, Liver's agents run with administrator rights by default, so that they can
 > control any window. You can turn this off in Settings.
 > [What this means for security](docs/БЕЗОПАСНОСТЬ.md#права-администратора-на-windows).
 

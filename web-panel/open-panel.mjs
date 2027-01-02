@@ -21,7 +21,7 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { ensureSupervisor } from "../console-core/index.mjs";
+import { ensureSupervisor, readFleetStatus } from "../console-core/index.mjs";
 import { panelTranslator } from "../console-core/i18n.mjs";
 import { closeDesktopApp, desktopAppPids, electronBinary } from "../install/install-desktop.mjs";
 import { openUrl as openAddress } from "../console-core/platform/open-url.mjs";
@@ -30,8 +30,8 @@ import { newNonce, sameSecret, sign } from "../console-core/signature.mjs";
 import { launchAuthorization } from "./auth.mjs";
 import { panelSettingsPath, readPanelSettings } from "./settings.mjs";
 import { unfinishedMove, unfinishedMoveError } from "../console-core/move-pending.mjs";
-import { activeStopMark, clearStopMark } from "../console-core/panel-stop-mark.mjs";
-import { relaunchThroughTask } from "../console-core/elevation.mjs";
+import { activeStopMark, clearStopMark, moveHold } from "../console-core/panel-stop-mark.mjs";
+import { VIA_TASK_ARG, startThroughTask } from "../console-core/elevation.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -66,34 +66,56 @@ export async function panelRunning({ env = process.env, fetchImpl = fetch } = {}
   return (await probe(`http://127.0.0.1:${settings.port}`, settings.secret, fetchImpl)) === "ours";
 }
 
+/** Сколько ждать сервер и службу от задачи Планировщика: она запускает Electron, а тот — Node; при входе в Windows это долго. */
+const TASK_MS = 45_000;
+const POLL_MS = 200;
+
+/** viaTask — этот процесс запустила сама задача (console-core/elevation.mjs). */
 export async function openPanel({
   env = process.env, settings = readPanelSettings(env, { create: true }),
   fetchImpl = fetch, startServer = startServerProcess, openUrl = openInBrowser, waitMs = 8000,
   supervise = false, startSupervisor = ensureSupervisor, openBrowser = true, stopMarkDir = undefined,
+  viaTask = false, throughTask = startThroughTask, taskMs = TASK_MS, log = (line) => console.error(line),
 } = {}) {
   const base = `http://127.0.0.1:${settings.port}`;
   const tr = panelTranslator(env);
   const foreign = () => new Error(tr("open.foreign_port", { port: settings.port, path: panelSettingsPath(env) }));
 
-  let state = await probe(base, settings.secret, fetchImpl);
-  if (state === "foreign") throw foreign();
-  if (state === "none") {
+  const ask = async () => {
+    const state = await probe(base, settings.secret, fetchImpl);
+    if (state === "foreign") throw foreign();
+    return state === "ours";
+  };
+  /** Ждать, пока ready() не скажет «да», до срока until. */
+  const before = async (until, ready) => {
+    for (;;) {
+      if (await ready()) return true;
+      if (Date.now() > until) return false;
+      await new Promise((r) => setTimeout(r, POLL_MS));
+    }
+  };
+  const serviceUp = () => { const { running, reason } = readFleetStatus(env); return running || reason === "starting"; };
+
+  const serverUp = await ask();
+  if (!serverUp) {
     // Идёт переезд данных: сервер и служба на прежних путях испортили бы его (console-core/panel-stop-mark.mjs).
     if (activeStopMark(settings.port, { dir: stopMarkDir })?.reason === "move") throw new Error(tr("open.move_running"));
     if (unfinishedMove(env)) throw unfinishedMoveError(env);
     // Запуск — решение поднять панель снова: метка «остановлен нарочно» больше не нужна.
     clearStopMark(settings.port, { dir: stopMarkDir, reason: "stop" });
+  }
+  // Windows: права у сервера и службы — те, что выбрал человек, а не те, что у этого процесса.
+  const needed = !serverUp || (supervise && !serviceUp() && !moveHold(env, { dir: stopMarkDir }));
+  const tasked = needed && throughTask({ appDir: DESKTOP_DIR, env, viaTask, log });
+  const taskUntil = Date.now() + taskMs;
+  if (!serverUp && !(tasked && await before(taskUntil, ask))) {
+    if (tasked) log(`elevation: no server from the task in ${Math.round(taskMs / 1000)} s, starting it without the task`);
     startServer(env);
-    const deadline = Date.now() + waitMs;
-    while ((state = await probe(base, settings.secret, fetchImpl)) !== "ours") {
-      if (state === "foreign") throw foreign();
-      if (Date.now() > deadline) throw new Error(tr("open.not_started", { base }));
-      await new Promise((r) => setTimeout(r, 200));
-    }
+    if (!await before(Date.now() + waitMs, ask)) throw new Error(tr("open.not_started", { base }));
   }
 
   // После проверки порта: супервизор не поднимается, если на порту чужой.
-  if (supervise) await startSupervisor({ env });
+  if (supervise && !(tasked && await before(taskUntil, serviceUp))) await startSupervisor({ env });
   if (!openBrowser) return null;
 
   const { header, nonce } = launchAuthorization(settings.secret);
@@ -123,7 +145,7 @@ export const DESKTOP_DIR = join(here, "..", "desktop");
 export const desktopAppInstalled = (platform = process.platform) => existsSync(electronBinary(DESKTOP_DIR, platform));
 /** electron.exe программы Liver этой папки (задачи Планировщика заданий, console-core/elevation.mjs). */
 export const desktopProgram = (platform = process.platform) => electronBinary(DESKTOP_DIR, platform);
-/** Закрыть программу Liver этой папки (перезапуск через задачу, web-panel/restart.mjs). */
+/** Закрыть программу Liver этой папки. */
 export const closeDesktopWindow = () => closeDesktopApp({ appDir: DESKTOP_DIR });
 /** Открыта ли программа Liver этой папки. */
 export const desktopWindowOpen = () => desktopAppPids({ appDir: DESKTOP_DIR }).length > 0;
@@ -145,23 +167,17 @@ export async function main() {
   try {
     const noBrowser = process.argv.includes("--no-browser");
     const supervise = !process.argv.includes("--no-supervisor");
+    const viaTask = process.argv.includes(VIA_TASK_ARG);
     // Переезд каталогов агентов оборвался (питание, убитый процесс) — сначала закончить его.
     const { settleMove } = await import("../install/move-to-projects.mjs");
     settleMove({ log: (line) => console.error(line) }); // не закончить — ошибка, и панель не поднимается
     // --print-url — ссылку входа не открывать, а напечатать одной строкой: её открывает
     // окно программы Liver (desktop/), а не браузер.
     if (process.argv.includes("--print-url")) {
-      await openPanel({ supervise, openUrl: (url) => process.stdout.write(`${url}\n`) });
+      await openPanel({ supervise, viaTask, openUrl: (url) => process.stdout.write(`${url}\n`) });
     } else {
       const target = launchTarget();
-      // Windows, права администратора (console-core/elevation.mjs): сервер и службу поднимет
-      // программа, запущенная задачей с наивысшими правами, — иначе они встали бы без прав.
-      // Автозапуск (--no-browser) — задачей входа: программа только значком.
-      if ((target === "app" || target === "none") && supervise && relaunchThroughTask({ appDir: DESKTOP_DIR, hidden: target === "none", log: (line) => console.error(line) })) {
-        console.log(tr("open.started_app"));
-        process.exit(0);
-      }
-      await openPanel({ supervise, openBrowser: target === "browser" });
+      await openPanel({ supervise, viaTask, openBrowser: target === "browser" });
       if (target === "app") openDesktopApp();
       if (target === "missing") throw new Error(tr("open.app_missing"));
       console.log(tr(target === "app" ? "open.started_app" : !noBrowser ? "open.started" : supervise ? "open.started_supervisor" : "open.started_no_supervisor"));

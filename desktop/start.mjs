@@ -38,7 +38,11 @@ async function handOver() {
 
 if (await handOver()) app.exit(0);
 else {
-  try { await import("./main.mjs"); } catch (error) {
+  try {
+    const { settleRights } = await import("./rights.mjs");
+    if (await settleRights({ args: process.argv.slice(2) })) app.exit(0);
+    else await import("./main.mjs");
+  } catch (error) {
     let reason = String(error?.stack ?? error);
     try { reason = `${readFileSync(join(root, ".liver-update", "failed.txt"), "utf8")}\n${reason}`; } catch { /* обновление ни при чём */ }
     dialog.showErrorBox("Liver", reason);

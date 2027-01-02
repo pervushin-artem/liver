@@ -41,9 +41,9 @@ export function createActions({ driver, held, focus, shots, wait, rand, warn }) 
   }
 
   /** Ввод и снимок после него. point — куда идёт мышь (настоящие пиксели); atCursor — мышь там,
-   *  где курсор (кнопка, сдвиг). */
-  async function act(op, args, done, { point = null, atCursor = false } = {}) {
-    await focus.assertInputReaches(point, { atCursor });
+   *  где курсор (кнопка, сдвиг); остальное — assertInputReaches. */
+  async function act(op, args, done, { point = null, ...where } = {}) {
+    await focus.assertInputReaches(point, where);
     try { await held.call(op); } catch (error) {
       if (error.noPlace) throw await focus.notReached(args);
       throw error;
@@ -76,7 +76,7 @@ export function createActions({ driver, held, focus, shots, wait, rand, warn }) 
       const op = await human({ op: "drag", x: from.x, y: from.y, toX: to.x, toY: to.y }, args, from);
       // С зажатой кнопкой рука идёт медленнее и аккуратнее.
       op.dragPath = humanPath(from, to, { rand, slow: 1.4 }).points.flat();
-      return act(op, args, `Перетащил (${args.x}, ${args.y}) → (${args.to_x}, ${args.to_y})${modsNote(args)}.`, { point: from });
+      return act(op, args, `Перетащил (${args.x}, ${args.y}) → (${args.to_x}, ${args.to_y})${modsNote(args)}.`, { point: from, to });
     },
     async computer_scroll(args) {
       const clicks = Math.max(-50, Math.min(50, Math.trunc(num(args.amount, "amount"))));
@@ -113,13 +113,13 @@ export function createActions({ driver, held, focus, shots, wait, rand, warn }) 
       const down = opOf("down", { keys, button });
       const atCursor = Boolean(button);
       if (args.duration_ms === undefined || args.duration_ms === null) {
-        return act(down, args, `Зажал ${what}: держится, пока не отпустишь (computer_release) или не вызовешь computer_done; само отпустится через 30 с без действий или когда владелец заберёт управление.${held.text({ hint: false })}`, { atCursor });
+        return act(down, args, `Зажал ${what}: держится, пока не отпустишь (computer_release) или не вызовешь computer_done; само отпустится через 30 с без действий или когда владелец заберёт управление.${held.text({ hint: false })}`, { atCursor, press: atCursor });
       }
       const ms = Math.round(num(args.duration_ms, "duration_ms"));
       if (ms < 1 || ms > MAX_HOLD_MS) throw new Error(`duration_ms: от 1 до ${MAX_HOLD_MS}`);
       // Отпустить только то, что зажал этот вызов: зажатое раньше остаётся.
       const up = { op: "up", keys: keys.filter((k) => !before.keys.includes(normKey(k))), ...(button && !before.buttons.includes(button) ? { button } : {}) };
-      await focus.assertInputReaches(null, { atCursor });
+      await focus.assertInputReaches(null, { atCursor, press: atCursor });
       await held.call(down);
       await wait(ms);
       await held.call(up).catch(releaseAfterFailure);
@@ -138,7 +138,8 @@ export function createActions({ driver, held, focus, shots, wait, rand, warn }) 
       // Серия только из отпусканий — как computer_release: пробуется всегда.
       // Мышь в серии (кнопка, сдвиг) — окно под курсором, только клавиши — последнее окно агента.
       const inputs = plan.filter((step) => step.op && step.op.op !== "up").map((step) => step.op);
-      if (inputs.length) await focus.assertInputReaches(null, { atCursor: inputs.some((op) => op.button || op.op === "moveBy") });
+      const mouse = inputs.find((op) => op.button || op.op === "moveBy");
+      if (inputs.length) await focus.assertInputReaches(null, { atCursor: Boolean(mouse), press: Boolean(mouse?.button) });
       try {
         for (const step of plan) {
           if (step.wait !== undefined) await wait(step.wait);

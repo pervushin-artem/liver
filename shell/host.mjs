@@ -51,8 +51,8 @@ function resumeWith(program, resume, args) {
 }
 
 /** Оболочку запустили саму, а не передали ей окно: открыть Liver обычным путём. */
-async function openLiver({ hidden, viaTask }) {
-  const args = [...(hidden ? ["--hidden"] : []), ...(viaTask ? ["--liver-via-task"] : [])];
+async function openLiver({ hidden }) {
+  const args = hidden ? ["--hidden"] : [];
   for (const program of [...nodePrograms(ROOT), process.execPath]) {
     const resume = pendingUpdate(ROOT);
     if (!resume) break;

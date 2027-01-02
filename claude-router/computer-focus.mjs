@@ -4,7 +4,7 @@
 // Ввод, который Windows не пропустит (UIPI), — понятный отказ агенту, а не «Клик (x, y)».
 // Спрашивается только драйвер, который умеет (computer-win.ps1); не ответил — ввод идёт как
 // обычно, а промах курсора всё равно заметит сверка (notReached).
-import { focusMoved, focusPlan, inputBlocked, inputBlockedText, raiseFailedText, rememberable } from "./computer-uipi.mjs";
+import { focusMoved, focusPlan, inputBlocked, inputBlockedText, pointBlockedText, raiseFailedText, rememberable } from "./computer-uipi.mjs";
 
 /** session — общее сессии управления (computer.mjs): driver, held, tr, warn. */
 export function createFocus({ driver, held, tr, warn }) {
@@ -49,14 +49,20 @@ export function createFocus({ driver, held, tr, warn }) {
      * вперёд (focusPlan) и проверить, что фокус правда перешёл (focusMoved); иначе честный отказ.
      * С окном администратора ничего не делается: ни ввода, ни переключения на него.
      * point — точка мыши (настоящие пиксели); atCursor — мышь там, где курсор: его место читается,
-     * только если ввод упёрся в окно администратора (сдвиг мыши в игре не ждёт лишних вопросов).
+     * только если ввод упёрся в окно администратора (сдвиг мыши в игре не ждёт лишних вопросов) или
+     * нажимается кнопка (press). Окно администратора под точкой, когда в фокусе другое, — тоже
+     * отказ: ввод к нему Windows отбрасывает молча. to — где кончается перетаскивание.
      */
-    async assertInputReaches(point = null, { atCursor = false } = {}) {
+    async assertInputReaches(point = null, { atCursor = false, press = false, to = null } = {}) {
       const f = await foreground();
       if (!f) return;
       if (!inputBlocked(f.self, f.fg)) {
         // Мышь — окно под точкой (клик мог перевести фокус туда), клавиши — окно в фокусе.
-        const used = point ? await inputTarget(point) : f.fg;
+        const place = point ?? (press ? await cursorNow() : null);
+        const used = place ? await inputTarget(place) : f.fg;
+        for (const window of [used, to && await inputTarget(to)]) {
+          if (inputBlocked(f.self, window)) throw new Error(pointBlockedText(tr(), window));
+        }
         if (rememberable(f.self, used)) lastWindow = String(used.id);
         return;
       }

@@ -241,6 +241,40 @@ jobs:
           LIVER_TEST_SHOW: "1"
         run: tools/with-screen.sh --wayland node tools/measure-window.mjs --label "shell, Wayland" --shell --tray --idle 5
 
+  # Права администратора на Windows: сервер и служба — с ними, окно — с обычными, и программы человека (перехват
+  # клавиш, раскладка окон) с ним работают. Настоящие окна, задачи и уровни прав в сеансе обычного администратора:
+  # учётная запись самой машины обычных прав не имеет (tools/check-window-rights.ps1).
+  window-rights:
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.checked != 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            codex-bridge/package-lock.json
+            desktop/package-lock.json
+      - name: npm ci (codex-bridge, desktop)
+        shell: bash
+        run: |
+          npm ci --prefix codex-bridge
+          npm ci --prefix desktop
+          cd desktop && node node_modules/electron/install.js
+      - name: Window rights
+        shell: powershell
+        run: .\tools\check-window-rights.ps1 -Shots "$env:RUNNER_TEMP\window-rights"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: window-rights
+          path: ${{ runner.temp }}/window-rights
+
   # Установка с нуля, как у нового человека: в папку программ, с правами администратора там,
   # где они нужны. Затем панель поднимается из установленной папки, а данные — рядом с ней.
   install:

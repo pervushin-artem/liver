@@ -1,16 +1,17 @@
 // Права администратора для панели на Windows: решения и действия над задачами
 // Планировщика заданий (как устроены задачи — console-core/platform/elevation.mjs).
 //
-// Выключатель — runAsAdmin в settings.json (по умолчанию включён). Кто запускает панель
-// (окно Liver, open.mjs, перезапуск web-panel/restart.mjs), спрашивает launchDecision:
+// Права — у сервера панели, службы и агентов; окно всегда с обычными (desktop/rights.mjs, startRole).
+// Выключатель — runAsAdmin в settings.json (по умолчанию включён). Кто поднимает сервер или службу
+// (openPanel в web-panel/open-panel.mjs), спрашивает launchDecision:
 // - включено, процесс без повышенных прав, Windows может их дать (учётная запись в группе
-//   «Администраторы»), задача есть и даёт наивысшие права — запуститься через задачу;
-// - выключено, а процесс с повышенными правами и задача их уже не даёт — тоже через задачу;
-// - иначе — работать как есть. Задачи нет или она не наша — как есть, без прав: страница
+//   «Администраторы»), задача есть и даёт наивысшие права — поднимет задача;
+// - выключено, а процесс с повышенными правами и задача их уже не даёт — тоже задача;
+// - иначе — поднять самому. Задачи нет или она не наша — самому, без прав: страница
 //   «Настроек» скажет это и даст кнопку «Включить права администратора» (elevationState).
-// Запуск, который сделала сама задача (VIA_TASK_ARG), через задачу не перезапускается никогда:
-// у обычного пользователя «наивысшие права» — обычные, и иначе вышел бы круг.
-// Ни один сбой проверки не мешает запуску: не узнали — работаем как есть.
+// Запуск, который сделала сама задача (VIA_TASK_ARG), в задачу не уходит никогда: у обычного
+// пользователя «наивысшие права» — обычные, и иначе вышел бы круг.
+// Ни один сбой проверки не мешает запуску: не узнали — поднимаем сами.
 //
 // LIVER_ELEVATION=off (в переданном окружении или у самого процесса) — всего этого нет, как
 // не на Windows: ни запуска через задачу, ни правки задач (песочница тестов,
@@ -22,11 +23,13 @@ import { join } from "node:path";
 import { readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
 import { readRunAsAdmin, writeRunAsAdmin } from "./i18n.mjs";
 import { consoleHome } from "./paths.mjs";
-import { VIA_TASK_ARG, applyTasks, deleteTask, elevationSupported, legacyAutostartLink, markStarted, ownToken, queryTask, runTask, taskAbsent, taskNames, waitStarted } from "./platform/elevation.mjs";
+import { VIA_TASK_ARG, applyTasks, deleteTask, elevationSupported, legacyAutostartLink, ownToken, queryTask, runTask, taskAbsent, taskNames, uacOn } from "./platform/elevation.mjs";
 import { taskProgram } from "./task-program.mjs";
 import { placedTaskProgram } from "./window-shell.mjs";
 
-export { VIA_TASK_ARG, elevationSupported, runTask };
+export { VIA_TASK_ARG, elevationSupported };
+/** С ним Liver уже открыт обычными правами (desktop/rights.mjs): второй раз их не добиваются. */
+export const PLAIN_ARG = "--liver-plain";
 
 /** applyTasks с программой, которая это делает; нет её — { ok: false, reason, detail }. */
 async function changeTasks(plan, options) {
@@ -41,7 +44,7 @@ async function dropTasks(names, { elevate }) {
 }
 
 const REAL = {
-  readToken: ownToken, queryTask, taskAbsent, runTask, applyTasks: changeTasks, dropTasks, deleteTask, waitStarted,
+  readToken: ownToken, queryTask, taskAbsent, runTask, applyTasks: changeTasks, dropTasks, deleteTask, uacOn,
   legacyLink: (env) => (existsSync(legacyAutostartLink(env)) ? legacyAutostartLink(env) : null), removeFile: (path) => rmSync(path, { force: true }),
 };
 
@@ -56,7 +59,19 @@ const PATH_OVERRIDES = ["AGENT_CONSOLE_HOME", "AGENT_CONSOLE_CLAUDE_CHANNELS", "
 const overridden = (env) => PATH_OVERRIDES.some((name) => String(env?.[name] ?? "").trim());
 
 /**
- * Запуститься через задачу («task») или как есть («stay»). wanted — выключатель; token —
+ * Что делать этой копии программы Liver (desktop/rights.mjs): "server" — поднять сервер и службу и выйти: её
+ * запустила задача «запуск»; "plain" — открыть Liver обычными правами: у этой копии они администратора, а у
+ * человека есть и обычные; "window" — открывать окно. args — параметры запуска.
+ */
+export function startRole({ args, env = process.env, platform = process.platform, deps = REAL }) {
+  if (!available(env, platform)) return "window";
+  if (args.includes(VIA_TASK_ARG) && !args.includes("--hidden")) return "server";
+  if (args.includes(PLAIN_ARG) || overridden(env)) return "window";
+  return deps.readToken()?.elevated && deps.uacOn() ? "plain" : "window";
+}
+
+/**
+ * Поднять через задачу («task») или самому («stay»). wanted — выключатель; token —
  * { sid, elevated, adminCapable } этого процесса или null; task — { highest, enabled,
  * viaTask, userId } или null (нет); viaTask — этот запуск сделала задача.
  */
@@ -111,31 +126,23 @@ export function elevationFacts({ appDir, env = process.env, platform = process.p
   return { supported, wanted: readRunAsAdmin(env), token, task, logon, names };
 }
 
-/**
- * Имя задачи, через которую надо запуститься, или null — запускаться как есть. hidden —
- * запуск только значком (автозапуск): через задачу входа, а без неё — как есть (задача
- * «запуск» открыла бы окно).
- */
-export function relaunchTarget({ appDir, env = process.env, callerEnv = process.env, platform = process.platform, viaTask = false, hidden = false, deps = REAL }) {
+/** Имя задачи, которой поднимать сервер и службу, или null — поднимать самому. */
+export function relaunchTarget({ appDir, env = process.env, callerEnv = process.env, platform = process.platform, viaTask = false, deps = REAL }) {
   if (viaTask || !available(env, platform) || overridden(callerEnv)) return null;
-  const facts = elevationFacts({ appDir, env, platform, deps });
-  const task = hidden ? facts.logon : facts.task;
-  return launchDecision({ wanted: facts.wanted, token: facts.token, task, viaTask }) === "task" ? (hidden ? facts.names.logon : facts.names.main) : null;
+  const { wanted, token, task, names } = elevationFacts({ appDir, env, platform, deps });
+  return launchDecision({ wanted, token, task, viaTask }) === "task" ? names.main : null;
 }
 
 /**
- * Запуститься через задачу, если так решено. true — программа задачи поднялась (её метка
- * пришла), этот процесс должен выйти; false — работать как есть: задачи не надо, она не
- * запустилась, её программа не поднялась за waitMs или любой сбой. log — строка о сбое.
+ * Поднять сервер и службу задачей, если так решено. true — Планировщик её запустил: ждать, пока они ответят;
+ * false — поднимать самому: задачи не надо или она не запустилась. log — строка о сбое.
  */
-export function relaunchThroughTask({ log = () => {}, deps = REAL, waitMs = 15_000, ...options }) {
+export function startThroughTask({ log = () => {}, deps = REAL, ...options }) {
   try {
     const name = relaunchTarget({ ...options, deps });
     if (!name) return false;
-    const since = Date.now();
-    if (!deps.runTask(name)) { log(`elevation: task ${name} did not start, running without it`); return false; }
-    if (deps.waitStarted(name, since, { timeoutMs: waitMs })) return true;
-    log(`elevation: the program of task ${name} did not start in ${Math.round(waitMs / 1000)} s, running without it`);
+    if (deps.runTask(name)) return true;
+    log(`elevation: task ${name} did not start, going on without it`);
   } catch (error) {
     log(`elevation: ${error?.message ?? error}`);
   }
@@ -143,25 +150,11 @@ export function relaunchThroughTask({ log = () => {}, deps = REAL, waitMs = 15_0
 }
 
 /**
- * Программа, запущенная задачей, — первым делом: «поднялась» (её ждёт relaunchThroughTask).
- * Имя задачи — по её аргументам: --hidden — задача входа.
- */
-export function noteStartedByTask({ appDir, hidden = false, env = process.env, platform = process.platform }) {
-  try {
-    if (!available(env, platform)) return;
-    const token = ownToken();
-    if (!token) return;
-    const names = taskNames(appDir, token.sid);
-    markStarted(hidden ? names.logon : names.main);
-  } catch { /* метки нет — запускавший подождёт и сам станет программой: окно будет, пусть и без прав */ }
-}
-
-/**
  * Задачи для нужного вида: «запуск» всегда, «вход в систему» — если включён автозапуск
- * (иначе она удаляется). highest — с наивысшими правами.
+ * (иначе она удаляется). highest — с наивысшими правами; они только у «запуска»: «вход» открывает окно.
  */
 export function tasksPlan({ names, sid, program, highest, autostart, describe = (kind) => `Liver (${kind})` }) {
-  const task = (kind) => ({ name: names[kind], sid, program, highest, logon: kind === "logon", enabled: true, description: describe(kind) });
+  const task = (kind) => ({ name: names[kind], sid, program, highest: highest && kind === "main", logon: kind === "logon", enabled: true, description: describe(kind) });
   const create = [task("main"), ...(autostart ? [task("logon")] : [])];
   return { create, remove: autostart ? [] : [names.logon] };
 }
@@ -169,9 +162,20 @@ export function tasksPlan({ names, sid, program, highest, autostart, describe = 
 /** Отказ словами для человека; t — переводчик. */
 export const refusalText = (t, { reason, code = "", detail = "", tasks = "" }) => t(`server.elevation.${reason ?? "failed"}`, { code, detail, tasks });
 
+/**
+ * Задача уже такая, как нужно. «Вход» с правами при включённом выключателе (так её создавал код до нынешнего) менять
+ * незачем: окно и она откроет с обычными (startRole), а ради замены Windows спросила бы человека.
+ */
+const mainAs = (task, token, highest) => ours(task, token) && task.highest === highest;
+const logonAs = (task, token, highest) => ours(task, token) && (highest || !task.highest);
 /** Задачи уже такие, как нужно: менять нечего (и окна UAC не нужно). */
-const alreadyAs = ({ main, logon, token, highest, autostart }) => ours(main, token) && main.highest === highest
-  && (autostart ? ours(logon, token) && logon.highest === highest : !logon);
+const alreadyAs = ({ main, logon, token, highest, autostart }) => mainAs(main, token, highest) && (autostart ? logonAs(logon, token, highest) : !logon);
+
+/** Из плана — только то, что ещё не так: из-за готовой задачи с правами Windows не спросит. */
+function missing(plan, { main, logon, token, highest }) {
+  const create = plan.create.filter((task) => !(task.logon ? logonAs(logon, token, highest) : mainAs(main, token, highest)));
+  return { plan: { ...plan, create }, needsAdmin: !token.elevated && create.some((task) => task.highest) };
+}
 
 /**
  * Включить или выключить права администратора: задачи (одно окно UAC, если нужно) и
@@ -194,11 +198,11 @@ export async function setElevation(on, { appDir, program, env = process.env, pla
   const nothing = !on && !main && !logonTask && autostart === null;
   const changes = !nothing && !alreadyAs({ main, logon: logonTask, token, highest: on, autostart: logon });
   if (changes) {
-    const plan = tasksPlan({ names, sid: token.sid, program, highest: on, autostart: logon, describe });
+    const { plan, needsAdmin } = missing(tasksPlan({ names, sid: token.sid, program, highest: on, autostart: logon, describe }), { main, logon: logonTask, token, highest: on });
     // Наивысшие права без повышенного процесса не дать: сразу окно UAC. Снять их — сначала
     // без него (вдруг Windows разрешит), не вышло — то же окно.
     writeFileAtomic(askedFile(env), JSON.stringify({ name: names.main, on, autostart: logon }));
-    const result = await deps.applyTasks(plan, { elevate: token.adminCapable, needsAdmin: on && !token.elevated, ...(onStep ? { onStep } : {}) });
+    const result = await deps.applyTasks(plan, { elevate: token.adminCapable, needsAdmin, ...(onStep ? { onStep } : {}) });
     // Программа могла ответить отказом, а Планировщик — всё же сделать (не дождалась его): судят по задачам.
     const applied = result.ok || (result.reason !== "declined" && alreadyAs({ main: deps.queryTask(names.main), logon: deps.queryTask(names.logon), token, highest: on, autostart: logon }));
     if (!applied) { rmSync(askedFile(env), { force: true }); return result; }
@@ -217,9 +221,10 @@ export async function setAutostartTask(on, { appDir, program, env = process.env,
   if (!token) return { ok: false, reason: "unknown" };
   const wanted = readRunAsAdmin(env) && token.adminCapable;
   const names = taskNames(appDir, token.sid);
-  if (alreadyAs({ main: deps.queryTask(names.main), logon: deps.queryTask(names.logon), token, highest: wanted, autostart: on })) return { ok: true };
-  const plan = tasksPlan({ names, sid: token.sid, program, highest: wanted, autostart: on, describe });
-  return deps.applyTasks(plan, { elevate: token.adminCapable, needsAdmin: wanted && !token.elevated });
+  const now = { main: deps.queryTask(names.main), logon: deps.queryTask(names.logon), token, highest: wanted };
+  if (alreadyAs({ ...now, autostart: on })) return { ok: true };
+  const { plan, needsAdmin } = missing(tasksPlan({ names, sid: token.sid, program, highest: wanted, autostart: on, describe }), now);
+  return deps.applyTasks(plan, { elevate: token.adminCapable, needsAdmin });
 }
 
 /**
