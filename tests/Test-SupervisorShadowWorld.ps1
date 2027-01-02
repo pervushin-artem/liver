@@ -19,7 +19,11 @@ function Assert-Equal([string]$Name, $Actual, $Expected) {
 $utf8 = New-Object Text.UTF8Encoding $false
 $now = Get-Date
 $script:processes = @{}
-function Get-ProcessSnapshot { return [pscustomobject]@{ CapturedAt = (Get-Date); ById = $script:processes } }
+# Держится, пока идёт проход, — как у супервизора: ответ решателя узнают по самому снимку.
+function Get-ProcessSnapshot {
+    if (-not $script:processSnapshot -or (Get-Date) -ge $script:processSnapshotHoldUntil) { $script:processSnapshot = [pscustomobject]@{ CapturedAt = (Get-Date); ById = $script:processes } }
+    return $script:processSnapshot
+}
 function Get-AgentProcessSnapshotTable { return $script:processes }
 function Test-AgentInstanceLockHeld([string]$StateDir) { return $false }
 function Add-Process([int]$Id, [int]$Parent, [string]$Name, [string]$CommandLine) {
@@ -57,7 +61,8 @@ $Once = $false
 
 # Мир: cron — задание подошло; free — простаивает дольше срока; job — то же, но с фоновым процессом;
 # letter — то же, но письмо таймера ждёт; down — лежит, демон таймеров просит поднять.
-function Invoke-World([scriptblock]$Broken) {
+# -NodeRows — строки по ответу решателя (переключатель $script:nodeDecides.Rows включён).
+function Invoke-World([scriptblock]$Broken, [switch]$NodeRows) {
     $root = New-TestTempDir 'ac-shadow-world'
     try {
         foreach ($name in 'home', 'claude', 'codex', 'secretary') { $null = New-Item -ItemType Directory -Force -Path (Join-Path $root $name) }
@@ -120,7 +125,11 @@ function Invoke-World([scriptblock]$Broken) {
 
         Start-SupervisorShadow $true
         if ($Broken) { . $Broken }
-        $rows = @(Get-AgentStatusRows)
+        $script:nodeDecides = @{ Rows = [bool]$NodeRows }
+        $script:latestRows = @()
+        $pass = { if ($NodeRows) { Get-AheadRows } else { Get-AgentStatusRows } }
+        $rows = @(& $pass)
+        $script:latestRows = $rows
         Send-ShadowPass $rows
         Wait-ShadowAnswer
         # Один тик цикла launch-all.ps1: сон, расписание, таймеры.
@@ -128,9 +137,11 @@ function Invoke-World([scriptblock]$Broken) {
         $null = Invoke-ScheduleSweep $rows
         $null = Invoke-PanelTimersSync $rows
         $asked = @{ Schedule = $script:shadow.Schedule; Timers = $script:shadow.Timers; Done = @($script:shadow.Done) }
-        Send-ShadowPass @(Get-AgentStatusRows)
+        $rows = @(& $pass)
+        Send-ShadowPass $rows
         Wait-ShadowAnswer
         return [pscustomobject]@{
+            FromNode = @($rows | Where-Object { $_.FromNode }).Count
             Passes = $script:shadow.Passes; Faults = (@($script:shadow.Faults.Keys) -join ' '); Asked = $asked; Stopped = ($script:stopped -join ' '); Acted = ($script:acted -join ' ')
             Kinds = (@($script:shadow.Counts.GetEnumerator() | ForEach-Object { '{0} x{1}' -f $_.Key, $_.Value.Count } | Sort-Object) -join '; ')
             Busy = $(if ($script:shadow.Counts['sleep-busy']) { '{0} {1}' -f $script:shadow.Counts['sleep-busy'].Agent, $script:shadow.Counts['sleep-busy'].Theirs })
@@ -140,6 +151,7 @@ function Invoke-World([scriptblock]$Broken) {
     finally {
         Stop-SupervisorShadow
         $script:shadow = $null
+        $script:nodeDecides = $null
         if (-not (Remove-TestTempDir $root)) { $script:failed++ }
     }
 }
@@ -155,18 +167,29 @@ try {
     Assert-Equal 'решатель спрошен обо всём' ('{0} {1}' -f $same.Passes, @($same.Asked.Done).Count) '2 1'
     Assert-Equal 'сбоев нет' $same.Faults ''
     Assert-Equal 'расхождений нет' $same.Counts ''
+    Assert-Equal 'строки — свои' $same.FromNode 0
+
+    Write-Host 'Строки — по ответу решателя, решения те же:' -ForegroundColor Cyan
+    $node = Invoke-World -NodeRows
+    Assert-Equal 'все строки второго прохода' $node.FromNode 5
+    Assert-Equal 'усыплён тот же, подняты те же' ('{0}; {1}' -f $node.Stopped, $node.Acted) ('{0}; {1}' -f $same.Stopped, $same.Acted)
+    Assert-Equal 'два вопроса на два прохода, сбоев и расхождений нет' ('{0} {1} {2}' -f $node.Passes, $node.Faults, $node.Counts) '2  '
 
     Write-Host 'Супервизор решает неверно — видно с первого раза:' -ForegroundColor Cyan
-    $wrong = Invoke-World {
+    $blind = {
         function Test-AgentPendingWork($Row) { return $false }                       # не видит письма — усыпит занятого
         function Resolve-PanelTimerActions($Sync, $Rows, $IsAlive) { return @() }   # не видит просьбы поднять
         function Invoke-DurableScheduleCli([string]$Command, $InputObject) {        # не видит задания
             return [pscustomobject]@{ ok = $true; agents = @($InputObject.agents | ForEach-Object { [pscustomobject]@{ dir = $_.dir; known = $true; error = ''; firable = @() } }) }
         }
     }
-    Assert-Equal 'сбоев нет' $wrong.Faults ''
-    Assert-Equal 'задание, сон занятого и две просьбы таймеров' $wrong.Kinds 'schedule x1; sleep-busy x1; timers x2'
-    Assert-Equal 'кто усыплён и чем он был занят' $wrong.Busy 'claude:letter pending'
+    foreach ($byNode in $false, $true) {
+        $wrong = Invoke-World $blind -NodeRows:$byNode
+        $whose = $(if ($byNode) { 'строки решателя' } else { 'свои строки' })
+        Assert-Equal "${whose}: сбоев нет" $wrong.Faults ''
+        Assert-Equal "${whose}: задание, сон занятого и две просьбы таймеров" $wrong.Kinds 'schedule x1; sleep-busy x1; timers x2'
+        Assert-Equal "${whose}: кто усыплён и чем он был занят" $wrong.Busy 'claude:letter pending'
+    }
 }
 catch {
     $script:failed++

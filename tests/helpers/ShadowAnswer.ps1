@@ -7,3 +7,12 @@ function Wait-ShadowAnswer([int]$Seconds = 60) {
         if ($script:shadow.WaitingSince) { Start-Sleep -Milliseconds 20 }
     }
 }
+
+# Проход строк цикла launch-all.ps1 при $script:nodeDecides.Rows: спросить решателя, дождаться, построить.
+function Get-AheadRows([int]$Seconds = 60) {
+    $script:shadow.AheadSeconds = $Seconds
+    $due = Get-Date
+    while (Test-NodeRowsAwaited $due) { Start-Sleep -Milliseconds 20 }
+    if (-not (Get-NodeRows)) { $script:processSnapshot = $null }
+    return @(Get-AgentStatusRows)
+}

@@ -25,7 +25,11 @@ $ast = Get-SupervisorAst $repoRoot   # для проверки по дереву
 
 # Снимок процессов набора вместо Win32_Process.
 $script:fakeProcesses = @{}
-function Get-ProcessSnapshot { return [pscustomobject]@{ CapturedAt = (Get-Date); ById = $script:fakeProcesses } }
+# Держится, пока идёт проход, — как у супервизора: ответ решателя узнают по самому снимку.
+function Get-ProcessSnapshot {
+    if (-not $script:processSnapshot -or (Get-Date) -ge $script:processSnapshotHoldUntil) { $script:processSnapshot = [pscustomobject]@{ CapturedAt = (Get-Date); ById = $script:fakeProcesses } }
+    return $script:processSnapshot
+}
 # Замок экземпляра — факт набора (locked), а не мьютекс этой машины.
 $script:lockedDirs = @{}
 function Test-AgentInstanceLockHeld([string]$StateDir) { return [bool]$script:lockedDirs[$StateDir] }
@@ -51,6 +55,12 @@ $Once = $false
 $script:codeChangedAt = $null
 $script:sleepConfig = Get-SupervisorSleepConfig
 $script:shadow = $null
+
+# Всё, что в строке зависит от состояния агента; время последнего сообщения сверяется отдельно, с допуском.
+function Format-RowFacts($Row) {
+    return ('{0} «{1}» {2} [{3}] канал {4} вне вкладки {5} роутер {6} помощники {7} обрыв {8} {9} лимит {10} {11} чатов {12}' -f $Row.StateCode, $Row.Статус, $Row.ProcessId, (@($Row.ProcessIds) -join ','), [bool]$Row.ChannelUp,
+        [bool]$Row.ВнеВкладки, [bool]$Row.ChatRouter, [bool]$Row.Helpers, $Row.ApiStall, $Row.StallKind, [bool]$Row.LimitActive, $Row.LimitUntil, @($Row.Chats | Where-Object { $_ }).Count)
+}
 
 function Read-FixtureJson([string]$Path) { return ([IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json) }
 
@@ -257,6 +267,24 @@ foreach ($case in $cases) {
         $different = @($script:shadow.Open.GetEnumerator() | Where-Object { $key = ($_.Key -split '\|')[1]; $_.Key -notlike 'sleep|*' -and -not ($facts[$key] -and $facts[$key].accessBlocked) } | ForEach-Object { '{0}: {1} / {2}' -f $_.Key, $_.Value.Mine, $_.Value.Theirs } | Sort-Object)
         Assert-Equal 'и считает те же строки' ($different -join '; ') ''
         Stop-SupervisorShadow
+
+        # Переключатель включён: строки — по ответу решателя (supervisor-node-rows.ps1), и они те же целиком.
+        $script:nodeDecides = @{ Rows = $true }
+        $script:latestRows = $rows
+        $script:shadow = New-SupervisorShadow
+        $nodeRows = @(Get-AheadRows)
+        Assert-Equal 'по ответу решателя — все, кроме запущенных вручную и негодных' (@($nodeRows | Where-Object { -not $_.FromNode } | ForEach-Object Key) -join ', ') (@($rows | Where-Object { $_.Problem -or $_.StateCode -eq 'manual' } | ForEach-Object Key) -join ', ')
+        for ($i = 0; $i -lt $rows.Count; $i++) {
+            $key = [string]$rows[$i].Key
+            if ($facts[$key] -and $facts[$key].accessBlocked) { continue }
+            Assert-Equal ('{0}: строка по ответу решателя та же' -f $key) ('{0} {1}' -f $nodeRows[$i].Key, (Format-RowFacts $nodeRows[$i])) ('{0} {1}' -f $key, (Format-RowFacts $rows[$i]))
+            $gap = [Math]::Abs([double](ConvertTo-ShadowMs $nodeRows[$i].LastActivity) - [double](ConvertTo-ShadowMs $rows[$i].LastActivity))
+            Assert-Equal ('{0}: и время последнего сообщения' -f $key) ($gap -le 5000) $true
+        }
+        Send-ShadowPass $nodeRows
+        Assert-Equal 'взятое из ответа с ним же не сверяется' (@($script:shadow.Open.Keys | Where-Object { $_ -match '^(state|pid|activity|copies|channel|tab|limit)\|' -and $nodeRows[[array]::IndexOf(@($nodeRows.Key), ($_ -split '\|')[1])].FromNode }) -join ', ') ''
+        Stop-SupervisorShadow
+        $script:nodeDecides = $null
         $script:shadow = $null
 
         # Решение сна — настоящими действиями супервизора; подменены только внешние: остановка

@@ -141,7 +141,7 @@ export function createWindowsDecider({ env = process.env } = {}) {
       alive: false, lockHeld: known.manual, kind: agent.kind, enabled: agent.enabled, unsupported: false,
       get accessBlocked() { return barriers.access(agent); },
       get isolationBlocked() { return barriers.isolation(agent) || isolationSelfCheckFailed(agent); },
-      get tokenReady() { return hasToken(agent, { env }); },
+      get tokenReady() { return !known.noToken && hasToken(agent, { env }); },
       wanted, busy: known.launching, paused: known.paused, sleeping: !secretary, sleepEnabled,
       get pendingWork() { return pendingWork(agent, { env, now: at }); },
       probe: known.probeFailed ? "failed" : "sleep", quitting: false,
@@ -258,9 +258,11 @@ export function createWindowsDecider({ env = process.env } = {}) {
     last = { rows, index };
     return {
       id: request.id, ...decisions, slept,
-      rows: [...rows.values()].map(({ agent, state, pid, pids, channel, tab, lastActivity, limitUntil: until, sleepAt, wake, restartAt, error }) => ({
+      rows: [...rows.values()].map(({ agent, state, pid, pids, channel, tab, lastActivity, limitUntil: until, sleepAt, wake, restartAt, error, helpers }) => ({
         key: agent.key, state, pid, copies: pids.length, channel, tab, lastActivity: lastActivity && Math.round(lastActivity), limitUntil: until,
         sleepAt: sleepAt && Math.round(sleepAt), wake, restartAt: restartAt ?? undefined, error,
+        // Супервизор строит по ответу свои строки: ему нужны и сами процессы.
+        ...(request.forRows ? { pids, router: pid > 0 && agent.kind === "claude" && !agent.shared, helpers: Boolean(helpers) } : {}),
       })),
     };
   }

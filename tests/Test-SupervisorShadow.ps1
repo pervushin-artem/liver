@@ -64,6 +64,12 @@ function Set-StubPart([string]$Code) {
 $script:statusRowsSnapshot = [pscustomobject]@{ CapturedAt = (Get-Date); ById = @{ 101 = [pscustomobject]@{ ProcessId = 101; ParentProcessId = 1; Name = 'claude.exe'; CommandLine = ('x' * 200000); CreationDate = (Get-Date) } } }
 $echo = 'import { createInterface } from "node:readline"; createInterface({ input: process.stdin }).on("line", (line) => console.log(JSON.stringify({ v: 1, id: JSON.parse(line.replace(/^\uFEFF/, "")).id, rows: [], slept: [], ms: 1 }))).on("close", () => process.exit(0));'
 
+# Снимок процессов супервизора: держится, пока его не сбросили.
+function Get-ProcessSnapshot {
+    if (-not $script:processSnapshot) { $script:processSnapshot = [pscustomobject]@{ CapturedAt = (Get-Date); ById = $script:statusRowsSnapshot.ById } }
+    return $script:processSnapshot
+}
+
 try {
     Write-Host 'Расхождение — то, что повторилось:' -ForegroundColor Cyan
     Reset-Shadow
@@ -114,6 +120,14 @@ try {
     Assert-Equal 'срок подъёма секретаря тот же' (Get-ShadowCount 'restart') 0
     foreach ($at in 8, 12) { Invoke-Compare $at $crashed (New-ShadowAnswerRow @{ key = 'secretary:s'; state = 'crashed'; pid = 0; copies = 0; channel = $false; restartAt = $restartAt + 300000 }) }
     Assert-Equal 'другой срок — расхождение' (Get-ShadowCount 'restart') 1
+
+    Write-Host 'Строка взята из ответа — сверяются только решения супервизора:' -ForegroundColor Cyan
+    Reset-Shadow
+    Invoke-Compare 0 (New-ShadowRow) (New-ShadowAnswerRow @{ state = 'working'; channel = $false; lastActivity = $ms })
+    $node = New-ShadowRow @{ StateCode = 'idle'; FromNode = $true }
+    foreach ($at in 4, 8, 90) { Invoke-Compare $at $node (New-ShadowAnswerRow @{ state = 'working'; channel = $false; lastActivity = $ms; sleepAt = $sleepAt + 600000 }) }
+    Assert-Equal 'состояние, канал и время — нет, срок сна — да' (@($script:shadow.Counts.Keys) -join ' ') 'sleep'
+    Assert-Equal 'прежние незакрытые сняты' (@($script:shadow.Open.Keys) -join ' ') 'sleep|claude:a'
 
     Write-Host 'Разовые решения — с первого раза:' -ForegroundColor Cyan
     Reset-Shadow
@@ -181,6 +195,60 @@ try {
     Assert-Equal 'сразу не поднимается, и этот проход — пропущен' ('{0} {1}' -f [bool]$script:shadow.Process, $script:shadow.Missed) 'False 3'
     $pauses = foreach ($failures in 0, 1, 3, 30) { $script:shadow.Failures = $failures; Stop-ShadowPart 'test' $start; ($script:shadow.NextStart - $start).TotalSeconds }
     Assert-Equal 'пауза растёт до десяти минут' ($pauses -join ' ') '5 10 40 600'
+
+    Write-Host 'Строки по ответу решателя (supervisor-node-rows.ps1):' -ForegroundColor Cyan
+    Reset-Shadow
+    $script:processSnapshot = $null
+    $script:latestRows = @(New-ShadowRow)
+    Set-StubPart $echo.Replace('rows: []', 'rows: [{ key: "claude:a", state: "idle", pid: 101, pids: [101], copies: 1, channel: true, tab: true, router: false, helpers: false, lastActivity: 1780000000000, limitUntil: null }]')
+    $script:nodeDecides = @{ Rows = $false }
+    Assert-Equal 'выключено — решателя не спрашивают и не ждут' ('{0} {1} {2}' -f (Test-NodeRowsAwaited (Get-Date)), $script:shadow.Id, $script:shadow.Starts) 'False 0 0'
+    $script:nodeDecides.Rows = $true
+    $script:shadow.AheadSeconds = 60
+    $waitRows = { param($Due) while (Test-NodeRowsAwaited $Due) { Start-Sleep -Milliseconds 20 } }
+    $due = Get-Date
+    Assert-Equal 'включено — спрошен, проход ждёт' ('{0} {1}' -f (Test-NodeRowsAwaited $due), $script:shadow.Id) 'True 1'
+    & $waitRows $due
+    $look = Get-NodeLook 'claude:a' 'claude' 'C:\x\a'
+    Assert-Equal 'ответ пришёл — состояние и процесс из него' ('{0} {1} {2} {3}' -f $look.State, $look.Process.ProcessId, $look.Channel, (ConvertTo-ShadowMs $look.LastActivity)) 'idle 101 True 1780000000000'
+    Assert-Equal 'агента в ответе нет — считать самому' ([bool](Get-NodeLook 'claude:b' 'claude' 'C:\x\b')) $false
+    $their = $script:shadow.Answer.Rows['claude:a']
+    $refused = foreach ($change in @(@('state', 'manual'), @('state', 'нет такого'), @('pid', 999), @('error', 'EACCES'))) {
+        $was = $their.($change[0])
+        $their | Add-Member -Force -NotePropertyName $change[0] -NotePropertyValue $change[1]
+        [bool](Get-NodeLook 'claude:a' 'claude' 'C:\x\a')
+        $their.($change[0]) = $was
+    }
+    Assert-Equal 'замок, незнакомое состояние, чужой процесс, сбой — тоже' ($refused -join ' ') 'False False False False'
+    $script:processSnapshot = $null
+    Assert-Equal 'снимок сброшен — ответ не о нём' ([bool](Get-NodeRows)) $false
+    Start-Sleep -Milliseconds 30
+    $later = Get-Date
+    Assert-Equal 'с вопроса что-то случилось — спрошен заново' ('{0} {1}' -f (Test-NodeRowsAwaited $later), $script:shadow.Id) 'True 2'
+    & $waitRows $later
+    Send-ShadowPass @(New-ShadowRow @{ FromNode = $true })
+    Assert-Equal 'строки по ответу — второго вопроса о них нет' ('{0} {1}' -f $script:shadow.Id, $script:shadow.Missed) '2 0'
+    Stop-ShadowPart '' (Get-Date)
+    Set-StubPart 'setInterval(() => {}, 1000);'
+    $script:shadow.AheadSeconds = 0.3
+    $due = Get-Date
+    $clock.Restart()
+    & $waitRows $due
+    Assert-Equal 'решатель молчит — проход ждёт не дольше срока' ('{0} {1}' -f ($clock.ElapsedMilliseconds -lt 5000), [bool](Get-NodeRows)) 'True False'
+    Assert-Equal 'и на следующем проходе не ждёт вовсе' (Test-NodeRowsAwaited (Get-Date)) $false
+    Stop-ShadowPart 'test' (Get-Date)
+    $script:shadow.NextStart = [DateTime]::MaxValue
+    $held = Get-ProcessSnapshot
+    Assert-Equal 'решатель лежит — не ждёт и снимок не трогает' ('{0} {1}' -f (Test-NodeRowsAwaited (Get-Date)), [object]::ReferenceEquals($held, $script:processSnapshot)) 'False True'
+
+    $script:agentTokens = @{}; $script:agentTokenMissAt = @{}
+    $script:launchRequestedAt['C:\x\a'] = Get-Date
+    $bridge = New-ShadowRow @{ Key = 'codex:c'; Kind = 'codex'; StateCode = 'sleeping'; ProcessId = 0; ProcessIds = @(); Dir = (Join-Path $root 'codex-c') }
+    $told = { param($Facts) (@($Facts.Keys | ForEach-Object { '{0} {1}' -f $_, (@($Facts[$_].Keys) -join '+') }) -join '; ') }
+    Assert-Equal 'вопрос до строк: перезапущенный, хотя прежде был жив, и мост без токена' (& $told (Get-ShadowFacts @((New-ShadowRow), $bridge) (Get-Date) -Ahead)) 'claude:a launching; codex:c noToken'
+    Assert-Equal 'сверка этого не передаёт' (& $told (Get-ShadowFacts @((New-ShadowRow), $bridge) (Get-Date))) ''
+    $script:launchRequestedAt = @{}
+    $script:nodeDecides = $null
 
     Write-Host 'Сбои — по причинам, с классом ошибки и без её текста:' -ForegroundColor Cyan
     Reset-Shadow
@@ -286,6 +354,7 @@ Start-Sleep -Seconds 120
     $entries = [ordered]@{
         'Start-SupervisorShadow' = @{ Broken = 'New-SupervisorShadow'; Call = { Start-SupervisorShadow $true } }
         'Send-ShadowPass' = @{ Broken = 'Send-ShadowRequest'; Call = { Send-ShadowPass @() } }
+        'Request-ShadowRows' = @{ Broken = 'Start-ShadowPart'; Call = { Request-ShadowRows @() } }
         'Receive-ShadowAnswer' = @{ Broken = 'Read-ShadowAnswer'; Call = { Receive-ShadowAnswer } }
         'Add-ShadowDone' = @{ Broken = 'ConvertTo-ShadowMs'; Call = { Add-ShadowDone 'sleep' 'claude:a' 'не время' } }
         'Set-ShadowSchedule' = @{ Broken = 'Get-ShadowRowFacts'; Call = { Set-ShadowSchedule 'не время' 'не обход' $null } }
@@ -331,6 +400,7 @@ Start-Sleep -Seconds 120
     Assert-Equal 'без сверки функции ничего не делают' ($null -eq $script:shadow) $true
     $launchAll = [IO.File]::ReadAllText((Join-Path $repoRoot 'panel\launch-all.ps1'), [Text.Encoding]::UTF8)
     Assert-Equal 'в launch-all.ps1 он один' ('{0} {1}' -f [regex]::Matches($launchAll, '(?m)^\$shadowEnabled = \$(true|false)').Count, [regex]::Matches($launchAll, 'Start-SupervisorShadow \$shadowEnabled').Count) '1 1'
+    Assert-Equal 'строки по ответу решателя — выключены' ([regex]::Matches($launchAll, '(?m)^\$script:nodeDecides = @\{ Rows = \$false \}\r?$').Count) 1
 }
 catch {
     $script:failed++

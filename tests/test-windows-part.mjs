@@ -85,6 +85,16 @@ test("факты супервизора: ручной запуск, свой н�
     ["manual", "starting", "sleep-probe-failed", "sleeping", "closed"]);
 }));
 
+test("строки супервизора по ответу: процессы, роутер и помощники — только когда он просит; токен моста — с его слов", () => withWorld((w) => {
+  const row = (extra) => w.row(createWindowsDecider({ env: w.env }).pass(w.request(extra)));
+  const plain = row();
+  assert.deepEqual([plain.pids, plain.router, plain.helpers], [undefined, undefined, undefined]);
+  const { pids, router, helpers, ...same } = row({ forRows: true });
+  assert.deepEqual([pids, router, helpers], [[101], false, false]);
+  assert.deepEqual(same, plain, "остальное — то же");
+  assert.equal(row({ processes: { all: [] }, agents: { [KEY]: { noToken: true } } }).state, "need-token");
+}));
+
 test("сон: срок — от последнего хода; новому решателю отсчёт передаёт супервизор; занятый на сроке — отсчёт заново", () => withWorld((w) => {
   const sleepAt = (extra) => w.row(createWindowsDecider({ env: w.env }).pass(w.request(extra))).sleepAt;
   assert.equal(sleepAt(), w.now - 10 * MINUTE + IDLE_MS);

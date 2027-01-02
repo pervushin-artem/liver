@@ -72,7 +72,7 @@ test("у каждого состояния решено, нужен ли чел�
 });
 
 test("супервизор выдаёт РОВНО те состояния, что в каталоге", () => {
-  const rows = ["Get-ClaudeStatusRow", "Get-CodexStatusRow", "Get-SecretaryStatusRow", "Set-RowLockState"].map((name) => psFunction(supervisor, name)).join("\n");
+  const rows = ["Get-ClaudeOwnLook", "Get-CodexOwnLook", "Get-SecretaryOwnLook", "Get-ClaudeStatusRow", "Get-CodexStatusRow", "Get-SecretaryStatusRow", "Set-RowLockState"].map((name) => psFunction(supervisor, name)).join("\n");
   const sleep = psFunction(supervisor, "Get-SleepStatusCode");
   const emitted = new Set([
     ...[...rows.matchAll(/\$state\s*=\s*'([a-z-]+)'/g)].map((m) => m[1]),
@@ -82,7 +82,7 @@ test("супервизор выдаёт РОВНО те состояния, чт
   assert.deepEqual([...emitted].sort(), [...codes].sort());
   // И ни одной подписи литералом мимо каталога — прежняя форма «$status = 'закрыт'».
   assert.doesNotMatch(rows, /\$status\s*=\s*'/);
-  assert.match(rows, /\$status = Get-AgentStateLabel \$state/);
+  assert.equal(rows.match(/\$status = Get-AgentStateLabel \$state \$look\.Args/g)?.length, 3);
 });
 
 test("решения PowerShell — по коду состояния, а не по его подписи", () => {

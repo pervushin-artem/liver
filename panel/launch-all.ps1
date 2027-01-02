@@ -141,6 +141,7 @@ $script:channelLostAt = @{}
 . (Join-Path $PSScriptRoot 'supervisor-dashboard.ps1')     # экран пульта
 . (Join-Path $PSScriptRoot 'supervisor-actions.ps1')       # действия пульта и веб-панели
 . (Join-Path $PSScriptRoot 'supervisor-shadow.ps1')        # сверка с решателем на Node
+. (Join-Path $PSScriptRoot 'supervisor-node-rows.ps1')     # строки по ответу решателя
 
 $claudeBots = @(Get-ClaudeBotsFromConfig $script:agentConfig)
 
@@ -514,6 +515,8 @@ $script:nextResultsCleanup = [DateTime]::MinValue
 Publish-PanelStatus $rows $(if ($script:registryNotice) { $script:registryNotice } else { $notice })
 # Решатель на Node считает рядом то же самое и ничего не исполняет; выключается здесь одним словом $false.
 $shadowEnabled = $true
+# Что решатель решает вместо супервизора. Rows — состояние строк; без сверки ($shadowEnabled) не действует.
+$script:nodeDecides = @{ Rows = $false }
 Start-SupervisorShadow $shadowEnabled
 $eventPrefix = "AgentConsole-$PID-"
 
@@ -625,8 +628,8 @@ try {
                 }
             }
 
-            if ($refreshAfter -and (Get-Date) -ge $refreshAfter) {
-                $script:processSnapshot = $null
+            if ($refreshAfter -and (Get-Date) -ge $refreshAfter -and -not (Test-NodeRowsAwaited $refreshAfter)) {
+                if (-not (Get-NodeRows)) { $script:processSnapshot = $null }
                 $newRows = @(Get-AgentStatusRows)
                 # Агент вышел, а его лаунчер завис на уборке: снять, иначе замок не даст поднять агента.
                 try { if ((Stop-StuckLaunchers $newRows { Send-SupervisorPulse }) -gt 0) { $newRows = @(Get-AgentStatusRows) } }

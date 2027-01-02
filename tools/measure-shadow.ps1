@@ -20,7 +20,11 @@ $utf8 = New-Object Text.UTF8Encoding $false
 $culture = [Globalization.CultureInfo]::InvariantCulture
 
 $script:processes = @{}
-function Get-ProcessSnapshot { return [pscustomobject]@{ CapturedAt = (Get-Date); ById = $script:processes } }
+# Держится, пока идёт проход, — как у супервизора: ответ решателя узнают по самому снимку.
+function Get-ProcessSnapshot {
+    if (-not $script:processSnapshot -or (Get-Date) -ge $script:processSnapshotHoldUntil) { $script:processSnapshot = [pscustomobject]@{ CapturedAt = (Get-Date); ById = $script:processes } }
+    return $script:processSnapshot
+}
 function Test-AgentInstanceLockHeld([string]$StateDir) { return $false }
 function Add-Process([int]$Id, [int]$Parent, [string]$Name, [string]$CommandLine) {
     $script:processes[$Id] = [pscustomobject]@{ ProcessId = $Id; ParentProcessId = $Parent; Name = $Name; CommandLine = $CommandLine; CreationDate = (Get-Date).AddMinutes(-5); WorkingSetSize = [long]0; PrivatePageCount = [long]0 }
@@ -123,11 +127,16 @@ function Measure-Fleet([int]$Count) {
         $script:shadow = New-SupervisorShadow
         $rowsMs = @(); $sendMs = @(); $compareMs = @(); $partMs = @()
         $cpuAt = $null
-        for ($pass = 0; $pass -le $Passes; $pass++) {
-            Add-Turn $transcripts[$pass % $transcripts.Count]
+        # Что меняется в мире к каждому проходу.
+        $move = {
+            param([int]$Pass)
+            Add-Turn $transcripts[$Pass % $transcripts.Count]
             foreach ($router in $routers) { [IO.File]::WriteAllText($router.Path, ('{{"pid":{0},"updatedAt":"{1}","chats":[{{"key":"dm-1","state":"working","lastActivity":"{1}"}},{{"key":"dm-2","state":"idle","lastActivity":"2026-12-01T10:00:00.000Z"}}]}}' -f $router.Pid, (ConvertTo-IsoTime (Get-Date))), $utf8) }
-            $script:processes.Remove(200000 + $pass - 1)
-            Add-Process (200000 + $pass) 4 'other.exe' 'C:\Program Files\Other\other.exe --background'
+            $script:processes.Remove(200000 + $Pass - 1)
+            Add-Process (200000 + $Pass) 4 'other.exe' 'C:\Program Files\Other\other.exe --background'
+        }
+        for ($pass = 0; $pass -le $Passes; $pass++) {
+            & $move $pass
             $clock = [Diagnostics.Stopwatch]::StartNew()
             $rows = @(Get-AgentStatusRows)
             $rowsAt = $clock.Elapsed.TotalMilliseconds
@@ -146,14 +155,35 @@ function Measure-Fleet([int]$Count) {
         if (@($rows | Where-Object { $_.StateCode -notin @('working', 'idle', 'sleeping', 'online') }).Count) { throw "states: $states" }
         $wrong = @($script:shadow.Counts.GetEnumerator() | ForEach-Object { '{0} x{1} ({2}: {3} / {4})' -f $_.Key, $_.Value.Count, $_.Value.Agent, $_.Value.Mine, $_.Value.Theirs })
         if ($wrong.Count) { throw ('differences: ' + ($wrong -join '; ')) }
+        # Те же проходы со строками по ответу решателя ($script:nodeDecides.Rows): время — только потока супервизора.
+        $aheadMs = @()
+        $script:nodeDecides = @{ Rows = $true }
+        $script:latestRows = $rows
+        $script:shadow.AheadSeconds = 20
+        for ($pass = $Passes + 1; $pass -le 2 * $Passes; $pass++) {
+            & $move $pass
+            $clock.Restart()
+            $due = Get-Date
+            if (-not (Test-NodeRowsAwaited $due)) { throw "pass ${pass}: not asked" }
+            $askMs = $clock.Elapsed.TotalMilliseconds
+            while ($script:shadow.Process -and -not $script:shadow.Read.IsCompleted) { Start-Sleep -Milliseconds 1 }
+            $clock.Restart()
+            $null = Test-NodeRowsAwaited $due
+            $rows = @(Get-AgentStatusRows)
+            Send-ShadowPass $rows
+            $aheadMs += $askMs + $clock.Elapsed.TotalMilliseconds
+            $script:latestRows = $rows
+            if (@($rows | Where-Object { -not $_.FromNode }).Count) { throw "pass ${pass}: rows not by the answer" }
+        }
         $part = $script:shadow.Process
         $part.Refresh()
-        $cpu = ($part.TotalProcessorTime - $cpuAt).TotalMilliseconds / $Passes
-        return [string]::Format($culture, 'shadow: {0} agents ({11}), {1} processes: PowerShell pass {2:0.0} ms, shadow adds {3:0.0} ms (send {4:0.0}, compare {5:0.0}); decider answers in {6:0.0} ms, {7:0.0} ms CPU per pass, working set {8:0} MB, own (private) memory {9:0} MB; first pass: {10}',
-            $Count, $script:processes.Count, (Get-Median $rowsMs), ((Get-Median $sendMs) + (Get-Median $compareMs)), (Get-Median $sendMs), (Get-Median $compareMs), (Get-Median $partMs), $cpu, ($part.WorkingSet64 / 1MB), ($part.PrivateMemorySize64 / 1MB), $first, $states)
+        $cpu = ($part.TotalProcessorTime - $cpuAt).TotalMilliseconds / (2 * $Passes)
+        return [string]::Format($culture, 'shadow: {0} agents ({11}), {1} processes: PowerShell pass {2:0.0} ms, shadow adds {3:0.0} ms (send {4:0.0}, compare {5:0.0}); decider answers in {6:0.0} ms, {7:0.0} ms CPU per pass, working set {8:0} MB, own (private) memory {9:0} MB; PowerShell pass with rows by the decider {12:0.0} ms (ask, answer, rows, compare); first pass: {10}',
+            $Count, $script:processes.Count, (Get-Median $rowsMs), ((Get-Median $sendMs) + (Get-Median $compareMs)), (Get-Median $sendMs), (Get-Median $compareMs), (Get-Median $partMs), $cpu, ($part.WorkingSet64 / 1MB), ($part.PrivateMemorySize64 / 1MB), $first, $states, (Get-Median $aheadMs))
     }
     finally {
         Stop-SupervisorShadow
+        $script:nodeDecides = $null
         Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
