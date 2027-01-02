@@ -30,7 +30,7 @@ function openPauseDialog() {
   if (fleet?.pause?.active) { renderPause(); return; }
   let mode = "manual";
   const dialog = h("dialog", { class: "log-dialog stop-dialog pause-dialog" });
-  const until = h("input", { type: "time", class: "pause-input", value: pauseClock(new Date(Date.now() + 2 * 3600_000)) });
+  const until = h("input", { type: "time", class: "pause-input", "aria-label": t("pause.web.until"), value: pauseClock(new Date(Date.now() + 2 * 3600_000)) });
   const program = h("input", { type: "text", class: "pause-input", maxlength: "64", placeholder: t("pause.web.program_placeholder") });
   const error = h("p", { class: "callout danger", hidden: true });
   const choices = h("div", { class: "choices" });

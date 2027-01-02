@@ -61,7 +61,7 @@ async function windowCard() {
     setChildren(card,
       h("h2", {}, t("settings.window.title")),
       h("div", { class: "seg", role: "group", "aria-label": t("settings.window.title") }, option(false, "settings.window.old"), option(true, "settings.window.new")),
-      h("p", { class: "muted" }, t("settings.window.text")),
+      h("p", { class: "muted" }, t(v.on ? "settings.window.text_new" : "settings.window.text_old")),
       status(v),
       failed && v.command ? h("p", {}, t("settings.window.command"), " ", h("code", { class: "mono command" }, v.command), " ", copyButton(v.command)) : null,
       failed ? h("div", { class: "actions" }, h("button", { type: "button", "data-act": "window-check", disabled: v.working, onclick: async (e) => {

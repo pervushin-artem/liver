@@ -83,7 +83,7 @@ function wzQuestion(title, text) {
 
 /** Карточка выбора: кнопка с ролью radio — вся карточка кликабельна, выбор виден рамкой. */
 function choice({ selected, title, note, extra, onpick, disabled, tip, engine }) {
-  return h("div", { class: `choice${selected ? " on" : ""}${disabled ? " off" : ""}`, role: "radio", "aria-checked": selected ? "true" : "false", tabindex: "0", title: tip, "data-engine": engine,
+  return h("div", { class: `choice${selected ? " on" : ""}${disabled ? " off" : ""}`, role: "radio", "aria-checked": selected ? "true" : "false", "aria-disabled": disabled ? "true" : null, tabindex: disabled ? null : "0", title: tip, "data-engine": engine,
     onclick: () => onpick(), onkeydown: (e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); onpick(); } } },
   h("span", { class: "choice-dot", "aria-hidden": "true" }),
   h("span", { class: "choice-body" }, h("b", {}, title), note ? h("span", { class: "choice-note" }, note) : null, extra ?? null));
@@ -262,10 +262,8 @@ function stepAccess(draw) {
   return [...wzQuestion(t("wizard.access.title"), own && list.includes(own) ? t("wizard.access.text_own") : t("wizard.access.text")),
     h("div", { class: "chips people wz-users" }, list.length ? list.map(chip) : h("span", { class: "hint" }, t("access.nobody"))),
     h("label", { class: "wz-label" }, t("wizard.access.add_label"), h("span", { class: "inline" }, input, h("button", { type: "button", "data-act": "add-user", onclick: add }, t("access.add")))),
-    h("p", { class: "wz-note" }, t("wizard.access.how_id")),
-    h("p", { class: "wz-warn" }, t("wizard.access.warn")),
-    engineCaps(wizard.draft.engine)?.pairing ? h("p", { class: "wz-note" }, t("wizard.access.later")) : null,
-    state.guard?.enrolled ? h("p", { class: "wz-note" }, t("wizard.access.code_note")) : null];
+    list.length ? h("p", { class: "wz-warn" }, t("wizard.access.warn")) : null,
+    !list.length && engineCaps(wizard.draft.engine)?.pairing ? h("p", { class: "wz-note" }, t("wizard.access.later")) : null];
 }
 
 function stepModel(draw) {

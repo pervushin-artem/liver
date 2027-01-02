@@ -36,9 +36,9 @@
   "deepseek.state.error": "not answering",
   "deepseek.check.button": "Check key",
   "deepseek.check.ok": "The key works. Balance: {balance}.",
-  "deepseek.check.ok_empty": "The key is right but the account is empty (balance: {balance}) — top it up at platform.deepseek.com.",
+  "deepseek.check.ok_empty": "The key is right but the account is empty: top it up at platform.deepseek.com.",
   "deepseek.check.need_enable": "Turn DeepSeek on first.",
-  "deepseek.check.starting": "The model server is starting — check again in a few seconds.",
+  "deepseek.check.starting": "The DeepSeek connection is starting: check again in a few seconds.",
   "deepseek.spend": "Spent today: about {usd} ({requests} requests); agents on DeepSeek: {agents}.",
   "deepseek.cap.label": "Daily limit per agent, $",
   "deepseek.cap.none": "no limit",
@@ -69,6 +69,10 @@
   "codex.cloud.error.timeout": "DeepSeek did not answer in time — send the message again.",
   "codex.cloud.error.no_key": "No DeepSeek key is saved — save it in the panel settings.",
   "codex.cloud.error.consent": "This agent is not allowed to use DeepSeek (the consent was withdrawn or DeepSeek is off). Turn it on in the panel settings.",
+  "deepseek.error.key": "DeepSeek rejected the key: replace it below.",
+  "deepseek.error.cap": "Today's spending limit is used up: raise it below or wait until tomorrow.",
+  "deepseek.error.no_key": "No key is saved: enter it below.",
+  "deepseek.error.consent": "The consent was withdrawn: turn DeepSeek on again.",
   "deepseek.consent.outdated": "The consent text has changed — read it and confirm again to turn DeepSeek on.",
   "deepseek.spend_unreadable": "Today's spending record could not be read (the file is damaged) — DeepSeek agents do not answer until tomorrow."
 }

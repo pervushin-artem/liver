@@ -40,6 +40,7 @@
   "pause.web.choose_until": "Until a time",
   "pause.web.choose_program": "While a program is open",
   "pause.web.program_placeholder": "for example, game.exe",
+  "pause.web.until": "End the pause at",
   "pause.web.start": "Pause",
   "pause.web.cancel": "Cancel",
   "pause.web.banner": "Agents paused for {duration}.",

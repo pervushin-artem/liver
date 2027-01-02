@@ -19,6 +19,7 @@ async function loadI18n(lang) {
   i18n ={ language: d.language, lang: d.lang, languages: d.languages };
   document.documentElement.lang = d.lang;
   translateStatic();
+  document.body.classList.add("worded");
   i18nLoaded();
   return d;
 }

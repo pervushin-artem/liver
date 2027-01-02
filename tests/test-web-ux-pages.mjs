@@ -385,7 +385,7 @@ for (const lang of ["ru", "en"]) for (const width of [1440, 1000, 760]) {
 const ELEVATION_WORDS = Object.keys(JSON.parse(readFileSync(new URL("../locales/ru/elevation.json", import.meta.url), "utf8")));
 const wordsAfter = (prefix) => ELEVATION_WORDS.filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length));
 const ELEVATION_VIEWS = [
-  ...wordsAfter("settings.elevation.state_").flatMap((state) => [true, false].map((wanted) => ({ supported: true, state, wanted, autostart: false, doing: null }))),
+  ...["on", "off", ...wordsAfter("settings.elevation.state_")].flatMap((state) => [true, false].map((wanted) => ({ supported: true, state, wanted, autostart: false, doing: null }))),
   ...wordsAfter("settings.elevation.doing_").map((doing) => ({ supported: true, state: "off", wanted: false, autostart: false, doing })),
 ];
 const windowView = (more) => ({ state: "ready", working: false, on: true, canReopen: true, ...more });
@@ -410,7 +410,7 @@ for (const [lang, width] of [["ru", 1440], ["en", 700]]) test(`${lang}, ${width}
       api = async (method, path, body) => (method === "GET" && now[path] ? now[path] : realApi(method, path, body));
       await render();
       const where = JSON.stringify(now);
-      if (!document.querySelector('[data-card="elevation"] [data-elevation="' + now["/api/elevation"].state + '"]') || !document.querySelector('[data-card="window"]')) { fail("карточка не нарисована: " + where); break; }
+      if (!document.querySelector('[data-card="elevation"][data-elevation="' + now["/api/elevation"].state + '"]') || !document.querySelector('[data-card="window"]')) { fail("карточка не нарисована: " + where); break; }
       for (const text of raw()) fail(text + " — " + where);
     }
     // Негатив-контроль: напечатанное родным append находится.

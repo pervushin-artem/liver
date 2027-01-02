@@ -1,7 +1,8 @@
 {
   "_comment": "Своя оболочка окна в «Настройках» (console-core/window-shell.mjs, web-panel/server-window.mjs).",
   "settings.window.title": "Окно Liver",
-  "settings.window.text": "Новое окно занимает меньше памяти, чем прежнее, и показывает ту же панель. Не откроется новое — Liver сам откроет прежнее. Агенты от выбора не зависят.",
+  "settings.window.text_new": "Выбрано новое окно: панель та же, памяти нужно меньше. Не откроется — Liver сам откроет прежнее.",
+  "settings.window.text_old": "Liver открывается прежним окном. Новое занимает меньше памяти и показывает ту же панель.",
   "settings.window.old": "Прежнее",
   "settings.window.new": "Новое",
   "settings.window.failed": "Новое окно не готово, Liver открывается прежним:",

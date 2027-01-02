@@ -160,15 +160,15 @@
   // --- Время словами (таймеры, карточка, расписание) -------------------------------------
   //
   // «сегодня в 12:00», «завтра в 8:30», «вчера в 22:48», «в пятницу в 18:00», «1 янв. в 18:00»;
-  // по-английски «today at 12:00 PM». Точное время — в подсказке (exactWhen). Падеж дня недели —
+  // по-английски «today at 12:00». Точное время — в подсказке (exactWhen). Падеж дня недели —
   // ключом словаря (timer.when.dow_acc.*: «в пятницу», «во вторник»), а не правилом в коде.
 
   const lang = () => tr.lang || "en";
   /** Номер местных суток: разница двух — сколько календарных дней между ними (с переходом на летнее время). */
   const dayNumber = (d) => Math.round(new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 86_400_000);
-  /** Время суток по правилам языка: «9:05», «9:05 AM» (пробел неразрывный — время не переносится). */
+  /** Время суток по правилам языка: «9:05», «09:05» — везде 24 часа, как в таблице и «Расписании» (пробел неразрывный — время не переносится). */
   function clockOf(d) {
-    try { return new Intl.DateTimeFormat(lang(), { hour: "numeric", minute: "2-digit" }).format(d).replace(/[\u202f ]/g, "\u00a0"); }
+    try { return new Intl.DateTimeFormat(lang(), { hour: "numeric", minute: "2-digit", hourCycle: "h23" }).format(d).replace(/[\u202f ]/g, "\u00a0"); }
     catch { return hm(d); }
   }
   function relWhen(iso, now = new Date()) {
@@ -235,7 +235,7 @@
   function exactWhen(iso) {
     const d = new Date(iso ?? NaN);
     if (Number.isNaN(d.getTime())) return "";
-    try { return new Intl.DateTimeFormat(lang(), { dateStyle: "long", timeStyle: "medium" }).format(d); } catch { return d.toISOString(); }
+    try { return new Intl.DateTimeFormat(lang(), { dateStyle: "long", timeStyle: "medium", hourCycle: "h23" }).format(d); } catch { return d.toISOString(); }
   }
 
   /**

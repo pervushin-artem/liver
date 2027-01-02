@@ -27,8 +27,8 @@
   --ink: #141518;
   --ink-2: #4b4e55;
   --muted: #5f6269;
-  --faint: #6a6d74;
-  --fainter: #8a8c91;
+  --faint: #62656c;
+  --fainter: #686b72;
   --disabled: #c6c7c3;
   --line: #e2e2dd;
   --line-soft: #efefeb;
@@ -125,11 +125,16 @@ svg { display: block; flex: none; }
   background: transparent; color: var(--muted); font-weight: 500; font-size: 13px; white-space: nowrap; cursor: pointer; margin-top: 6px;
 }
 .side .side-collapse:hover { background: var(--hover); color: var(--ink); }
-body.side-mini { --side-w: 56px; }
-body.side-mini .side { padding: 12px 8px; }
-body.side-mini .side a span, body.side-mini .side .stop-btn span, body.side-mini .side .side-collapse span { display: none; }
-body.side-mini .side a, body.side-mini .side .stop-btn, body.side-mini .side .side-collapse { justify-content: center; padding: 0; }
-body.side-mini .side-collapse svg { transform: scaleX(-1); }
+/* Меню без словаря — кнопки без слов: до него (и если он не пришёл) меню не видно. */
+body:not(.worded) :is(.side, .nav-toggle, .new-agent) { visibility: hidden; }
+/* В окне до 720 px меню выезжает целиком — сворачивать нечего. */
+@media (min-width: 721px) {
+  body.side-mini { --side-w: 56px; }
+  body.side-mini .side { padding: 12px 8px; }
+  body.side-mini .side a span, body.side-mini .side .stop-btn span, body.side-mini .side .side-collapse span { display: none; }
+  body.side-mini .side a, body.side-mini .side .stop-btn, body.side-mini .side .side-collapse { justify-content: center; padding: 0; }
+  body.side-mini .side-collapse svg { transform: scaleX(-1); }
+}
 .nav-toggle { display: none; }
 .sup { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; white-space: nowrap; }
 .sup .bad { font-weight: 600; }
@@ -203,6 +208,9 @@ button:disabled { opacity: .45; cursor: default; }
 button.small { height: 28px; padding: 0 10px; font-size: 12.5px; }
 button.ghost { background: transparent; border-color: transparent; color: var(--ink-2); }
 button.ghost:hover { background: var(--press); color: var(--ink); }
+/* Кнопка без рамки в начале строки — по краю текста, а не с отступом. */
+.actions > button.ghost:first-child { margin-left: -15px; }
+.actions > button.ghost.small:first-child { margin-left: -11px; }
 
 /* --- Таблицы (страницы таймеров, проектов, доступа) --------------------------- */
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -323,7 +331,10 @@ details summary:hover { color: var(--ink); }
 .agent-row:focus-visible { outline-offset: -2px; }
 .row.al { background: var(--accent-soft); }
 .chat-row { height: auto; min-height: 34px; font-size: 12.5px; background: var(--surface); }
-.chat-row .nm b { font-weight: 500; font-size: 12.5px; }
+.chat-row .nm b { font-weight: 500; font-size: 12.5px; flex: 0 1 auto; min-width: 0; }
+/* У чата нет таймеров: его кнопки занимают и их колонку. */
+.chat-row > .tm-cell { display: none; }
+.chat-row > .acts { grid-column: -3 / -1; }
 .chat-mark { color: var(--faint); padding-left: 6px; }
 .chat-list { display: grid; gap: 10px; margin-top: 12px; }
 .chat-item { border-top: 1px solid var(--line-soft); padding-top: 10px; }
@@ -497,6 +508,7 @@ button.ev:hover { background: var(--hover); }
   .row { grid-template-columns: minmax(160px, 1.3fr) 190px minmax(120px, 170px) minmax(0, 2fr) var(--acts-w); }
   .row > .eng, .hd > :nth-child(4) { display: none; }
   .row > .nm .id { display: none; }
+  .row > .nm b { flex: 0 1 auto; min-width: 0; max-width: none; }
 }
 @media (max-width: 1140px) and (min-width: 721px) {
   .row { grid-template-columns: minmax(160px, 1.3fr) 190px minmax(0, 2fr) var(--acts-w); }
@@ -685,7 +697,7 @@ button.big, a.btn.big { height: 40px; padding: 0 20px; font-size: 14px; font-wei
 @media (max-width: 720px) { .update { flex-wrap: wrap; } }
 .update-cta { height: 30px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--accent); color: #fff; font-weight: 600; box-shadow: 0 0 0 3px var(--accent-soft, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); cursor: pointer; }
 .update-cta::before { content: "↑ "; }
-.update-cta.done { background: var(--ok, #2e9e5b); box-shadow: none; }
+.update-cta.done { background: var(--green); box-shadow: none; }
 .update-cta.done::before { content: "✓ "; }
 .update-pending { height: 30px; padding: 0 12px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line-strong); color: var(--ink); font-size: 12.5px; white-space: nowrap; cursor: pointer; }
 .update-pending::before { content: "⚠ "; }
@@ -1046,7 +1058,7 @@ body.sp-open .pj-pill.opt, body.sp-open .pj-pill.on { display: none; }
 /* Отступ имени агента съедает место первой колонки — колонка шире (те же сетки, что в style.css). */
 .row { grid-template-columns: minmax(200px, 1.6fr) 190px minmax(120px, 176px) minmax(100px, 150px) minmax(0, 2fr) var(--acts-w); }
 @media (max-width: 1340px) {
-  .row { grid-template-columns: minmax(180px, 1.4fr) 180px minmax(96px, 140px) minmax(84px, 1.6fr) var(--acts-w); }
+  .row { grid-template-columns: minmax(180px, 1.6fr) 176px 84px minmax(124px, 1fr) var(--acts-w); }
   .hd .lbl-full { display: none; }
   .hd .lbl-short { display: inline; }
 }
@@ -1058,6 +1070,8 @@ body.sp-open .pj-pill.opt, body.sp-open .pj-pill.on { display: none; }
   body.sp-open .row { grid-template-columns: minmax(140px, 2fr) 160px minmax(84px, 1fr) var(--acts-w); }
   body.sp-open .hd .lbl-full { display: none; }
   body.sp-open .hd .lbl-short { display: inline; }
+  /* Кнопкам чата нужна и эта колонка; время — на вкладке «Переписка» карточки. */
+  body.sp-open .chat-row > .when { display: none; }
 }
 @media (min-width: 901px) and (max-width: 1439px) { body.sp-open .row { grid-template-columns: minmax(0, 1fr) minmax(0, 190px); } }
 @media (min-width: 901px) { body.sp-wide .row { grid-template-columns: minmax(0, 1fr); } }
@@ -1095,7 +1109,6 @@ body.sp-open .pj-pill.opt, body.sp-open .pj-pill.on { display: none; }
    кнопки «⋯» они не помещаются и распирали бы страницу вбок). */
 @media (max-width: 1100px) {
   .chat-row { grid-template-rows: auto auto; height: auto; padding-top: 8px; padding-bottom: 6px; row-gap: 4px; }
-  .chat-row > .tm-cell { display: none; }
   .chat-row > .acts { grid-column: 1 / -1; grid-row: 2; justify-content: flex-start; flex-wrap: wrap; gap: 4px; }
   .chat-row > .acts button.small { height: 32px; padding: 0 8px; }
 }
@@ -1209,7 +1222,7 @@ body.wide-main main { max-width: 1440px; }
 .tmr-item:last-child { border-bottom: 0; }
 .tmr-item > .tmr { cursor: pointer; border-radius: 6px; }
 .tmr-item > .tmr:hover { background: var(--hover); }
-.tmr-item.ended > .tmr { opacity: .6; }
+.tmr-item.ended > .tmr :not(button, button *) { color: var(--muted); }
 .tmr-task { display: grid; gap: 2px; min-width: 0; }
 .tmr-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .tmr-title strong { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1271,6 +1284,9 @@ body.wide-main main { max-width: 1440px; }
 /* Окно «Новый таймер» / «Изменить таймер»: в окне шире 720 px — окно, уже — весь экран. */
 .timer-dialog { width: min(640px, 94vw); }
 .timer-form h2 { margin-top: 0; }
+/* Кнопки окна видны всегда, сколько бы полей ни было раскрыто. */
+.tmr-foot { position: sticky; bottom: -18px; margin: 14px -20px -18px; padding: 12px 20px 16px; flex-wrap: wrap; background: var(--surface); border-top: 1px solid var(--line-soft); }
+.tmr-foot .callout { flex: 1 0 100%; margin: 0; }
 .timer-form textarea.plain { min-height: 92px; }
 .timer-form input[type="time"], .timer-form input[type="date"], .timer-form select { width: auto; }
 .timer-form input.num { width: 90px; }
@@ -1297,6 +1313,9 @@ body.wide-main main { max-width: 1440px; }
 @media (max-width: 720px) {
   .timer-dialog { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; border: 0; border-radius: 0; }
 }
+
+/* Пустая карточка — по центру вся, с кнопкой. */
+.card.empty .actions { justify-content: center; }
 
 /* --- Проекты, Место, Доступ, Настройки ---------------------------------------- */
 /* Заголовок страницы с кнопкой справа («Место» — «Пересчитать»). */

@@ -24,10 +24,10 @@ const langOf = (t) => (typeof t?.lang === "string" && t.lang ? t.lang : "en");
 const pad2 = (n) => String(n).padStart(2, "0");
 const nbsp = (text) => String(text).replace(/[\u202f ]/g, "\u00a0");
 
-/** Время суток словами языка: «9:05», «9:05 AM». */
+/** Время суток словами языка: «9:05», «09:05» — в любом языке 24 часа, как на всей странице. */
 export function clockText(hour, minute, lang) {
   try {
-    return nbsp(new Intl.DateTimeFormat(lang, { hour: "numeric", minute: "2-digit", timeZone: "UTC" }).format(Date.UTC(2000, 0, 1, hour, minute)));
+    return nbsp(new Intl.DateTimeFormat(lang, { hour: "numeric", minute: "2-digit", hourCycle: "h23", timeZone: "UTC" }).format(Date.UTC(2000, 0, 1, hour, minute)));
   } catch { return `${hour}:${pad2(minute)}`; }
 }
 

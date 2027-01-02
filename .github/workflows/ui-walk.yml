@@ -1,0 +1,52 @@
+# Осмотр страниц панели со снимками: каждая страница, карточка и окно в каждом состоянии
+# (tests/helpers/ui-scenes.mjs) — окнами, видимые слова и список находок. Тот же осмотр
+# без снимков идёт в checks.yml; здесь — чтобы посмотреть глазами. Итог — архивами ui-walk-ru и ui-walk-en.
+name: ui-walk
+
+on:
+  push:
+    branches: [ci-ui-walk]
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "Only scenes matching this expression"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ui-walk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  walk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        lang: [ru, en]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: npm ci (codex-bridge)
+        working-directory: codex-bridge
+        run: npm ci
+      - name: Walk with pictures
+        env:
+          LANG_ID: ${{ matrix.lang }}
+          LIVER_UI_WALK_SHOTS: ${{ runner.temp }}/walk
+          LIVER_UI_WALK_ONLY: ${{ inputs.only }}
+        run: mkdir -p "$LIVER_UI_WALK_SHOTS" && node --import ./tests/helpers/sandbox.mjs --test --test-timeout=1200000 "tests/test-ui-walk-$LANG_ID.mjs"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ui-walk-${{ matrix.lang }}
+          path: ${{ runner.temp }}/walk
+          retention-days: 7

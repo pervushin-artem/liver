@@ -232,7 +232,7 @@ function sinceTitle(entry) {
   const view = AgentDash.sinceView(entry);
   if (view.kind === "unknown") return t("dash.state_since_unknown_title");
   if (!view.kind) return "";
-  return t(view.kind === "approx" ? "dash.state_since_approx_title" : "dash.state_since_title", { time: new Date(view.time).toLocaleString(uiLocale()) });
+  return t(view.kind === "approx" ? "dash.state_since_approx_title" : "dash.state_since_title", { time: exactWhen(view.time) });
 }
 
 // Команды не блокируют друг друга: супервизор исполняет их по очереди сам.
@@ -401,7 +401,7 @@ function fillMemoryTotal(el) {
 }
 /** Новый отчёт — подписи на месте: таблица, карточка и фокус не перерисовываются. */
 function applyMemory() {
-  for (const el of document.querySelectorAll("[data-mem-key]")) el.textContent = agentMemoryText(el.dataset.memKey);
+  for (const el of document.querySelectorAll("[data-mem-key]")) el.textContent = agentMemoryText(el.dataset.memKey) || (el.dataset.memNone ?? "");
   fillMemoryTotal(document.getElementById("dash-mem"));
   const block = document.getElementById("agent-mem");
   if (block?.dataset.key) refreshMemoryBlock(block);

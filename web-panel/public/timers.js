@@ -111,7 +111,7 @@ function timerDetails(tm) {
     tm.schedule?.timeZone ? [t("timer.info.zone"), h("code", {}, tm.schedule.timeZone)] : null,
     [t("timer.info.offline"), tm.whenOffline === "start" ? t("timer.f.offline_start") : t("timer.f.offline_skip")],
     [t("timer.info.created"), `${tm.createdAt ? exactWhen(tm.createdAt) : "—"} · ${by}`],
-    result ? [t("timer.info.last"), `${exactWhen(result.at)} · ${result.status}${result.detail ? ` · ${result.detail}` : ""}`] : null,
+    result ? [t("timer.info.last"), `${exactWhen(result.at)} · ${t(`timer.result.${result.status}`)}${result.detail ? ` · ${result.detail}` : ""}`] : null,
     [t("timer.info.task"), h("div", { class: "tmr-prompt" }, tm.prompt ?? "")],
   ].filter(Boolean);
   return h("dl", { class: "tmr-info" }, rows.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
@@ -180,8 +180,8 @@ function newTimerButton(open, { small = false } = {}) {
 }
 
 /** Плашка «планировщик не запущен» с кнопкой «Перезапустить Liver». */
-function daemonDownNote(key) {
-  return h("div", { class: "callout danger" }, t(key),
+function daemonDownNote() {
+  return h("div", { class: "callout danger" }, t("timer.daemon_down"),
     h("div", { class: "actions" }, h("button", { type: "button", class: "small", onclick: () => restartPanel().catch((e) => toast(e.message, true)) }, t("timer.daemon_restart"))));
 }
 
@@ -212,7 +212,7 @@ async function viewTimers() {
     const shown = timerFilter.group === "all" ? own : own.filter((tm) => timerGroup(tm) === timerFilter.group);
     const notes = [];
     if (state.timersError) notes.push(h("div", { class: "callout danger" }, state.timersError));
-    if (!data.daemon.alive) notes.push(daemonDownNote("timer.daemon_down_page"));
+    if (!data.daemon.alive) notes.push(daemonDownNote());
     if (!data.timers.length) {
       setChildren(body, ...notes, h("div", { class: "card empty tmr-empty" }, h("p", {}, t("timer.empty")), newTimerButton(() => openTimerDialog({ onDone: draw }))));
       return;
@@ -244,7 +244,7 @@ function timersCard(agent) {
     try { data = await api("GET", `/api/agents/${encodeURIComponent(agent.id)}/timers`); }
     catch (error) { card.replaceChildren(h("h2", {}, t("nav.timers")), h("div", { class: "callout danger" }, error.message)); return; }
     card.replaceChildren(h("h2", {}, t("nav.timers")), h("p", { class: "hint" }, t("timer.card_hint")));
-    if (!data.daemon.alive) addChildren(card, daemonDownNote("timer.daemon_down_card"));
+    if (!data.daemon.alive) addChildren(card, daemonDownNote());
     if (engineCaps(agent.engine)?.timerInbox && agent.alive && !data.listener?.alive && data.timers.length) {
       card.append(h("div", { class: "callout" }, t("timer.no_listener")));
     }
@@ -334,7 +334,7 @@ function openTimerDialog({ agentId = "", timer = null, focus = "", onDone } = {}
   const timeHolder = h("div", { class: "tmr-time" }, field(t("timer.f.time"), time));
   const advanced = h("details", { class: "tmr-adv", open: form.advanced },
     h("summary", {}, t("timer.f.advanced")),
-    field(t("timer.kind.cron"), cron, t("timer.cron_hint")),
+    field(t("timer.kind.cron"), cron, tNodes("timer.cron_hint", { cron: h("code", { class: "mono" }, "0 9 * * 1-5") })),
     field(t("timer.timezone"), tz));
   cron.addEventListener("input", () => { kind = "cron"; paintKind(); update(); });
   function paintKind() {
@@ -445,11 +445,9 @@ function openTimerDialog({ agentId = "", timer = null, focus = "", onDone } = {}
   field(t("timer.f.name"), title, t("timer.f.name_hint")),
   h("div", { class: "field tmr-when-field", "data-sec": "when" }, h("label", {}, t("timer.f.when")), seg, ...Object.values(panels), timeHolder, advanced),
   preview,
-  keep,
-  offline,
+  h("details", { class: "tmr-adv", "data-sec": "rare", open: form.keep === "until" || form.whenOffline === "start" || focus === "until" }, h("summary", {}, t("timer.f.more")), keep, offline),
   editing ? h("details", { class: "tmr-adv" }, h("summary", {}, t("timer.details")), timerDetails(timer)) : null,
-  error,
-  h("div", { class: "update-actions" }, h("button", { type: "button", onclick: close }, t("common.cancel")), save));
+  h("div", { class: "update-actions tmr-foot" }, error, h("button", { type: "button", onclick: close }, t("common.cancel")), save));
   dialog.append(formEl);
   document.body.append(dialog);
   paintKind();
@@ -490,7 +488,7 @@ async function viewSchedule() {
     newTimerButton(() => openTimerDialog({ onDone: () => render() }))),
   h("p", { class: "lead" }, t("schedule.lead"))];
   if (state.timersError) out.push(h("div", { class: "callout danger" }, state.timersError));
-  if (!data.daemon?.alive) out.push(h("div", { class: "callout danger" }, h("strong", {}, t("schedule.daemon_down_title")), t("schedule.daemon_down_text")));
+  if (!data.daemon?.alive) out.push(daemonDownNote());
   out.push(h("div", { class: "sched-sum" },
     counter(s.done + s.failed + s.skipped, "schedule.sum.past"),
     counter(s.failed, "schedule.sum.failed", "bad"),

@@ -223,7 +223,7 @@ test("Linux: без предупреждения Windows; выключенные
   const off = await inApp(["/agent/coder"], { local: false, deepseek: false, keySaved: false, waitMs: 2000, shot: "off", afterRoute: `(async () => {${PAGE_HELPERS}
     if (!await until(() => card())) { fail("нет карточки"); return; }
     if (choices().join(" | ") !== "Claude") fail("варианты при выключенных: " + choices().join(" | "));
-    has(/Модель на этом компьютере — сначала поставьте её и включите сервер моделей в разделе Настройки/, "подсказка модели этой машины");
+    has(/Модель на этом компьютере — сначала поставьте её и включите в разделе Настройки/, "подсказка модели этой машины");
     has(/DeepSeek \\(облако\\) — сначала сохраните ключ и включите DeepSeek в разделе Настройки/, "подсказка DeepSeek");
     if (!card().querySelector('[data-off="local"] a[href="#/settings"]')) fail("нет ссылки на Настройки");
     pickChoice(/Claude/);

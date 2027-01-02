@@ -1,6 +1,6 @@
 // Окно выбора языка. При первом запуске (язык панели ещё не выбран) оно встаёт
 // раньше любого другого интерфейса — как при включении нового телефона; потом его
-// открывает кнопка языка в шапке. Тексты окна — из словаря подсвеченного языка:
+// открывает «Сменить язык» в «Настройках». Тексты окна — из словаря подсвеченного языка:
 // выбрал «Русский» — окно тут же говорит по-русски.
 "use strict";
 
@@ -30,8 +30,10 @@
       function onKey(e) { if (e.key === "Escape" && cancelable) close(null); }
 
       function paint() {
-        title.textContent = t("welcome.title");
+        // Смена языка — не первое знакомство: без приветствия.
+        title.textContent = t(cancelable ? "settings.language" : "welcome.title");
         lead.textContent = t("welcome.lead");
+        lead.hidden = cancelable;
         go.textContent = t("welcome.continue");
         // Та же карточка-радио, что в мастере «Новый агент» (.choice в style.css).
         list.replaceChildren(...languages.map((l) => h("div", {

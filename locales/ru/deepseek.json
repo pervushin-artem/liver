@@ -36,9 +36,9 @@
   "deepseek.state.error": "не отвечает",
   "deepseek.check.button": "Проверить ключ",
   "deepseek.check.ok": "Ключ работает. Баланс: {balance}.",
-  "deepseek.check.ok_empty": "Ключ верный, но денег на счёте нет (баланс: {balance}) — пополните его на platform.deepseek.com.",
+  "deepseek.check.ok_empty": "Ключ верный, но денег на счёте нет — пополните его на platform.deepseek.com.",
   "deepseek.check.need_enable": "Сначала включите DeepSeek.",
-  "deepseek.check.starting": "Сервер моделей запускается — проверьте через несколько секунд.",
+  "deepseek.check.starting": "Подключение к DeepSeek запускается — проверьте через несколько секунд.",
   "deepseek.spend": "Сегодня потрачено примерно {usd} ({requests} запросов), агентов на DeepSeek: {agents}.",
   "deepseek.cap.label": "Предел в день на агента, $",
   "deepseek.cap.none": "без предела",
@@ -69,6 +69,10 @@
   "codex.cloud.error.timeout": "DeepSeek не ответил вовремя — повторите сообщение.",
   "codex.cloud.error.no_key": "Ключ DeepSeek не сохранён — сохраните его в настройках панели.",
   "codex.cloud.error.consent": "Этому агенту не разрешено работать на DeepSeek (согласие снято или DeepSeek выключен). Включите его в настройках панели.",
+  "deepseek.error.key": "DeepSeek не принял ключ — замените его ниже.",
+  "deepseek.error.cap": "Предел расходов на сегодня исчерпан — поднимите его ниже или подождите до завтра.",
+  "deepseek.error.no_key": "Ключ не сохранён — введите его ниже.",
+  "deepseek.error.consent": "Согласие снято — включите DeepSeek заново.",
   "deepseek.consent.outdated": "Текст согласия изменился — прочтите его и подтвердите снова, чтобы включить DeepSeek.",
   "deepseek.spend_unreadable": "Учёт расходов за сегодня не прочитан (файл повреждён) — до завтра агенты на DeepSeek не отвечают."
 }

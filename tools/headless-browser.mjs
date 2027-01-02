@@ -1,6 +1,6 @@
-// Браузер без окна для снимков документации (tools/readme-screenshots.mjs): Chrome или Edge этой
-// машины, управление — по протоколу DevTools. Снимок — в двойной плотности: на обычном экране
-// картинка чёткая, на плотном — тоже.
+// Браузер без окна для снимков документации (tools/readme-screenshots.mjs) и осмотра страниц панели
+// (tests/test-ui-walk.mjs): Chrome или Edge этой машины, управление — по протоколу DevTools. Снимок — в
+// двойной плотности: на обычном экране картинка чёткая, на плотном — тоже.
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,7 +19,7 @@ async function until(check, what, ms = 60_000) {
   }
 }
 
-/** Соединение DevTools: send(метод, параметры, сессия) ждёт ответа. */
+/** Соединение DevTools: send(метод, параметры, сессия) ждёт ответа, listen(сессия, fn) — события вкладки. */
 async function connect(url) {
   const socket = new WebSocket(url);
   await new Promise((resolve, reject) => {
@@ -27,10 +27,11 @@ async function connect(url) {
     socket.addEventListener("error", () => reject(new Error("браузер не отвечает")), { once: true });
   });
   const waiting = new Map();
+  const listeners = new Map();
   let last = 0;
   socket.addEventListener("message", ({ data }) => {
-    const { id, result, error } = JSON.parse(data);
-    if (!waiting.has(id)) return; // событие, а не ответ
+    const { id, result, error, method, params, sessionId } = JSON.parse(data);
+    if (method) { listeners.get(sessionId)?.(method, params); return; }
     const { resolve, reject } = waiting.get(id);
     waiting.delete(id);
     if (error) reject(new Error(error.message)); else resolve(result);
@@ -40,44 +41,63 @@ async function connect(url) {
     waiting.set(last, { resolve, reject });
     socket.send(JSON.stringify({ id: last, method, params, sessionId }));
   });
-  return { send, close: () => socket.close() };
+  return { send, listen: (sessionId, fn) => listeners.set(sessionId, fn), close: () => socket.close() };
 }
 
-async function openPage(send, { width, height, scale = 2, dark = false }) {
-  const { targetId } = await send("Target.createTarget", { url: "about:blank" });
+/** Событие вкладки → текст ошибки страницы или null: исключение, console.error, отказ браузера (CSP, файл не отдан). */
+function pageError(method, params) {
+  if (method === "Runtime.exceptionThrown") return params.exceptionDetails.exception?.description ?? params.exceptionDetails.text;
+  if (method === "Runtime.consoleAPICalled" && params.type === "error") return params.args.map((a) => a.value ?? a.description ?? a.type).join(" ");
+  if (method === "Log.entryAdded" && params.entry.level === "error") return `${params.entry.text} ${params.entry.url ?? ""}`.trim();
+  return null;
+}
+
+async function openPage({ send, listen }, { width, height, scale = 2, dark = false, own = false }) {
+  const { browserContextId } = own ? await send("Target.createBrowserContext") : {};
+  const { targetId } = await send("Target.createTarget", { url: "about:blank", browserContextId });
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
   const call = (method, params) => send(method, params, sessionId);
-  await call("Page.enable");
-  await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile: false });
+  const errors = [];
+  listen(sessionId, (method, params) => { const text = pageError(method, params); if (text) errors.push(text); });
+  for (const domain of ["Page", "Runtime", "Log"]) await call(`${domain}.enable`);
+  const resize = (w, h) => call("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: scale, mobile: false });
+  await resize(width, height);
   await call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: dark ? "dark" : "light" }] });
   const run = async (expression) => {
     const { result, exceptionDetails } = await call("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-    if (exceptionDetails) throw new Error(`${expression}: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
+    if (exceptionDetails) throw new Error(`${expression.slice(0, 500)}: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
     return result.value;
   };
   return {
     run,
+    resize,
+    /** Ошибки страницы с прошлого вопроса. */
+    takeErrors: () => errors.splice(0),
+    /** Код, который страница исполнит раньше своего при каждой загрузке; ответ — как его убрать. */
+    async before(source) {
+      const { identifier } = await call("Page.addScriptToEvaluateOnNewDocument", { source });
+      return () => call("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    },
     /** Дождаться истинного значения выражения; страница в это время может перезагружаться. */
-    until: (expression) => until(() => run(expression).catch(() => false), expression),
+    until: (expression, ms) => until(() => run(expression).catch(() => false), expression, ms),
     async open(url) {
       await call("Page.navigate", { url });
       await until(() => run('location.href !== "about:blank" && document.readyState === "complete"').catch(() => false), url);
     },
-    /** Снимок окна или части страницы вокруг элемента (around — селектор, margin — поле). */
-    async shot(file, { around = null, margin = 0 } = {}) {
+    /** Снимок окна или части страницы вокруг элемента (around — селектор, margin — поле); settle — сколько ждать переходов. */
+    async shot(file, { around = null, margin = 0, settle = 500 } = {}) {
       await run("document.fonts.ready.then(() => true)");
-      await wait(500); // переходы страницы доиграли
+      await wait(settle);
       const clip = around ? await run(`(() => { const r = document.querySelector(${JSON.stringify(around)}).getBoundingClientRect();
-        return { x: r.x - ${margin}, y: r.y - ${margin}, width: r.width + ${2 * margin}, height: r.height + ${2 * margin}, scale: 1 }; })()`) : undefined;
+        return { x: r.x + scrollX - ${margin}, y: r.y + scrollY - ${margin}, width: r.width + ${2 * margin}, height: r.height + ${2 * margin}, scale: 1 }; })()`) : undefined;
       const { data } = await call("Page.captureScreenshot", { format: "png", clip });
       writeFileSync(file, Buffer.from(data, "base64"));
-      console.log("снимок:", file);
     },
     close: () => send("Target.closeTarget", { targetId }),
   };
 }
 
-/** Поднять браузер на время work(newPage); newPage({ width, height, scale, dark }) — новая вкладка, dark — тёмная тема. */
+/** Поднять браузер на время work(newPage); newPage({ width, height, scale, dark, own }) — новая вкладка: dark — тёмная тема, own — свои cookie и хранилище. */
 export async function withBrowser(work, { env = process.env } = {}) {
   const program = browserCandidates().find((path) => existsSync(path));
   if (!program) throw new Error("нужен Chrome или Edge");
@@ -92,11 +112,11 @@ export async function withBrowser(work, { env = process.env } = {}) {
       const lines = existsSync(portFile) ? readFileSync(portFile, "utf8").split("\n") : [];
       return lines.length > 1 && lines;
     }, "запуск браузера");
-    const { send, close } = await connect(`ws://127.0.0.1:${port}${path}`);
-    try { return await work((options) => openPage(send, options)); }
+    const link = await connect(`ws://127.0.0.1:${port}${path}`);
+    try { return await work((options) => openPage(link, options)); }
     finally {
-      await Promise.race([send("Browser.close"), wait(5000)]).catch(() => { /* закрылся раньше, чем ответил */ });
-      close();
+      await Promise.race([link.send("Browser.close"), wait(5000)]).catch(() => { /* закрылся раньше, чем ответил */ });
+      link.close();
     }
   } finally {
     child.kill();

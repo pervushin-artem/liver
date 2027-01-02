@@ -46,7 +46,7 @@ function localEta(seconds) {
 }
 
 /** Строка о железе: что за компьютер и что ему подходит. */
-function localHardwareText(v) {
+function localHardwareText(v, installed) {
   const rec = v.recommendation ?? {};
   if (!rec.available) return t(`models.install.error.${rec.reason ?? "unsupported_platform"}`, { target: rec.target ?? "?" });
   const gpu = v.hardware?.gpu;
@@ -54,6 +54,7 @@ function localHardwareText(v) {
   const pc = gpu?.unifiedMemory ? t("local.hw.apple", { name: gpu.name ?? "Apple", ram })
     : gpu?.vramBytes ? t("local.hw.gpu", { name: gpu.name ?? "?", vram: sizeText(gpu.vramBytes), ram })
       : t("local.hw.cpu", { ram });
+  if (installed) return pc;   // модель уже стоит: что подойдёт, говорить поздно
   const best = rec.recommended ? v.models.find((m) => m.id === rec.recommended.model) : null;
   if (best) return `${pc} ${t(rec.recommended.backend === "cpu" ? "local.hw.fits_cpu" : "local.hw.fits", { model: best.name })}`;
   const main = v.models.find((m) => m.role === "default");
@@ -129,8 +130,8 @@ async function localModelsCard() {
     const ext = v.installed?.config?.external ?? null;
     const parts = [...head];
 
-    if (v.platform === "win32") parts.push(h("div", { class: "callout danger lm-risk" }, h("strong", {}, t("local.windows.title")), t("local.windows.text")));
-    parts.push(h("p", { class: "lm-hw" }, localHardwareText(v)));
+    if (v.platform === "win32" && rec.available) parts.push(h("div", { class: "callout danger lm-risk" }, h("strong", {}, t("local.windows.title")), t("local.windows.text")));
+    parts.push(h("p", { class: "lm-hw" }, localHardwareText(v, Boolean(current || ext?.state === "present"))));
     if (rec.available) {
       parts.push(h("p", { class: "muted lm-license" }, t("local.license", { engine: v.engine?.name ?? "llama.cpp", engine_license: v.engine?.license ?? "MIT",
         model: (current ?? main)?.name ?? "?", model_license: (current ?? main)?.license ?? "?" })));
@@ -164,7 +165,7 @@ async function localModelsCard() {
     const serverLine = (external = false) => {
       const code = localServerCode(v.server);
       const status = v.server?.status;
-      const memory = status?.memory?.rssMb ? t("local.server.memory", { mb: status.memory.rssMb }) : "";
+      const memory = code !== "off" && status?.memory?.rssMb ? t("local.server.memory", { mb: status.memory.rssMb }) : "";
       const why = code === "error" ? localErrorKind(status?.lastError?.kind ?? (v.server?.configError ? "config" : ""), { external }) : "";
       return [h("p", { class: `lm-server lm-${code}`, "data-server": code }, h("span", { class: "dim" }, `${t("local.server.label")}: `),
         h("b", {}, t(`local.server.${code}`)), memory ? ` · ${memory}` : "", why ? ` — ${why}` : ""),

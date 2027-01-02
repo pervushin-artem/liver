@@ -207,7 +207,7 @@ test("Настройки: установлено и выключено — «В�
   const afterRoute = `(async () => {${PAGE_HELPERS}
     await until(() => card()?.querySelector(".lm-installed"));
     has(/Установлено: Qwen3\\.5 9B, 5\\.\\d ГБ/, "что стоит");
-    has(/Сервер моделей: выключен/, "сервер выключен");
+    has(/Сейчас модель: выключена/, "сервер выключен");
     has(/агенты на этой модели не отвечают/, "что значит «выключен»");
     has(/Удалить модель \\(5\\.\\d ГБ\\)/, "удаление с размером");
     if (card().querySelector('[data-act="install"]')) fail("кнопка установки при установленной модели");
@@ -225,7 +225,7 @@ test("Настройки: сервер готов (память) и сервер
   const ready = fakeLocal({ installed: { [BIG.id]: "installed" }, enabled: true, server: { enabled: true, running: true, status: { state: "ready", memory: { rssMb: 7100 } } } });
   const pages = await inApp(["/settings"], { localModels: ready, waitMs: 600, prepare: (env) => writeModelServerConfig(env, true), afterRoute: `(async () => {${PAGE_HELPERS}
     await until(() => card()?.querySelector(".lm-installed"));
-    has(/Сервер моделей: готов · занимает 7100 МБ памяти/, "готов и память");
+    has(/Сейчас модель: готова · занимает 7100 МБ памяти/, "готов и память");
     if (!card().querySelector('[data-act="disable"]')) fail("нет «Выключить»");
   })()` });
   assert.deepEqual(problems(pages), [], "готов");
@@ -233,7 +233,7 @@ test("Настройки: сервер готов (память) и сервер
   const broken = fakeLocal({ installed: { [BIG.id]: "installed" }, enabled: true, server: { enabled: true, running: true, status: { state: "failed", lastError: { kind: "out_of_memory", at: new Date().toISOString() } } } });
   const errPages = await inApp(["/settings"], { localModels: broken, waitMs: 600, prepare: (env) => writeModelServerConfig(env, true), afterRoute: `(async () => {${PAGE_HELPERS}
     await until(() => card()?.querySelector(".lm-installed"));
-    has(/Сервер моделей: ошибка — не хватило памяти/, "ошибка словами");
+    has(/Сейчас модель: не работает — не хватило памяти/, "ошибка словами");
     if (!card().querySelector('[data-act="retry"]')) fail("нет «Скачать заново» при ошибке сервера");
   })()` });
   assert.deepEqual(problems(errPages), [], "ошибка сервера");
@@ -284,7 +284,7 @@ test("Настройки: ускорение CUDA — предложение с 
     card().querySelector('[data-act="accel-on"]').click();
     if (!await until(() => card().querySelector('[data-act="accel-retry"]'))) { fail("нет «Попробовать ещё раз»: " + text().slice(0, 300)); return; }
     has(/Ускорение не включилось — модель работает на Vulkan, как раньше\\. движок не видит видеокарту \\(cuda\\)/, "причина");
-    has(/Сервер моделей: готов/, "модель работает дальше");
+    has(/Сейчас модель: готова/, "модель работает дальше");
     noOverflow("ускорение — ошибка");
   })()` });
   assert.deepEqual(problems(failed), [], "не встало");
@@ -485,7 +485,7 @@ test("Настройки: уже скачанные модели Ollama и LM St
     if (!await until(() => card()?.querySelector('[data-external-use="present"]'))) { fail("нет блока модели в работе: " + text().slice(0, 300)); return; }
     has(/Используется: hf\\.co\\/unsloth\\/Qwen3\\.5-9B-GGUF:Q4_K_M из Ollama, 5\\.\\d ГБ/, "что в работе");
     has(/как в каталоге: Qwen3\\.5 9B \\(проверено Ollama при скачивании\\)/, "по sha — модель каталога");
-    has(/Сервер моделей: готов/, "сервер");
+    has(/Сейчас модель: готова/, "сервер");
     has(/используется/, "в списке — отмечена");
     hasNot(/Установить Qwen3\\.5 9B/, "скачивать не предлагается");
     if (card().querySelector('[data-act="use-external"]')) fail("у модели в работе — «Использовать»");
@@ -518,7 +518,7 @@ test("Настройки: уже скачанная модель не запус
     using: { source: "lmstudio", name: "Odd-Model.gguf", size: 3 * GiB, catalogId: null, state: "present" },
     server: { enabled: true, running: true, status: { state: "failed", lastError: { kind: "model_load_failed", at: new Date().toISOString() } } } }), waitMs: 600, afterRoute: `(async () => {${PAGE_HELPERS}
     if (!await until(() => card()?.querySelector('[data-external-use="present"]'))) { fail("нет блока: " + text().slice(0, 300)); return; }
-    has(/Сервер моделей: ошибка — эта модель не запускается движком панели — выберите другую или скачайте модель из каталога/, "причина своими словами");
+    has(/Сейчас модель: не работает — эта модель здесь не запускается — выберите другую или скачайте модель из каталога/, "причина своими словами");
     hasNot(/Скачать заново/, "кнопки «Скачать заново» здесь нет — и в тексте её нет");
     noOverflow("не запустилась");
   })()` });

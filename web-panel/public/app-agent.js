@@ -439,7 +439,7 @@ function agentSettingsCard(agent) {
 
 /** «Роль агента»: инструкция, которую агент читает при запуске; «Сохранить и перезапустить» — чтобы заработала сразу. */
 function agentPromptCard(agent, prompt) {
-  const box = h("textarea", { name: "prompt", spellcheck: "false" });
+  const box = h("textarea", { name: "prompt", spellcheck: "false", "aria-label": t("agent.prompt.title") });
   box.value = prompt;
   const save = async (restart, button) => {
     button.disabled = true;
@@ -627,7 +627,7 @@ function accessCard(agent) {
     // Группа на паузе петли ботов (мост Codex): ответы агента туда не уходят — сказать почему.
     for (const p of agent.bridge?.groupPauses ?? []) {
       card.append(h("p", { class: "callout" }, t("access.group.loop_paused", { chat: p.chat }),
-        p.droppedAt ? ` ${t("access.group.loop_dropped", { at: new Date(p.droppedAt).toLocaleString(uiLocale()) })}` : ""));
+        p.droppedAt ? ` ${t("access.group.loop_dropped", { at: relWhen(p.droppedAt) })}` : ""));
     }
     if (access.groups.length) {
       card.append(h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, t("access.group.number")), h("th", {}, t("access.group.mention_only")), h("th", {}, t("access.group.who_commands")), h("th", {}))),
@@ -646,7 +646,7 @@ function accessCard(agent) {
           h("tbody", {}, access.seenGroups.map((g) => h("tr", {},
             h("td", {}, g.title || "—"),
             h("td", { class: "mono" }, g.id),
-            h("td", {}, new Date(g.lastSeen).toLocaleString(uiLocale())),
+            h("td", { title: exactWhen(g.lastSeen) }, relWhen(g.lastSeen)),
             h("td", {}, h("button", { type: "button", class: "small", disabled: !state.guard.enrolled, onclick: () => call("PUT", `/groups/${encodeURIComponent(g.id)}`, { requireMention: true }) }, t("access.seen.allow"))))))));
     }
     // Агент Claude в общем режиме: группы делят сессию с личкой владельца — посоветовать

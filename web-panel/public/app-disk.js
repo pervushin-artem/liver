@@ -7,7 +7,7 @@ function bytesText(n) {
   let value = Number(n) || 0;
   let i = 0;
   while (value >= 1024 && i < units.length - 1) { value /= 1024; i++; }
-  return `${value >= 100 || i === 0 ? Math.round(value) : value.toFixed(1)} ${units[i]}`;
+  return `${value >= 100 || i === 0 ? Math.round(value) : value.toLocaleString(uiLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ${units[i]}`;
 }
 
 // Каталоги агентов по проектам: у прежних установок они лежат по движкам. Кто посреди хода,
@@ -170,7 +170,7 @@ async function viewDisk(refresh = false) {
       h("div", { class: "actions" }, h("a", { class: "btn primary", href: "#/new-agent?fresh=1" }, t("nav.new_agent"))));
   return [h("div", { class: "page-head" }, h("h1", {}, t("disk.title")), button),
     h("p", { class: "lead" }, t("disk.lead", { total: bytesText(total) }), countedNow ? " " : null,
-      countedNow ? liveText(h("span", { class: "muted", "data-live": "disk-counted", title: counted.toLocaleString(uiLocale()) }), (at) => AgentDash.countedText(data.computedAt, at)) : null),
+      countedNow ? liveText(h("span", { class: "muted", "data-live": "disk-counted", title: exactWhen(counted) }), (at) => AgentDash.countedText(data.computedAt, at)) : null),
     layoutCard(layout),
     h("div", { class: "card" }, h("h2", {}, t("disk.agents")), agents,
       rows.length ? techDetails(data.agents.map((a) => [a.purpose || a.name, a.name]), t("disk.ids"), "disk:ids") : null),

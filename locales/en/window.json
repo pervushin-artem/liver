@@ -1,7 +1,8 @@
 {
   "_comment": "The new window program in Settings (console-core/window-shell.mjs, web-panel/server-window.mjs).",
   "settings.window.title": "Liver window",
-  "settings.window.text": "The new window needs less memory than the previous one and shows the same panel. If the new window does not open, Liver opens the previous one itself. Agents do not depend on this choice.",
+  "settings.window.text_new": "The new window is selected: the same panel, less memory. If it does not open, Liver opens the previous one by itself.",
+  "settings.window.text_old": "Liver opens in the previous window. The new one uses less memory and shows the same panel.",
   "settings.window.old": "Previous",
   "settings.window.new": "New",
   "settings.window.failed": "The new window is not ready, so Liver opens in the previous one:",

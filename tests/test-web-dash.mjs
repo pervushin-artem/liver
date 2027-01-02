@@ -923,8 +923,8 @@ test("время словами: сегодня, завтра, вчера, де�
   assert.match(dash.exactWhen(at(28, 9, 5)), /2026/, "подсказка — точный момент");
   try {
     dash.setTranslator(translator("en"));
-    assert.equal(dash.relWhen(at(29, 9, 0), now), "tomorrow at 9:00\u00a0AM");
-    assert.equal(dash.relWhen(at(30, 18, 0), now), "Friday at 6:00\u00a0PM");
+    assert.equal(dash.relWhen(at(29, 9, 0), now), "tomorrow at 09:00");
+    assert.equal(dash.relWhen(at(30, 18, 0), now), "Friday at 18:00");
   } finally { dash.setTranslator(translator("ru")); }
 });
 

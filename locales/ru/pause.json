@@ -40,6 +40,7 @@
   "pause.web.choose_until": "До времени",
   "pause.web.choose_program": "Пока открыта программа",
   "pause.web.program_placeholder": "например, game.exe",
+  "pause.web.until": "Снять паузу в",
   "pause.web.start": "Поставить на паузу",
   "pause.web.cancel": "Отмена",
   "pause.web.banner": "Агенты на паузе {duration}.",

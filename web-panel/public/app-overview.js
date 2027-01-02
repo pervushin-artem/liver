@@ -92,7 +92,9 @@ function openRowMenu(anchor, items) {
   document.body.append(menu);
   const r = anchor.getBoundingClientRect();
   const top = Math.min(r.bottom + 4, window.innerHeight - menu.offsetHeight - 8);
-  menu.style.cssText = `top:${Math.max(8, top)}px;right:${Math.max(8, window.innerWidth - r.right)}px`;
+  // Правым краем — к кнопке; у кнопки слева меню сдвигается вправо, чтобы не уйти за край окна.
+  const left = Math.min(Math.max(8, r.right - menu.offsetWidth), window.innerWidth - menu.offsetWidth - 8);
+  menu.style.cssText = `top:${Math.max(8, top)}px;left:${Math.max(8, left)}px`;
   const close = (e) => { if (!menu.contains(e.target)) { menu.remove(); document.removeEventListener("pointerdown", close, true); } };
   setTimeout(() => document.addEventListener("pointerdown", close, true));
   window.addEventListener("scroll", () => menu.remove(), { once: true, passive: true });
@@ -154,7 +156,7 @@ function agentRow(row, item) {
   // колонке «С · активность» непонятны ни «с», ни цифры.
   h("div", { class: "st-cell", role: "cell", title: sinceTitle(entry) },
     statusBadge(entry, { stale: !running }), since ? h("span", { class: "since" }, since) : null),
-  h("div", { class: "when", role: "cell", title: entry?.lastActivity ? t("dash.last_message_title", { time: new Date(entry.lastActivity).toLocaleString(uiLocale()) }) : t("dash.no_conversation") },
+  h("div", { class: "when", role: "cell", title: entry?.lastActivity ? t("dash.last_message_title", { time: exactWhen(entry.lastActivity) }) : t("dash.no_conversation") },
     activity || h("span", { class: "none" }, "—")),
   h("div", { class: "eng", role: "cell", title: engineModelTitle(row.kind, row.modelId ?? row.model) },
     row.registry ? engineModelText(row.kind, row.modelId) : `${kindLabel(row.kind)} ${row.model || ""}`.trim()),
@@ -188,7 +190,7 @@ function chatSubRows(row) {
   const on = (chat) => row.registry && selection.agent === row.id && selection.chat === chat.key;
   return chats.map((chat) => h("div", { class: `row chat-row${row.registry ? " pickable" : ""}${on(chat) ? " selected" : ""}`, role: "row", "data-key": `${row.key}/${chat.key}`,
     "data-id": row.registry ? row.id : null, "data-chat": chat.key, onclick: pick(chat) },
-    h("div", { class: "nm", role: "cell", title: chat.blocked ?? "" }, h("span", { class: "chat-mark", "aria-hidden": "true" }), h("b", {}, chatTitle(chat)),
+    h("div", { class: "nm", role: "cell", title: [chatTitle(chat), chat.blocked].filter(Boolean).join("\n") }, h("span", { class: "chat-mark", "aria-hidden": "true" }), h("b", {}, chatTitle(chat)),
       h("span", { class: "id mono" }, chat.profile === "full" ? t("chat.profile_full") : t("chat.profile_limited_short"))),
     h("div", { class: "st-cell", role: "cell" }, statusBadge({ state: chat.state, label: chat.stateLabel })),
     h("div", { class: "when", role: "cell" }, chat.lastActivity ? ago(chat.lastActivity) : h("span", { class: "none" }, "—")),

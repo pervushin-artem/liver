@@ -25,7 +25,7 @@ function projectCard(p) {
       h("span", { class: "muted" }, p.agentCount ? t("dash.agents_count", { count: p.agentCount }) : t("project.no_agents")),
       p.workDirExists ? null : h("span", { class: "pill danger" }, t("project.no_folder")),
       p.workDirExists ? null : h("span", { class: "hint" }, t("project.no_folder_hint"))),
-    h("label", { class: "check-line" }, isolated, h("span", {}, h("strong", {}, t("project.isolated")), h("span", { class: "hint" }, t("project.isolated_hint")))),
+    h("label", { class: "check-line" }, isolated, h("strong", {}, t("project.isolated"))),
     tech);
 }
 
@@ -39,7 +39,7 @@ function viewProjects() {
     } catch (error) { toast(error.message, true); }
   } }, h("h2", {}, t("project.new")),
   field(t("agent.name"), h("input", { name: "name", required: true, placeholder: t("project.name_placeholder") })),
-  h("label", { class: "check-line field" }, h("input", { type: "checkbox", name: "isolated" }), h("span", {}, h("strong", {}, t("project.isolated")), h("span", { class: "hint" }, t("project.isolated_hint")))),
+  h("label", { class: "check-line" }, h("input", { type: "checkbox", name: "isolated" }), h("strong", {}, t("project.isolated"))),
   h("details", { class: "extra" }, h("summary", {}, t("project.advanced")),
     h("div", { class: "two" }, field(t("project.id"), h("input", { name: "id", placeholder: t("project.id_placeholder"), pattern: "[a-z0-9]+(-[a-z0-9]+)*" }), t("project.id_hint")),
       field(t("project.workdir"), h("input", { name: "workDir", placeholder: t("project.workdir_placeholder") }), t("project.workdir_hint"))),
@@ -50,7 +50,7 @@ function viewProjects() {
   const list = state.projects.length ? state.projects.map(projectCard)
     : [h("div", { class: "card empty", "data-empty": "projects" }, h("h2", {}, t("project.empty_title")), h("p", { class: "muted" }, t("project.empty_text")),
       h("div", { class: "actions" }, h("button", { type: "button", class: "primary", onclick: () => form.querySelector('input[name="name"]').focus() }, t("project.new"))))];
-  return [h("h1", {}, t("nav.projects")), h("p", { class: "lead" }, t("project.lead")), ...list, form];
+  return [h("h1", {}, t("nav.projects")), h("p", { class: "lead" }, t("project.lead"), " ", t("project.isolated_hint")), ...list, form];
 }
 
 // --- Настройки ------------------------------------------------------------------------
@@ -130,7 +130,7 @@ function deepseekCard() {
     // Цена за миллион токенов — под «Сколько стоит»: на виду — «обычно центы в день» (deepseek.text).
     if (price) parts.push(h("details", { class: "tech", "data-ds": "price-details" }, h("summary", {}, t("deepseek.price_summary")),
       h("p", { class: "muted", "data-ds": "price" }, t("deepseek.price", {
-        model: model.label, miss: money(price.inputCacheMiss), hit: money(price.inputCacheHit), out: money(price.output), date: v.catalog.checkedAt,
+        model: model.label, miss: money(price.inputCacheMiss), hit: money(price.inputCacheHit), out: money(price.output), date: new Date(v.catalog.checkedAt).toLocaleDateString(uiLocale(), { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }),
       }), " ", h("a", { href: v.catalog.source, target: "_blank", rel: "noopener noreferrer" }, t("deepseek.price_source")))));
     parts.push(h("div", { class: "callout danger", "data-ds": "consent-text" }, h("strong", {}, t("deepseek.consent.title")), t("deepseek.consent.text")));
 
@@ -155,11 +155,14 @@ function deepseekCard() {
       const st = v.status;
       const check = st?.check;
       const mode = !v.running ? t("deepseek.state.starting") : st?.ready === false ? t("deepseek.state.error") : t("deepseek.state.on");
+      // Где ответ агента в Telegram отсылает в «Настройки», карточка говорит «ниже».
+      const reason = (kind) => t(["key", "cap", "no_key", "consent"].includes(kind) ? `deepseek.error.${kind}` : `codex.cloud.error.${kind}`);
       parts.push(h("p", { "data-ds": "state" }, h("strong", {}, t("deepseek.state.label")), " ", mode,
-        st?.lastError?.kind?.startsWith("cloud_") ? ` · ${t(`codex.cloud.error.${st.lastError.kind.slice(6)}`)}` : ""));
-      if (check) parts.push(h("p", { "data-ds": "check" }, check.ok
-        ? t(check.available ? "deepseek.check.ok" : "deepseek.check.ok_empty", { balance: (check.balances ?? []).map((b) => `${b.total} ${b.currency}`).join(", ") || "—" })
-        : t(`codex.cloud.error.${check.kind}`)));
+        st?.lastError?.kind?.startsWith("cloud_") ? ` · ${reason(st.lastError.kind.slice(6))}` : ""));
+      // Та же причина, что в строке состояния, второй раз не повторяется.
+      if (check && (check.ok || st.lastError?.kind !== `cloud_${check.kind}`)) parts.push(h("p", { "data-ds": "check" }, check.ok
+        ? t(check.available ? "deepseek.check.ok" : "deepseek.check.ok_empty", { balance: (check.balances ?? []).map((b) => `${b.total} ${b.currency}`).join(", ") })
+        : reason(check.kind)));
       const spend = st?.spend;
       parts.push(h("p", { "data-ds": "spend" }, t("deepseek.spend", { usd: money(spend?.usd ?? 0), requests: spend?.requests ?? 0, agents: v.agents })));
       if (spend?.unreadable) parts.push(h("p", { class: "callout danger", "data-ds": "spend-unreadable" }, t("deepseek.spend_unreadable")));
@@ -207,7 +210,7 @@ function serviceCard() {
 }
 
 // Диагностика: новая часть службы считает рядом со старой и ничего не делает — где разошлись.
-// Значения сторон (коды, время) — под «Подробнее». Сверки нет (не Windows) — нет и карточки.
+// Нужна разработчику, поэтому свёрнута. Значения сторон (коды, время) — под «Подробнее». Сверки нет (не Windows) — нет и карточки.
 async function diagnosticsCard() {
   const { shadow } = await api("GET", "/api/diagnostics").catch(() => ({ shadow: null }));
   if (!shadow) return null;
@@ -216,7 +219,7 @@ async function diagnosticsCard() {
   const last = faults.map((fault) => fault.lastAt).filter(Boolean).sort().at(-1);
   const verdict = shadow.state !== "running" ? shadow.state : failed || shadow.trusted === false ? "faulty" : found.length ? "differs" : "same";
   const details = [...faults.map((fault) => [t("settings.diag.fault"), `${fault.reason}: ${fault.count}`]), ...found.map((d) => [t(`settings.diag.kind.${d.kind}`), `${d.agent}: ${d.supervisor} ≠ ${d.part}`])];
-  return h("div", { class: "card", "data-card": "diagnostics" }, h("h2", {}, t("settings.diag.title")),
+  return h("div", { class: "card", "data-card": "diagnostics" }, h("details", { class: "tech" }, h("summary", {}, t("common.for_developers")), h("h2", {}, t("settings.diag.title")),
     h("p", { class: "muted" }, t("settings.diag.text")),
     h("p", { "data-diag": verdict }, h("strong", {}, t("settings.now")), " ", t(`settings.diag.state.${shadow.state}`, { ms: shadow.part.passMs, mb: shadow.part.memoryMb })),
     h("p", {}, t("settings.diag.passes", { count: shadow.passes, since: shadow.since ? clock(shadow.since) : "—" }), shadow.missed ? ` ${t("settings.diag.missed", { count: shadow.missed })}` : "",
@@ -225,7 +228,7 @@ async function diagnosticsCard() {
     shadow.trusted !== false ? null : h("p", { "data-untrusted": "" }, t("settings.diag.untrusted")),
     found.length ? h("ul", {}, found.map((d) => h("li", { "data-kind": d.kind }, h("strong", {}, t(`settings.diag.kind.${d.kind}`)), " — ",
       t("settings.diag.count", { count: d.count, last: d.lastAt ? clock(d.lastAt) : "—" }), d.open ? ` ${t("settings.diag.open")}` : ""))) : null,
-    details.length ? techDetails(details, t("common.details"), "settings:diag") : null);
+    details.length ? techDetails(details, t("common.details"), "settings:diag") : null));
 }
 
 async function viewSettings() {
@@ -323,12 +326,12 @@ async function viewSettings() {
   }
 
   cards.push(serviceCard());
-  const diagnostics = await diagnosticsCard();
-  if (diagnostics) cards.push(diagnostics);
   // Лицензии — отдельной строкой: к обновлениям они отношения не имеют.
   cards.push(h("div", { class: "card set-row", "data-card": "notices" },
     h("div", {}, h("h2", {}, t("settings.notices_title")), h("p", { class: "muted" }, t("settings.notices_card_text"))),
     h("button", { type: "button", "data-act": "notices", onclick: () => openNotices() }, t("settings.notices_show"))));
+  const diagnostics = await diagnosticsCard();
+  if (diagnostics) cards.push(diagnostics);
   return cards;
 }
 
