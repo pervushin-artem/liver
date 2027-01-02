@@ -55,17 +55,19 @@ function Get-NodeLook([string]$Key, [string]$Engine, [string]$Dir) {
     }
     if ($their.limitUntil) { $seen.LimitUntil = ConvertTo-IsoTime (ConvertFrom-NodeTime $their.limitUntil) }
     if ($seen.State -eq 'duplicate') { $seen.Args = @($seen.ProcessIds.Count) }
+    $engineInfo = $(if ($Engine -ne 'secretary') { Get-EngineInfo $Engine })
+    $claudeCode = $engineInfo -and $engineInfo.harness -eq 'claude'
     # Отметки своей лестницы живут дальше: по ним решают запуск, замок и память нового решателя.
     if ($process) { $script:launchRequestedAt.Remove($Dir) }
-    if ($Engine -eq 'claude') {
+    if ($claudeCode) {
         if ($process) { $null = Test-ChannelLossConfirmed $script:channelLostAt $Dir $seen.Channel (Get-Date) } else { $script:channelLostAt.Remove($Dir) }
     }
-    if ($process -and $Engine -ne 'secretary' -and ($Engine -ne 'claude' -or $seen.Router)) {
-        $status = Read-ChatRouterStatus $Dir ([int]$process.ProcessId) (Get-EngineInfo $Engine)
+    if ($process -and $engineInfo -and (-not $claudeCode -or $seen.Router)) {
+        $status = Read-ChatRouterStatus $Dir ([int]$process.ProcessId) $engineInfo
         if ($status) { $seen.Chats = @($status.chats) }
     }
     # Обрыв разбирает будильник (agent-wake.ps1): ему нужны сама ошибка и её вид.
-    if ($Engine -eq 'claude' -and $process -and -not $seen.Router -and $seen.State -in @('api-stall', 'limit', 'need-login')) {
+    if ($claudeCode -and $process -and -not $seen.Router -and $seen.State -in @('api-stall', 'limit', 'need-login')) {
         $activity = Get-ClaudeAgentActivity $Dir (Get-ProcessCreation $process)
         $seen.Stall = $activity.Stall
         $seen.StallKind = $activity.StallKind

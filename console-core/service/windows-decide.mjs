@@ -262,7 +262,7 @@ export function createWindowsDecider({ env = process.env } = {}) {
         key: agent.key, state, pid, copies: pids.length, channel, tab, lastActivity: lastActivity && Math.round(lastActivity), limitUntil: until,
         sleepAt: sleepAt && Math.round(sleepAt), wake, restartAt: restartAt ?? undefined, error,
         // Супервизор строит по ответу свои строки: ему нужны и сами процессы.
-        ...(request.forRows ? { pids, router: pid > 0 && agent.kind === "claude" && !agent.shared, helpers: Boolean(helpers) } : {}),
+        ...(request.forRows ? { pids, router: pid > 0 && harnessOf(agent) === "claude" && !agent.shared, helpers: Boolean(helpers) } : {}),
       })),
     };
   }
