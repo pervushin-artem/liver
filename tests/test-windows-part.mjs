@@ -148,6 +148,21 @@ test("лежащий с принятой работой: остановленн�
   assert.deepEqual([reset.state, reset.wake], ["sleeping", "work"]);
 }));
 
+test("поднятый ради сообщения, без принятой работы: падения засчитаны, сам не поднимается; за час без подъёмов счёт забыт", () => withWorld((w) => {
+  const decider = createWindowsDecider({ env: w.env });
+  const at = (minutes, extra) => w.row(decider.pass(w.request({ at: w.now + minutes * MINUTE, processes: { all: [] }, ...extra })));
+  const raise = (minutes) => at(minutes, { done: [{ do: "message", key: KEY, at: w.now + minutes * MINUTE }], agents: { [KEY]: { launching: true } } });
+  assert.equal(raise(0).state, "starting");
+  const fallen = at(3);
+  assert.deepEqual([fallen.state, fallen.wake, fallen.restartAt], ["crashed", undefined, w.now + (3 + BACKOFF_MINUTES[1]) * MINUTE]);
+  assert.deepEqual([at(59).state, at(59).wake], ["crashed", undefined]);
+  assert.equal(at(61).state, "sleeping", "за час больше не поднимали");
+  raise(100); at(103); raise(110); at(113); raise(130);
+  assert.equal(at(133).state, "crash-loop");
+  assert.deepEqual([at(300).state, at(300).wake], ["crash-loop", undefined], "сдавшийся не забыт, но сам не поднимается");
+  assert.equal(at(301, { done: [{ do: "reset", key: KEY, at: w.now + 301 * MINUTE }] }).state, "sleeping");
+}));
+
 test("расписание: подошедшее задание — по строкам прошлого прохода; уже отправленное — в ran", () => withWorld((w) => {
   writeFileSync(w.transcript, cron(w) + w.line("assistant", [{ type: "text", text: "готово" }], 10));
   const decider = createWindowsDecider({ env: w.env });

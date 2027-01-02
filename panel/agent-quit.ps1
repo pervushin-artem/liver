@@ -385,11 +385,23 @@ function Get-RowStopTargets($Row) {
     return @($ids | ForEach-Object { [pscustomobject]@{ Root = [int]$_; Marker = $marker } })
 }
 
-# Кого остановили, пока лаунчер ещё поднимался (ни процесса, ни замка — гасить нечего): ключ → до какого
-# времени останавливать, если всё-таки встанет. Новый запуск (Start-AgentFromRow) снимает.
+# Кого остановили, пока лаунчер ещё поднимался (ни процесса, ни замка — гасить нечего): ключ → { At — когда
+# остановили; Until — до какого времени останавливать, если всё-таки встанет }. Новый запуск снимает
+# (Start-AgentFromRow, Set-AgentOperatorIntent).
 $script:lateStops = @{}
+$lateLauncherSeconds = 10   # позже прежний запуск лаунчер уже не откроет
 
-function Add-LateStop($Row) { $script:lateStops[[string]$Row.Key] = (Get-Date).AddMinutes(2) }
+function Add-LateStop($Row) { $now = Get-Date; $script:lateStops[[string]$Row.Key] = @{ At = $now; Until = $now.AddMinutes(2) } }
+
+# Лаунчер открыл человек, уже после остановки: его команду набрали в своём окне, или он появился позже, чем его открыл
+# бы прежний запуск. Держателя замка не узнать — нет.
+function Test-LauncherByHand($Row, [datetime]$StoppedAt) {
+    $holder = Get-AgentHolderProcess (Get-ProcessSnapshot).ById ([string]$Row.Dir)
+    if (-not $holder) { return $false }
+    if (-not (Test-AgentLauncherProcess $holder)) { return $true }
+    $created = Get-ProcessCreation $holder
+    return [bool]($created -and ($created - $StoppedAt).TotalSeconds -gt $lateLauncherSeconds)
+}
 
 # Запуск отдан, но остановить ещё нечего: запомнить — остановит Stop-LateStarts. Зовётся до решения человека
 # (Set-AgentOperatorIntent): оно снимает саму отметку о запуске.
@@ -406,12 +418,14 @@ function Stop-LateStarts {
     $fresh = @(Get-AgentStatusRows)
     foreach ($key in @($script:lateStops.Keys)) {
         $row = Find-RowByKey $fresh $key
+        $late = $script:lateStops[$key]
         if ($row -and (Test-RowOccupied $row)) {
+            if (Test-LauncherByHand $row $late.At) { Set-AgentOperatorIntent $row $false; continue }
             Write-SupervisorLog ('{0} встал после остановки, останавливаю' -f $row.Бот)
             $result = Stop-AgentRowsBounded @($row)
-            if (@($result.Failed).Count -gt 0 -and (Get-Date) -lt $script:lateStops[$key]) { continue }
+            if (@($result.Failed).Count -gt 0 -and (Get-Date) -lt $late.Until) { continue }
         }
-        elseif ((Get-Date) -lt $script:lateStops[$key]) { continue }
+        elseif ((Get-Date) -lt $late.Until) { continue }
         $script:lateStops.Remove($key)
     }
 }
@@ -458,7 +472,7 @@ function Stop-AgentRowsBounded([object[]]$Rows, [int]$GraceSeconds = 25, [int]$V
                 Handles = @($targets | ForEach-Object { Get-AgentProcessHandle $_.Root } | Where-Object { $_ }); Asked = ''; Gone = $false; Error = ''; Unconfirmed = $false
             }
             try {
-                if (-not $Collective -or $row.Kind -eq 'secretary') { Set-AgentOperatorIntent $row $true }
+                if (-not $Collective -or $row.Kind -eq 'secretary') { Set-AgentOperatorIntent $row $true } else { Reset-AgentRaises $row }
                 $entry.Asked = [string](Stop-AgentFromRow $row -NoWait)
             }
             catch { $entry.Error = $_.Exception.Message; $entry.Unconfirmed = $true }

@@ -4,24 +4,9 @@
 # Модуль супервизора Windows: подключается точкой из panel\launch-all.ps1 и держит только
 # функции — состояние ($script:… и настройки) заводит launch-all.ps1 до первого вызова.
 
-# { Code — код выхода, $null — не запустился или не уложился в срок (снят); Lines — непустые строки вывода }.
+# { Code — код выхода, $null — не запустился или не уложился в срок (снят); Lines, Errors } — node-call.ps1.
 function Invoke-Node([string[]]$Arguments, [int]$TimeoutSeconds = 10) {
-    $answer = [pscustomobject]@{ Code = $null; Lines = @() }
-    $node = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $node) { return $answer }
-    $process = $null
-    try {
-        $process = Start-ScrubbedProcess $node.Source (@($Arguments | ForEach-Object { ConvertTo-CommandLineArgument $_ }) -join ' ') -NoWindow -Piped
-        $process.StandardInput.Close()
-        $output = $process.StandardOutput.ReadToEndAsync()
-        $null = $process.StandardError.ReadToEndAsync()   # не читать — вопрос встал бы на полном канале
-        if (-not $process.WaitForExit($TimeoutSeconds * 1000)) { $process.Kill(); return $answer }
-        if ($output.Wait(2000)) { $answer.Lines = @($output.Result -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
-        $answer.Code = $process.ExitCode
-        return $answer
-    }
-    catch { return $answer }   # не запустился или вышел, пока его снимали
-    finally { if ($process) { $process.Dispose() } }
+    return (Invoke-NodeProcess { param($Program, $Line) Start-ScrubbedProcess $Program $Line -NoWindow -Piped } $Arguments $TimeoutSeconds)
 }
 
 # Короткий вопрос ядру: строки вывода. Ничего — не ответило или вышло с ошибкой.

@@ -1,5 +1,6 @@
 // Проход присмотра службы (service.mjs): факты о каждом агенте, решения по ним (supervise-plan.mjs) и исполнение.
 import { messageOf } from "../i18n.mjs";
+import { stoppedAt } from "../operator-stop.mjs";
 import { takeStopDeferred } from "../stop-request.mjs";
 import { late } from "../wiring.mjs";
 import { secretaryLastActivity } from "./fleet.mjs";
@@ -33,9 +34,10 @@ export function createSupervise(service) {
   /** Первый проход службы: лежащих — спать или не больше предела (planStartup). */
   function bootstrap(agents) {
     booted = true;
-    const plan = planStartup(agents, readDecisions(), { running: (agent) => pidOf(agent) > 0 });
+    const paused = servicePause.holds();
+    const plan = planStartup(agents, readDecisions(), { running: (agent) => pidOf(agent) > 0, held: (agent) => stoppedAt(agent) !== null || paused(agent.key) });
     if (!plan) return;
-    notify(plan.notice.key, plan.notice.params);
+    if (plan.notice) notify(plan.notice.key, plan.notice.params);
     log(plan.log);
     writeDecisions(plan.decisions);
   }

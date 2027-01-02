@@ -178,24 +178,30 @@ test("planSleep: кого усыпить и кому отсчёт простоя
   assert.deepEqual(planSleep(rows, memory, { decisions: { ...decisions, sleepEnabled: false }, busy: () => false, quitting: false, codeChangedAt: null }), [], "сон выключен");
 });
 
-test("planStartup: со сном лежащие засыпают, без сна — не больше STARTUP_LIMIT; решения не меняются на месте", () => {
+test("planStartup: со сном лежащие засыпают, без сна встают и уснувшие, кроме удержанных, — не больше STARTUP_LIMIT; решения не меняются на месте", () => {
   const asked = [];
   const running = (a) => { asked.push(a.key); return a.name === "live"; };
   const agents = [agent("a"), agent("live"), agent("off", { enabled: false }), agent("tmux", { unsupported: true }), agent("asleep"), agent("free"),
     { ...agent("sec"), kind: "secretary", key: "secretary:sec" }];
   const decisions = { wanted: new Set(["codex:a", "codex:live", "codex:off", "codex:tmux", "codex:asleep", "secretary:sec"]), sleeping: new Set(["codex:asleep"]), sleepEnabled: true };
-  const plan = planStartup(agents, decisions, { running });
+  const held = () => false;
+  const plan = planStartup(agents, decisions, { running, held });
   assert.deepEqual([...plan.decisions.sleeping].sort(), ["codex:a", "codex:asleep"]);
   assert.deepEqual(plan.notice, { key: "ps.startup.sleep_on", params: { count: 1 } });
   assert.deepEqual(asked, ["codex:a", "codex:live"], "процесс спрашивается только у тех, кого это касается");
   assert.deepEqual([...decisions.sleeping], ["codex:asleep"], "вход не изменён");
 
-  assert.equal(planStartup(agents, { ...decisions, sleepEnabled: false }, { running }), null, "без сна, в пределе — менять нечего");
+  const awake = { ...decisions, sleepEnabled: false };
+  assert.equal(planStartup(agents, awake, { running, held: () => true }), null, "без сна: удержанный лежит, остальные в пределе — менять нечего");
+  const woken = planStartup(agents, awake, { running, held });
+  assert.deepEqual([[...woken.decisions.sleeping], woken.notice], [[], null], "без сна уснувшего разбудить некому — встаёт");
+  assert.deepEqual([...woken.decisions.wanted], [...decisions.wanted]);
   const many = Array.from({ length: STARTUP_LIMIT + 2 }, (_, i) => agent(`m${i}`));
-  const limited = planStartup(many, { wanted: new Set(many.map((a) => a.key)), sleeping: new Set(), sleepEnabled: false }, { running: () => false });
-  assert.deepEqual([...limited.decisions.wanted], many.slice(0, STARTUP_LIMIT).map((a) => a.key));
+  const limited = planStartup(many, { wanted: new Set(many.map((a) => a.key)), sleeping: new Set(["codex:m0"]), sleepEnabled: false }, { running: () => false, held });
+  assert.deepEqual([...limited.decisions.sleeping], many.slice(STARTUP_LIMIT).map((a) => a.key), "лишние лежат");
+  assert.equal(limited.decisions.wanted.size, many.length, "и проснутся, когда включат сон");
   assert.deepEqual(limited.notice, { key: "registry.service.boot_limit", params: { raised: STARTUP_LIMIT, total: STARTUP_LIMIT + 2 } });
-  assert.equal(planStartup([], decisions, { running }), null);
+  assert.equal(planStartup([], decisions, { running, held }), null);
 });
 
 test("fleetFrom и activityFrom: по прочитанному, без диска", () => {

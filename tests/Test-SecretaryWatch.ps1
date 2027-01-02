@@ -207,7 +207,8 @@ $script:stopped = @()
 $script:liveCopy = $false
 $script:lockHeld = $false
 $script:startFails = $false
-function Start-AgentFromRow($Row) { if ($script:startFails) { throw 'вкладка не открылась' }; $script:started += [string]$Row.Dir }
+$script:lockedStart = $false
+function Start-AgentFromRow($Row, [switch]$Unattended) { if ($script:lockedStart) { throw (New-AgentLockedError 'замок занят') }; if ($script:startFails) { throw 'вкладка не открылась' }; $script:started += [string]$Row.Dir }
 function Stop-AgentFromRow($Row, [switch]$Drain, [switch]$NoWait, [switch]$Kill) { $script:stopped += [string]$Row.Dir }
 function Test-AgentProcessGone($Handle) { return $true }
 function Get-SecretaryProcess([string]$AgentDir) { if ($script:liveCopy) { return [pscustomobject]@{ ProcessId = 999 } } }
@@ -363,6 +364,38 @@ try {
         Assert-True ('«{0}» поднимающегося ({1}): удержан и будет остановлен' -f $action, $target.Kind) ($result.Ok -and (Test-AgentOperatorStop $target.Dir) -and $script:lateStops.ContainsKey([string]$target.Key) -and $result.Message -ne (Get-PanelText 'ps.action.stop_all_none')) $result.Message
         Clear-AgentOperatorStop $target.Dir
     }
+    # «Запустить» сразу после этого: лаунчер успел встать или ещё держит замок — остановка отменена.
+    foreach ($case in 'встал', 'держит замок') {
+        Set-AgentOperatorStop $claude.Dir
+        Add-LateStop $claude
+        $claude.ProcessId = $(if ($case -eq 'встал') { 7 } else { 0 })
+        $script:lockedStart = ($case -ne 'встал')
+        try { $result = Invoke-PanelAction 'start' $claude '' @() } catch { $result = [pscustomobject]@{ Ok = $false; Message = $_.Exception.Message } }
+        $script:lockedStart = $false
+        Assert-True "«Запустить» после «Остановить» ($case): второй копии нет, отметка и поздняя остановка сняты" (-not $result.Ok -and -not (Test-AgentOperatorStop $claude.Dir) -and $script:lateStops.Count -eq 0) $result.Message
+    }
+    Set-AgentOperatorStop $claude.Dir; Add-LateStop $claude
+    $claude.ProcessId = 7
+    $null = Invoke-PanelAction 'start' $claude '' @() -Unattended
+    Assert-True 'таймер решения человека не отменяет' ((Test-AgentOperatorStop $claude.Dir) -and $script:lateStops.Count -eq 1)
+    Clear-AgentOperatorStop $claude.Dir
+    $claude.ProcessId = 0
+
+    # «Модель»: «сменена» говорится, только когда ядро подтвердило или агента нет в реестре.
+    $modelRow = [pscustomobject]@{ Kind = 'claude'; Key = 'claude:x'; Провайдер = 'Claude'; Бот = 'x'; Dir = $claude.Dir; ProcessId = 0; StateCode = 'sleeping'; ModelId = '' }
+    New-Item -ItemType Directory -Force -Path $claude.Dir | Out-Null
+    $modelFile = Join-Path $claude.Dir 'model.txt'
+    $model = [string]@(Get-ClaudeModelChoices)[0].id
+    function Invoke-Node([string[]]$Arguments, [int]$TimeoutSeconds) { return [pscustomobject]@{ Code = $script:modelCode; Lines = @(); Errors = @() } }
+    function Read-AgentConsoleConfig { return [pscustomobject]@{ Agents = @($script:registryIds | ForEach-Object { [pscustomobject]@{ Id = $_ } }) } }
+    foreach ($case in @(@('не ответило в срок', $null, @(), $false, $false), @('отказало, агент в реестре', 1, @('x'), $false, $false), @('агента в реестре нет', 1, @(), $true, $true), @('сменило', 0, @('x'), $true, $false))) {
+        $name, $script:modelCode, $script:registryIds, $ok, $written = $case
+        Remove-Item -LiteralPath $modelFile -Force -ErrorAction SilentlyContinue
+        $result = Invoke-PanelAction 'model' $modelRow $model @()
+        $said = $result.Message -eq (Get-PanelText 'ps.action.model_unconfirmed' @{ bot = 'x' })
+        Assert-True "модель, ядро: $name" ($result.Ok -eq $ok -and $said -ne $ok -and (Test-Path -LiteralPath $modelFile) -eq $written) $result.Message
+    }
+    . (Get-RealFunction 'Invoke-Node', 'Read-AgentConsoleConfig')
     $script:lateStops = @{}
     $claude.StateCode = 'sleeping'
     Set-AgentOperatorStop $claude.Dir

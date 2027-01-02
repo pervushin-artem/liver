@@ -28,7 +28,7 @@ import { createTranscriptFinder } from "../transcript-activity.mjs";
 import { limitUntil } from "../usage-limit.mjs";
 import { pendingWork, wakingWork } from "./agent-work.mjs";
 import { activityFrom, activityOf, harnessOf, hasToken, isolationSelfCheckFailed, listFleet, pathEngineOf, secretaryLastActivity } from "./fleet.mjs";
-import { decideRestart, newRestartState, noteRestartAttempt, restartDueAt } from "./restart-policy.mjs";
+import { decideRestart, isSteady, newRestartState, noteRestartAttempt, restartDueAt } from "./restart-policy.mjs";
 import { createSleepWatch } from "./sleep.mjs";
 import { createStartBarriers } from "./start-barriers.mjs";
 import { planSleep, rowState, sleepLimitMs } from "./supervise-plan.mjs";
@@ -137,15 +137,19 @@ export function createWindowsDecider({ env = process.env } = {}) {
 
   /**
    * Лежащий Claude или Codex, которого ждёт работа: первый подъём — сразу, дальше — выдержка и предел
-   * правил перезапуска, как у службы. Работы больше нет (или её удерживает решение человека) — счёт забыт.
+   * правил перезапуска, как у службы. Работы больше нет (или её удерживает решение человека) — счёт забыт; у
+   * поднятого ради сообщения — падение засчитано, а поднимет его следующее (Update-RaiseFall).
    */
   function lookRaised(agent, row, wake, work) {
-    if (work === "none") restarts.delete(agent.key);
+    const lying = ["sleeping", "sleep-probe-failed", "closed"].includes(row.state);
     const memory = restarts.get(agent.key);
     if (wake && (!memory || decideRestart(memory, { alive: false, now: at }) === "restart")) row.wake = wake;
-    // Поднимали, а он снова лежит с той же работой: не «спит», а упал.
-    const gaveUp = (memory?.gaveUpAt ?? null) !== null;
-    if (!memory || !["sleeping", "sleep-probe-failed", "closed"].includes(row.state) || !(gaveUp || (memory.attempts.length && memory.downSince !== null))) return;
+    if (!memory) return;
+    if (memory.message && lying && (work === "none" || work === "unknown")) decideRestart(memory, { alive: false, now: at });
+    const gaveUp = memory.gaveUpAt !== null;
+    if (work === "none" && !(memory.message && (gaveUp || memory.attempts.length))) { restarts.delete(agent.key); return; }
+    // Поднимали, а он снова лежит: не «спит», а упал.
+    if (!lying || !(gaveUp || (memory.attempts.length && memory.downSince !== null))) return;
     row.state = gaveUp ? "crash-loop" : "crashed";
     row.restartAt = restartDueAt(memory);
   }
@@ -188,7 +192,11 @@ export function createWindowsDecider({ env = process.env } = {}) {
       else if (harnessOf(agent) === "claude") lookClaude(agent, row);
       else lookBridge(agent, row);
       if (!row.pid) lookDown(agent, row, known, sleepEnabled);
-      else if (restarts.has(agent.key)) decideRestart(restarts.get(agent.key), { alive: true, now: at });
+      else if (restarts.has(agent.key)) {
+        const memory = restarts.get(agent.key);
+        decideRestart(memory, { alive: true, now: at });
+        if (memory.message && memory.gaveUpAt === null && isSteady(memory, at)) restarts.delete(agent.key);
+      }
     } catch (error) {
       // Сбой одного агента других не касается; текст ошибки мог бы нести путь — наружу только её вид.
       Object.assign(row, { state: "unknown", error: String(error.code ?? error.name) });
@@ -269,9 +277,10 @@ export function createWindowsDecider({ env = process.env } = {}) {
     const present = new Set(fleet.map((agent) => agent.key));
     for (const key of before?.rows.keys() ?? []) if (!present.has(key)) { watch.forget(key); restarts.delete(key); claude.forget(idOf(key)); }
     for (const { do: what, key, at: when } of request.done ?? []) {
-      if (what === "reset") restarts.delete(key); // человек запустил или остановил: счёт подъёмов — заново
-      if (what !== "restart") continue;
+      if (what === "reset") restarts.delete(key); // решил человек или погасила сама панель: счёт подъёмов — заново
+      if (what !== "restart" && what !== "message") continue;
       if (!restarts.has(key)) restarts.set(key, { ...newRestartState(), downSince: when });
+      if (what === "message") restarts.get(key).message = true;
       noteRestartAttempt(restarts.get(key), when);
     }
     const rows = new Map(fleet.map((agent) => [agent.key, look(agent, request.agents?.[agent.key] ?? {}, request.sleepEnabled)]));

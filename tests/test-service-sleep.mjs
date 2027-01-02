@@ -403,6 +403,28 @@ test("«Остановить» → «Всё» — не решение о каж�
   assert.deepEqual([...t.started].sort(), ["claude:chat", "codex:cx"]);
 }));
 
+test("сон выключен: после «Всё» следующий запуск поднимает агентов, остановленного кнопкой — нет; пауза держит всех", () => withWorld(async (t) => {
+  let service = t.make();
+  assert.equal((await t.command(service, "sleep", null, "off")).ok, true);
+  for (const a of [t.cx, t.chat]) assert.equal((await t.command(service, "start", a.key)).ok, true);
+  await t.step(service);
+  assert.equal((await t.command(service, "stop", "codex:cx")).ok, true);
+  assert.equal((await t.command(service, "quit", "", "agents")).ok, true);
+  await service.finish();
+  const next = async () => {
+    t.started.length = 0;
+    service = t.make();
+    let states;
+    for (let i = 0; i < 3; i++) states = await t.step(service, 10_000);
+    return [t.started.filter((key) => !key.startsWith("secretary:")), states["codex:cx"], states["claude:chat"]];
+  };
+  assert.deepEqual(await next(), [["claude:chat"], "closed", "idle"]);
+  assert.equal((await t.command(service, "pause", "", "on")).ok, true);
+  await t.step(service);
+  await service.finish();
+  assert.deepEqual(await next(), [[], "closed", "closed"]);
+}));
+
 test("срок таймера у упавшего: поднимают правила перезапуска — «запускаю» не говорится", () => withWorld(async (t) => {
   let asked = [];
   const service = t.make({ timers: { ensureDaemon() {}, requests: () => asked, waiting: () => true, clear() { asked = []; }, fail() {}, reportSleeping() {} } });

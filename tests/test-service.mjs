@@ -307,7 +307,7 @@ test("без сна после запуска службы поднимаетс�
   for (let i = 0; i < 6; i++) await t.settle(service);
   assert.equal(t.started.length, STARTUP_LIMIT);
   const saved = JSON.parse(readFileSync(join(t.env.AGENT_CONSOLE_HOME, "service.json"), "utf8"));
-  assert.equal(saved.wanted.length, STARTUP_LIMIT, "лишние сняты с «держать запущенным»");
+  assert.equal(saved.sleeping.length, 2, "лишние лежат");
   assert.equal((await t.command(service, "start", t.fleet.at(-1).key)).ok, true, "человек поднимает сам");
 }));
 

@@ -82,6 +82,7 @@ test("PowerShell убирает ровно то же, что Node: панель 
     writeFileSync(join(dir, "names.mjs"), 'import { writeFileSync } from "node:fs";\nwriteFileSync(process.argv[2], JSON.stringify(Object.keys(process.env)));\n');
     writeFileSync(join(dir, "run.ps1"), `\uFEFF$ErrorActionPreference = 'Stop'
 . '${q(join(repo, "panel", "agent-env.ps1"))}'
+. '${q(join(repo, "panel", "node-call.ps1"))}'
 . '${q(join(repo, "panel", "supervisor-launch.ps1"))}'
 # Супервизор: лаунчер-заглушка — настоящим Start-ScrubbedProcess.
 $line = (@('${q(join(dir, "names.mjs"))}', '${q(join(dir, "supervisor.json"))}') | ForEach-Object { ConvertTo-CommandLineArgument $_ }) -join ' '

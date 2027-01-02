@@ -560,7 +560,7 @@ test("исполнитель: подъём упал ошибкой ключом 
   assert.equal(plain.find(([key]) => key === "ps.notice.schedule.start_failed")?.[1].reason, "boom");
 }));
 
-test("исполнитель: отказ подъёма сказан один раз, через 15 минут — сдаётся вслух; агент «по чатам» и Codex не трогаются", () => withDir(async (dir) => {
+test("исполнитель: отказ подъёма сказан один раз, лежащего ждут, 15 минут — на ввод живому, потом сдаётся вслух; агент «по чатам» и Codex не трогаются", () => withDir(async (dir) => {
   const t = runner(dir, [useHourly, resHourly]);
   t.startResult = { ok: false, message: "нет доступа" };
   t.schedule.sweep([t.row]);
@@ -569,7 +569,14 @@ test("исполнитель: отказ подъёма сказан один р
   await t.deliver();
   assert.equal(t.started.length, 2);
   assert.equal(t.notices.filter((k) => k === "ps.notice.schedule.start_failed").length, 1);
-  t.time = NOW + GIVE_UP_MS;
+  t.time = NOW + 5 * GIVE_UP_MS;
+  await t.deliver();
+  assert.deepEqual([t.schedule.pending, t.notices.includes("ps.notice.schedule.gave_up")], [1, false], "агент не поднят — срок не идёт");
+  t.row = { ...t.row, pid: 4242, state: "working" };
+  t.time += GIVE_UP_MS - 1;
+  await t.deliver();
+  assert.equal(t.schedule.pending, 1);
+  t.time += 1;
   await t.deliver();
   assert.equal(t.schedule.pending, 0);
   assert.equal(t.notices.at(-1), "ps.notice.schedule.gave_up");
@@ -579,6 +586,41 @@ test("исполнитель: отказ подъёма сказан один р
     other.schedule.sweep([{ agent: { ...agent, stateDir: other.agent.stateDir }, pid: 0, state: "sleeping" }], { force: true });
     assert.equal(other.schedule.pending, 0, agent.key);
   }
+}));
+
+test("исполнитель: агента часами поднимают правила перезапуска — задание дождалось, выполнено один раз, причина в журнале одна", () => withDir(async (dir) => {
+  const t = runner(dir, [useHourly, resHourly]);
+  t.startResult = { ok: true, started: false, message: "поднимут правила" };
+  const until = NOW + 3 * 3_600_000;
+  for (; t.time < until; t.time += RELAUNCH_MS) {
+    t.schedule.sweep([t.row]);
+    await t.deliver();
+  }
+  assert.ok(t.started.length > 10, "спрашивать не перестали");
+  assert.deepEqual([t.schedule.pending, t.notices, t.logs.filter((line) => line.includes("поднимут правила")).length], [1, ["ps.notice.schedule.due"], 1]);
+  t.row = { ...t.row, pid: 4242, state: "idle" };
+  t.consoleStart = t.time;
+  t.time += CONSOLE_READY_MS;
+  for (let i = 0; i < 3; i++) {
+    t.schedule.sweep([t.row], { force: true });
+    await t.deliver();
+    t.time += 1000;
+  }
+  assert.deepEqual([t.typed.length, t.schedule.pending], [1, 0]);
+}));
+
+test("исполнитель: агент не поднялся, пока задание хранилось, — снято вслух и обходом не возвращается", () => withDir(async (dir) => {
+  const t = runner(dir, [useHourly, resHourly]);
+  t.startResult = { ok: false, message: "нет доступа" };
+  t.schedule.sweep([t.row]);
+  t.time = Date.parse("2026-09-10T00:09:00Z");
+  await t.deliver();
+  assert.equal(t.schedule.pending, 1);
+  t.time += 60_000;
+  await t.deliver();
+  assert.deepEqual([t.schedule.pending, t.notices.at(-1)], [0, "ps.notice.schedule.expired"]);
+  t.schedule.sweep([t.row], { force: true });
+  assert.equal(t.schedule.pending, 0);
 }));
 
 test("супервизор Windows ждёт подъёма экрана столько же, сколько служба (CONSOLE_READY_MS)", () => {

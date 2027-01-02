@@ -39,16 +39,6 @@ function Start-ScrubbedProcess([string]$FileName, [string]$Arguments, [switch]$N
     return [Diagnostics.Process]::Start($startInfo)
 }
 
-# Аргумент для командной строки Windows (правила CommandLineToArgvW): в кавычках обратные
-# косые перед кавычкой и в конце удваиваются — иначе `"C:\x y\"` съел бы закрывающую кавычку
-# и склеился со следующим аргументом.
-function ConvertTo-CommandLineArgument([string]$Value) {
-    if ($Value -notmatch '[\s";]') { return $Value }
-    $escaped = [regex]::Replace($Value, '(\\*)"', { param($m) $m.Groups[1].Value * 2 + '\"' })
-    $escaped = [regex]::Replace($escaped, '(\\+)$', { param($m) $m.Groups[1].Value * 2 })
-    return '"' + $escaped + '"'
-}
-
 # Аргумент wt.exe: «;» — с «\». Terminal делит по нему команды и внутри кавычек, уже после
 # разбора строки: заголовок «x;программа» запустил бы программу, а агент не поднялся бы.
 function ConvertTo-TerminalArgument([string]$Value) {
@@ -313,16 +303,22 @@ function Test-AgentRising([string]$Dir, [datetime]$Now = (Get-Date)) {
     return [bool]($launched -and ($Now - $launched).TotalSeconds -lt $launchGraceSeconds)
 }
 
-# -Unattended — запускает не человек, а сон, принятая работа, расписание, таймер, сторож или подъём после паузы.
-function Start-AgentFromRow($Row, [switch]$Unattended) {
-    if ($Row.Problem) { throw ([string]$Row.Problem) }
-    if ($Row.Disabled) { throw (Get-PanelText 'ps.start.disabled' @{ bot = $Row.Бот }) }
-    # Лаунчер такого не поднимет (console-core\guard.mjs) — не открываем вкладку,
-    # которая только покажет отказ. Касается и сна, и расписания, и веб-команд.
-    if ($Row.StateCode -eq 'access-blocked') { throw (Get-PanelText 'ps.start.access_blocked' @{ bot = $Row.Бот }) }
+# Почему агента не запустить, словами; пусто — можно. Лаунчер такого не поднимет (console-core\guard.mjs) — не
+# открываем вкладку, которая только покажет отказ. Касается и сна, и расписания, и веб-команд.
+function Get-StartRefusal($Row) {
+    if ($Row.Problem) { return [string]$Row.Problem }
+    if ($Row.Disabled) { return (Get-PanelText 'ps.start.disabled' @{ bot = $Row.Бот }) }
+    if ($Row.StateCode -eq 'access-blocked') { return (Get-PanelText 'ps.start.access_blocked' @{ bot = $Row.Бот }) }
     # Агент Codex, которого лаунчер не поднимет без изоляции. Провал самопроверки
     # моста запуск НЕ запрещает: повторить старт после починки — и есть разбор.
-    if ($Row.IsolationProblem) { throw (Get-PanelText 'ps.start.isolation' @{ bot = $Row.Бот; reason = $Row.IsolationProblem }) }
+    if ($Row.IsolationProblem) { return (Get-PanelText 'ps.start.isolation' @{ bot = $Row.Бот; reason = $Row.IsolationProblem }) }
+    return ''
+}
+
+# -Unattended — запускает не человек, а сон, принятая работа, расписание, таймер, сторож или подъём после паузы.
+function Start-AgentFromRow($Row, [switch]$Unattended) {
+    $refusal = Get-StartRefusal $Row
+    if ($refusal) { throw $refusal }
     if (-not (Test-Path -LiteralPath $Row.Launcher)) {
         throw (Get-PanelText 'ps.start.no_launcher' @{ path = $Row.Launcher })
     }

@@ -43,6 +43,7 @@ function Get-AgentConsoleHome {
 . (Join-Path $PSScriptRoot 'i18n.ps1')
 . (Join-Path $PSScriptRoot 'engines.ps1')
 . (Join-Path $PSScriptRoot 'agent-env.ps1')
+. (Join-Path $PSScriptRoot 'node-call.ps1')   # вызовы ядра со сроком
 # Изоляция проектов и агентов Codex — panel\agent-isolation.ps1.
 . (Join-Path $PSScriptRoot 'agent-isolation.ps1')
 . (Join-Path $PSScriptRoot 'log-file.ps1')   # Read-SharedText — журнал читается, пока в него пишут
@@ -485,17 +486,11 @@ function Invoke-AgentAccessGate([string]$Kind, [string]$Id = '', [string]$Dir = 
     if ($Dir) { $arguments += @('--dir', $Dir) }
     if ($DryRun) { $arguments += '--dry-run' }
     $savedToken = $env:TELEGRAM_BOT_TOKEN
-    $savedPreference = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
     try {
         if ($Token) { $env:TELEGRAM_BOT_TOKEN = $Token }
-        $output = @(& node @arguments 2>$null)
+        $output = @((Invoke-LauncherNode $arguments).Lines)
     }
-    catch { $output = @() }
-    finally {
-        $env:TELEGRAM_BOT_TOKEN = $savedToken
-        $ErrorActionPreference = $savedPreference
-    }
+    finally { $env:TELEGRAM_BOT_TOKEN = $savedToken }
     $decision = $null
     try { $decision = ($output -join "`n") | ConvertFrom-Json } catch { $decision = $null }
     # Сверено, но списка нет — это сбой сверки (ниже), а не повод читать файл.
@@ -528,9 +523,7 @@ function Invoke-ClaudeWorkspaceTrust([string]$AgentId, [switch]$DryRun) {
     $cli = Join-Path (Get-AgentConsoleRepoRoot) 'console-core\workspace-trust.mjs'
     $arguments = @($cli, 'ensure', '--agent', $AgentId, '--json')
     if ($DryRun) { $arguments += '--dry-run' }
-    $savedPreference = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try { $output = @(& node @arguments 2>$null) } catch { $output = @() } finally { $ErrorActionPreference = $savedPreference }
+    $output = @((Invoke-LauncherNode $arguments).Lines)
     $result = $null
     try { $result = ($output -join "`n") | ConvertFrom-Json } catch { $result = $null }
     if ($result -and $result.state) { return [pscustomobject]@{ State = [string]$result.state; Message = [string]$result.message; Key = [string]$result.key } }
@@ -554,14 +547,11 @@ function Get-AgentInboxAllowRules([string]$AgentId) {
 # Нет ответа, отказ или чужой движок — исключение: без запретов агент не запускается.
 function Get-AgentIsolationLaunchPlan([string]$AgentId, [string]$Engine) {
     $cli = Join-Path (Get-AgentConsoleRepoRoot) 'console-core\launch-plan.mjs'
-    $savedPreference = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    $code = -1
-    try { $output = @(& node $cli isolation --agent $AgentId 2>$null); $code = $LASTEXITCODE } catch { $output = @() } finally { $ErrorActionPreference = $savedPreference }
+    $answer = Invoke-LauncherNode @($cli, 'isolation', '--agent', $AgentId)
     $plan = $null
-    try { $plan = ($output -join "`n") | ConvertFrom-Json } catch { $plan = $null }
+    try { $plan = (@($answer.Lines) -join "`n") | ConvertFrom-Json } catch { $plan = $null }
     if ($plan -and $plan.error) { throw "план изоляции: $($plan.error)" }
-    if ($code -ne 0 -or -not $plan -or $plan.ok -ne $true -or $plan.engine -ne $Engine) { throw 'план изоляции не получен (node?)' }
+    if ($answer.Code -ne 0 -or -not $plan -or $plan.ok -ne $true -or $plan.engine -ne $Engine) { throw 'план изоляции не получен (node?)' }
     # Каталог консоли и списки доступа закрыты всегда, поэтому пустых запретов не бывает.
     if ((Get-EngineInfo $Engine).harness -eq 'claude' -and @($plan.deny | Where-Object { $_ }).Count -eq 0) { throw 'план изоляции пуст' }
     return $plan

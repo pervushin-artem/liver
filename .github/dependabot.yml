@@ -40,6 +40,10 @@ updates:
     groups:
       shell:
         patterns: ["*"]
+    # windows — той версии, которую берут wry, tao и webview2-com: их типы проходят через наш код, и с
+    # другой версией он не собирается. Обновляется руками вместе с ними.
+    ignore:
+      - dependency-name: windows
   - package-ecosystem: github-actions
     directory: /
     schedule:

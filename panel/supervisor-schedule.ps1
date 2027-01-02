@@ -168,7 +168,7 @@ function Invoke-ScheduleSweep([object[]]$Rows, $Now = $null) {
             if ($script:schedulePending.ContainsKey($key) -or $script:scheduleUnmarked.ContainsKey($key)) { continue }
             $script:schedulePending[$key] = @{
                 Dir = $dir; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false
-                Job = @{ Id = [string]$job.id; Key = [string]$job.key; Text = [string]$job.text; Recurring = [bool]$job.recurring; DueAt = [string]$job.dueAt }
+                Job = @{ Id = [string]$job.id; Key = [string]$job.key; Text = [string]$job.text; Recurring = [bool]$job.recurring; DueAt = [string]$job.dueAt; ExpiresAt = [string]$job.expiresAt }
             }
             $notice = Get-PanelText 'ps.notice.schedule.due' @{ bot = $row.Бот }
         }
@@ -176,6 +176,8 @@ function Invoke-ScheduleSweep([object[]]$Rows, $Now = $null) {
     return $notice
 }
 
+# Доставка подошедших. Срок $scheduleGiveUpMinutes — на ввод живому агенту; пока агент не поднят, задание ждёт его
+# подъёма, сколько бы попыток ни ушло, — до конца хранения самого задания (ExpiresAt, durable-schedule.mjs).
 function Invoke-ScheduleDelivery([object[]]$Rows) {
     if ($script:schedulePending.Count -eq 0) { return '' }
     $now = Get-Date
@@ -194,6 +196,16 @@ function Invoke-ScheduleDelivery([object[]]$Rows) {
         if ($inputState -eq 'sent') { $notice = Complete-ScheduleDelivery $key $item $row $now; continue }
         if ($inputState -eq 'failed') { Write-ConsoleInputFailure $inputKey $row }
 
+        $alive = Test-RowAlive $row
+        if (-not $alive -and $inputState -ne 'pending') {
+            $item.Since = $now
+            if ($item.Job.ExpiresAt -and $now.ToUniversalTime() -ge [DateTimeOffset]::Parse($item.Job.ExpiresAt, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime) {
+                Remove-ConsoleInput $script:consoleInputs $inputKey
+                $script:schedulePending.Remove($key)
+                $notice = Get-PanelText 'ps.notice.schedule.expired' @{ bot = $row.Бот }
+                continue
+            }
+        }
         if ((($now - $item.Since).TotalMinutes) -ge $scheduleGiveUpMinutes) {
             # Сдаёмся вслух: молчаливый отказ выглядел бы как штатная работа, а
             # задание при этом не выполнено.
@@ -206,19 +218,20 @@ function Invoke-ScheduleDelivery([object[]]$Rows) {
         }
         if ($inputState -eq 'pending') { continue }
 
-        if (-not (Test-RowAlive $row)) {
+        if (-not $alive) {
             if (Test-PauseHoldsAgent ([string]$row.Key) -OrStarting) { continue }   # поднимет его подъём после паузы
             if (-not $item.LaunchedAt -or ((($now - $item.LaunchedAt).TotalSeconds) -ge $scheduleRelaunchSeconds)) {
                 # Попытка отмечается и при отказе (доступ, изоляция): иначе её повторял бы каждый тик
-                # цикла все 15 минут. Отказ сказан один раз. Занятый замок — не отказ: прежний лаунчер
-                # ещё убирает, повтор — скоро и без уведомления.
+                # цикла. Отказ сказан один раз. Упавшего поднимают с выдержкой правил перезапуска, как ради
+                # сообщения. Рано или замок занят (прежний лаунчер ещё убирает) — не отказ: спросить ещё раз
+                # скоро и без уведомления.
                 $item.LaunchedAt = $now
                 try {
-                    Start-AgentFromRow $row -Unattended
-                    $notice = Get-PanelText 'ps.notice.schedule.starting' @{ bot = $row.Бот }
+                    $started = Start-AgentForMessage $row $now
+                    if ($started -is [bool] -and -not $started) { $item.LaunchedAt = $now.AddSeconds($scheduleLockRetrySeconds - $scheduleRelaunchSeconds) }
+                    elseif ([string]$started -ne 'quiet') { $notice = Get-PanelText 'ps.notice.schedule.starting' @{ bot = $row.Бот } }
                 }
                 catch {
-                    if (Test-AgentLockedError $_) { $item.LaunchedAt = $now.AddSeconds($scheduleLockRetrySeconds - $scheduleRelaunchSeconds); continue }
                     if (-not $item.StartFailed) {
                         $item.StartFailed = $true
                         $notice = Get-PanelText 'ps.notice.schedule.start_failed' @{ bot = $row.Бот; reason = $_.Exception.Message }

@@ -35,6 +35,8 @@ import { findTranscript } from "./transcript-activity.mjs";
 
 // Как сам Claude Code: «Recurring tasks auto-expire after 7 days».
 const EXPIRE_DAYS = 7;
+/** Когда копия задания истекает (мс); момент создания неизвестен — null, не истекает. */
+const expiresAt = (job, days = EXPIRE_DAYS) => { const created = job.CreatedAt ? time(job.CreatedAt) : null; return created === null ? null : created + days * 86_400_000; };
 const STORE_FILE = "panel-schedule.json";
 // Метка конца цепочки ScheduleWakeup: ставит разбор, читает слияние.
 const WAKEUP_STOP_MARK = "wakeup:stop";
@@ -331,8 +333,8 @@ export function mergeDurableSchedule(stored, found, now, { expireDays = EXPIRE_D
   const merged = [];
   for (const job of combined.values()) {
     const lastRun = lastRuns.get(jobKey(job)) ?? "";
-    const created = job.CreatedAt ? time(job.CreatedAt) : null;
-    if (created !== null && created + expireDays * 86_400_000 < nowMs) continue;
+    const until = expiresAt(job, expireDays);
+    if (until !== null && until <= nowMs) continue;
     // Разовое после срабатывания больше не наше дело.
     if (!job.Recurring && lastRun) continue;
     // Пометка хука PreToolUse (schedule-origin.mjs) — по номеру вызова, и сохранённому заданию
@@ -475,8 +477,8 @@ export function sharedTranscriptPath(stateDir, projectsRoot) {
  *   ответ  — [{ dir, known, saved, firable, errors, error? }]: known — транскрипт прочитан
  *            (иначе копия не тронута: незнание — не «заданий нет»), saved — копия на диске
  *            нужная, corrupt — куда отложена испорченная копия (если была),
- *            firable — [{ id, key, text, recurring, dueAt }] к доставке (key — тождество для
- *            отметки mark, text — что набрать в консоль), errors — [{ id, error }] cron,
+ *            firable — [{ id, key, text, recurring, dueAt, expiresAt }] к доставке (key — тождество для
+ *            отметки mark, text — что набрать в консоль, expiresAt — докуда ждать подъёма агента), errors — [{ id, error }] cron,
  *            который не разобрался; error — обход этого агента упал.
  * save: false — только посмотреть, что подошло: копии на диске не трогаются.
  */
@@ -509,7 +511,7 @@ export function sweepSchedules(agents, { now = Date.now(), timeZone, save = true
     const perJob = new Map(jobs.map((job) => [job.Id, verdicts.get(`${answer.dir}|${job.Id}`)]).filter(([, v]) => v));
     for (const [id, verdict] of perJob) if (verdict.error) answer.errors.push({ id, error: verdict.error });
     answer.firable = selectFirableJobs(jobs, perJob, start, at)
-      .map((job) => ({ id: job.Id, key: jobKey(job), text: jobPrompt(job), recurring: job.Recurring, dueAt: job.DueAt }));
+      .map((job) => ({ id: job.Id, key: jobKey(job), text: jobPrompt(job), recurring: job.Recurring, dueAt: job.DueAt, expiresAt: expiresAt(job) === null ? "" : new Date(expiresAt(job)).toISOString() }));
   }
   return answers;
 }
@@ -518,7 +520,7 @@ export function sweepSchedules(agents, { now = Date.now(), timeZone, save = true
 
 // Числа — console-core/supervisor-policy.json (schedule), их же читает супервизор Windows.
 export const SWEEP_MS = SUPERVISOR_POLICY.schedule.sweepSeconds * 1000; // как часто пересматривать расписания
-export const GIVE_UP_MS = SUPERVISOR_POLICY.schedule.giveUpMinutes * 60_000; // сколько пытаться доставить одно задание
+export const GIVE_UP_MS = SUPERVISOR_POLICY.schedule.giveUpMinutes * 60_000; // сколько пытаться набрать одно задание живому агенту
 export const RELAUNCH_MS = SUPERVISOR_POLICY.schedule.relaunchSeconds * 1000; // выдержка между попытками поднять агента
 // Экран claude в первую минуту ещё не готов принять текст (как у будильника лаунчера).
 export const CONSOLE_READY_MS = SUPERVISOR_POLICY.schedule.consoleReadySeconds * 1000;
@@ -531,7 +533,7 @@ export const CONSOLE_READY_MS = SUPERVISOR_POLICY.schedule.consoleReadySeconds *
  * Строка (row) — строка присмотра службы: { agent, pid, state }.
  */
 export function createDurableSchedule({ now = Date.now, log = () => {}, notify = () => {}, transcriptOf, processStart, timeZone } = {}) {
-  const pending = new Map(); // «каталог|задание» -> { stateDir, agentKey, job, since, launchedAt, startFailed, typeFailures, typeRetryAt }
+  const pending = new Map(); // «каталог|задание» -> { stateDir, agentKey, job, since, launchedAt, startFailed, said, typeFailures, typeRetryAt }
   // Набрано в консоль, но отметка о выполнении не записалась: задание помнится отправленным
   // (обход не поставит его снова), запись отметки повторяет обход (Repair-ScheduleRunMarks).
   const unmarked = new Map(); // «каталог|задание» -> { stateDir, key, id, at }; id — только у отложенного пробуждения
@@ -597,7 +599,7 @@ export function createDurableSchedule({ now = Date.now, log = () => {}, notify =
         const key = `${dir}|${job.Id}`;
         // Разовое, уже отправленное (отметка в памяти, на диск не легла) — второй раз не шлём.
         if (pending.has(key) || (!job.Recurring && job.LastRunAt)) continue;
-        pending.set(key, { stateDir: dir, agentKey: row.agent.key, job, since: at, launchedAt: null, startFailed: false, typeFailures: 0, typeRetryAt: -Infinity });
+        pending.set(key, { stateDir: dir, agentKey: row.agent.key, job, since: at, launchedAt: null, startFailed: false, said: "", typeFailures: 0, typeRetryAt: -Infinity });
         notify("ps.notice.schedule.due", { bot: row.agent.name });
       }
     }
@@ -606,7 +608,8 @@ export function createDurableSchedule({ now = Date.now, log = () => {}, notify =
   /**
    * Доставка: спящего поднять (start — как кнопкой «Запустить»), живому простаивающему
    * набрать текст задания в консоль (type), занятого не трогать. 15 минут не вышло — сдаться
-   * вслух. Возвращает обещание начатых подъёмов (службе ждать его не обязательно).
+   * вслух. Лежащего ждёт, сколько бы ни шли попытки правил перезапуска или пауза, — срок считается с его
+   * подъёма, предел — конец хранения задания (expiresAt). Возвращает обещание начатых подъёмов (службе ждать его не обязательно).
    */
   function deliver(rows, { start, type }) {
     const at = now();
@@ -615,6 +618,17 @@ export function createDurableSchedule({ now = Date.now, log = () => {}, notify =
       const row = rows.find((r) => r.agent.key === item.agentKey);
       if (!row) { pending.delete(key); continue; }
       const bot = row.agent.name;
+      // Попытки подъёма идут часами: одна и та же причина — в журнал один раз.
+      const explain = (text) => { if (item.said !== text) log(`${row.agent.key}: ${text}`); item.said = text; };
+      if (!row.pid) {
+        item.since = at;
+        if (at >= (expiresAt(item.job) ?? Infinity)) {
+          pending.delete(key);
+          notify("ps.notice.schedule.expired", { bot });
+          log(`${row.agent.key}: задание по расписанию истекло, а агент так и не поднялся`);
+          continue;
+        }
+      }
       if (at - item.since >= GIVE_UP_MS) {
         pending.delete(key);
         notify("ps.notice.schedule.gave_up", { bot, minutes: GIVE_UP_MS / 60_000 });
@@ -627,20 +641,20 @@ export function createDurableSchedule({ now = Date.now, log = () => {}, notify =
         item.launchedAt = at;
         launches.push(Promise.resolve().then(() => start(row.agent)).then((result) => {
           // started: false — поднимает не этот вызов (правила перезапуска, пауза): о подъёме не говорим.
-          if (result?.started === false) { log(`${row.agent.key}: подошло задание по расписанию: ${result.message}`); return; }
+          if (result?.started === false) { explain(`подошло задание по расписанию: ${result.message}`); return; }
           if (result?.ok !== false) { notify("ps.notice.schedule.starting", { bot }); return; }
           if (!item.startFailed) {
             item.startFailed = true;
             notify("ps.notice.schedule.start_failed", { bot, reason: result.message });
           }
-          log(`${row.agent.key}: не поднят к заданию по расписанию: ${result.message}`);
+          explain(`не поднят к заданию по расписанию: ${result.message}`);
         }, (error) => {
           if (!item.startFailed) {
             item.startFailed = true;
             // Ошибка ключом словаря — вложенной фразой: строку переведёт страница на своём языке.
             notify("ps.notice.schedule.start_failed", { bot, reason: error?.key ? { key: error.key, params: error.params ?? {}, text: String(error.message ?? "") } : String(error?.message ?? error) });
           }
-          log(`${row.agent.key}: не поднят к заданию по расписанию: ${error.message}`);
+          explain(`не поднят к заданию по расписанию: ${error.message}`);
         }));
         continue;
       }

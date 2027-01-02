@@ -271,7 +271,7 @@ if ($perChat) {
 $computerArgs = @()
 $computer = $null
 Remove-Item Env:AGENT_CONSOLE_COMPUTER_SEQ, Env:AGENT_CONSOLE_COMPUTER_OWNER -ErrorAction SilentlyContinue
-try { $computer = (& node (Join-Path $repoRoot 'console-core\computer-access.mjs') | Out-String) | ConvertFrom-Json } catch { $computer = $null }
+try { $computer = (@((Invoke-LauncherNode @((Join-Path $repoRoot 'console-core\computer-access.mjs'))).Lines) -join "`n") | ConvertFrom-Json } catch { $computer = $null }
 if ($computer -and $computer.enabled) {
     $computerDir = Join-Path $stateDir 'computer'
     $mcpFile = Join-Path (Split-Path $settingsFile -Parent) 'computer-mcp.json'
@@ -321,7 +321,8 @@ $ErrorActionPreference = 'Continue'
 $PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'
 # Плагин не передаёт агенту, на какое сообщение ответил человек; панель дописывает это в
 # его server.ts (console-core/plugin-reply-patch.mjs). Не вышло — агент работает без неё.
-& node (Join-Path $repoRoot 'console-core\plugin-reply-patch.mjs') 2>&1 | ForEach-Object { "[$(Get-Date -Format s)] reply-patch: $_" } | Out-File -Encoding utf8 -Append $log
+$replyPatch = Invoke-LauncherNode @((Join-Path $repoRoot 'console-core\plugin-reply-patch.mjs'))
+@($replyPatch.Lines) + @($replyPatch.Errors) | Where-Object { $_ } | ForEach-Object { "[$(Get-Date -Format s)] reply-patch: $_" } | Out-File -Encoding utf8 -Append $log
 # Голосовые плагин расшифровывает тем же скриптом, что роутер и мост Codex (вставка voice).
 $env:AGENT_CONSOLE_VOICE_SCRIPT = Join-Path $repoRoot 'codex-bridge\transcribe_voice.py'   # для вставки v3 и раньше
 $env:AGENT_CONSOLE_VOICE_NODE_SCRIPT = Join-Path $repoRoot 'codex-bridge\transcribe-voice.mjs'

@@ -101,6 +101,7 @@ try {
             Assert-Equal "$name`: $($job.id) — ключ отметки" $item.Job.Key $job.key
             Assert-Equal "$name`: $($job.id) — повторяемость" $item.Job.Recurring $job.recurring
             Assert-Equal "$name`: $($job.id) — срок пробуждения" $item.Job.DueAt $job.dueAt
+            Assert-Equal "$name`: $($job.id) — докуда ждать подъёма агента" $item.Job.ExpiresAt $job.expiresAt
         }
         Assert-True "$name`: о найденном сказано в строке уведомлений, и только о нём" ($notice -like "*$name*") ($want.Count -gt 0)
 

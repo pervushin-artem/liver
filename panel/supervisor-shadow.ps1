@@ -41,8 +41,8 @@ function Stop-SupervisorShadow {
     Invoke-ShadowSafely 'stop' { Stop-ShadowPart '' (Get-Date); Save-ShadowReport (Get-Date) -Force }
 }
 
-# Супервизор усыпил ('sleep'), поднял упавшего или лежащего с работой ('restart'); человек решил, и счёт подъёмов
-# начат заново ('reset').
+# Супервизор усыпил ('sleep'), поднял упавшего или лежащего с работой ('restart'), поднял ради нового дела
+# ('message'); счёт подъёмов начат заново ('reset') — решил человек или агента погасила сама панель.
 function Add-ShadowDone($What, $Key, $At) {
     Invoke-ShadowSafely 'done' {
         if (-not $script:shadow.Process) { return }
@@ -272,7 +272,7 @@ function Get-ShadowMemory([object[]]$Rows) {
         $entry = Get-ShadowRaises $row
         if ($entry) {
             $known.restart = [ordered]@{ downSince = (ConvertTo-ShadowMs $entry.DownSince); attempts = @($entry.Restarts | ForEach-Object { ConvertTo-ShadowMs $_ }); awaitingUp = [bool]$entry.AwaitingUp
-                upSince = (ConvertTo-ShadowMs $entry.UpSince); gaveUpAt = (ConvertTo-ShadowMs $entry.GaveUpAt); retries = [int]$entry.Retries }
+                upSince = (ConvertTo-ShadowMs $entry.UpSince); gaveUpAt = (ConvertTo-ShadowMs $entry.GaveUpAt); retries = [int]$entry.Retries; message = [bool]$entry.Message }
         }
         if ($known.Count) { $memory[[string]$row.Key] = $known }
     }

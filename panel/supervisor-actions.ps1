@@ -29,10 +29,17 @@ function Set-AgentOperatorIntent($Row, [bool]$Stopped) {
         if ($Row.Kind -eq 'secretary') { throw }
         Write-SupervisorLog "отметка «остановлен человеком» агента $($Row.Бот) не записана: $($_.Exception.Message)"
     }
-    if ($Row.Kind -eq 'secretary') { Reset-RaiseMemory $script:secretaryWatch $dir }
-    elseif ($script:pendingWake) { Reset-RaiseMemory $script:pendingWake.Tried $dir }
+    Reset-AgentRaises $Row
     # Остановлен, пока поднимался: новое сообщение не ждёт, пока выйдет срок прежнего запуска.
     if ($Stopped -and $script:launchRequestedAt) { $script:launchRequestedAt.Remove($dir) }
+    # Запущен: остановка, не успевшая к поднимавшемуся (agent-quit.ps1), отменена.
+    if (-not $Stopped -and $script:lateStops) { $script:lateStops.Remove([string]$Row.Key) }
+}
+
+# Забыть счёт подъёмов: человек решил, или агента погасила сама панель (сон, пауза, выход), — он не упал.
+function Reset-AgentRaises($Row) {
+    if ($Row.Kind -eq 'secretary') { Reset-RaiseMemory $script:secretaryWatch ([string]$Row.Dir) }
+    elseif ($script:pendingWake) { Reset-RaiseMemory $script:pendingWake.Tried ([string]$Row.Dir) }
     Add-ShadowDone 'reset' ([string]$Row.Key) (Get-Date)
 }
 
@@ -103,9 +110,17 @@ function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Ro
     $name = $(if ($Row) { '{0}/{1}' -f (Get-RowProviderLabel $Row), $Row.Бот } else { '' })
     switch ($Action) {
         'start' {
-            if (Test-RowAlive $Row) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.already_running' @{ name = $name })) }
+            if (Test-RowAlive $Row) {
+                if (-not $Unattended) { Set-AgentOperatorIntent $Row $false }   # мог встать сразу после «Остановить»: теперь его оставляют
+                return (New-PanelActionResult $false (Get-PanelText 'ps.action.already_running' @{ name = $name }))
+            }
             if ($Row.StateCode -eq 'need-token') { return (New-PanelActionResult $false (Get-PanelText 'ps.action.no_token' @{ name = $name })) }
-            Start-AgentFromRow $Row -Unattended:$Unattended
+            try { Start-AgentFromRow $Row -Unattended:$Unattended }
+            catch {
+                # Замок держит лаунчер, который уже поднимает агента: человек решил — пусть работает.
+                if (-not $Unattended -and (Test-AgentLockedError $_)) { Set-AgentOperatorIntent $Row $false }
+                throw
+            }
             if (-not $Unattended) { Set-AgentOperatorIntent $Row $false }   # таймер — не человек: счёт подъёмов упавшего он не обнуляет
             # Агент на модели этой машины или DeepSeek, чья модель не включена в веб-панели,
             # поднимется и будет отвечать «работать не могу» — сказать об этом сразу.
@@ -160,7 +175,12 @@ function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Ro
             # Модель живёт в реестре (её читает лаунчер); model.txt — копия. Агент вне реестра
             # (старая схема) — только model.txt.
             $agentId = Split-Path -Leaf $Row.Dir
-            if ((Invoke-Node @((Join-Path $repoRoot 'console-core\model-cli.mjs'), 'set', $agentId, $choice.Id)).Code -ne 0) { Set-Content -LiteralPath (Join-Path $Row.Dir 'model.txt') -Value $choice.Id -Encoding Ascii -NoNewline }
+            $code = (Invoke-Node @((Join-Path $repoRoot 'console-core\model-cli.mjs'), 'set', $agentId, $choice.Id) 30).Code
+            if ($code -ne 0) {
+                # Ядро не ответило в срок или не записало модель агента из реестра: «сменена» было бы неправдой.
+                if ($null -eq $code -or @((Read-AgentConsoleConfig).Agents | Where-Object { $_.Id -eq $agentId }).Count) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.model_unconfirmed' @{ bot = $Row.Бот })) }
+                Set-Content -LiteralPath (Join-Path $Row.Dir 'model.txt') -Value $choice.Id -Encoding Ascii -NoNewline
+            }
             if ($wasRunning) {
                 Restart-AgentFromRow $Row
                 return (New-PanelActionResult $true (Get-PanelText 'ps.action.model_resume' @{ bot = $Row.Бот; model = $choice.Label }) 1500)

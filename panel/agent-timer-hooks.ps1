@@ -97,7 +97,7 @@ function Get-AgentAutoModeRules([string]$RepoRoot, [string]$ConsoleHome) {
     $savedHome = $env:LIVER_CONSOLE_HOME
     $env:LIVER_TIMER_COMMAND = Get-AgentTimerCommand $RepoRoot $ConsoleHome
     $env:LIVER_CONSOLE_HOME = $ConsoleHome
-    try { $output = & node -e $script } finally { $env:LIVER_TIMER_COMMAND = $saved; $env:LIVER_CONSOLE_HOME = $savedHome }
-    if ($LASTEXITCODE -ne 0 -or -not $output) { throw 'правила автоматического режима не получены (node?)' }
-    return (($output -join "`n") | ConvertFrom-Json)
+    try { $answer = Invoke-LauncherNode @('-e', $script) } finally { $env:LIVER_TIMER_COMMAND = $saved; $env:LIVER_CONSOLE_HOME = $savedHome }
+    if ($answer.Code -ne 0 -or @($answer.Lines).Count -eq 0) { throw 'правила автоматического режима не получены (node?)' }
+    return ((@($answer.Lines) -join "`n") | ConvertFrom-Json)
 }

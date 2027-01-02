@@ -76,7 +76,7 @@ test("push пропускает проверки, только если ручн
   assert.match(gate, /runs\?head_sha=\$GITHUB_SHA&event=workflow_dispatch&status=success"/);
   assert.match(gate, /\|\| count=0$/m, "запрос не удался — проверки идут");
   // !cancelled(): gate пропущен (PR, расписание, вручную) или упал — задание всё равно идёт.
-  for (const name of ["audit", "linux", "shell", "test"]) {
+  for (const name of ["audit", "linux", "powershell", "shell", "test"]) {
     assert.match(job(name), /^    needs: gate\n    if: \$\{\{ !cancelled\(\) && needs\.gate\.outputs\.checked != 'true' \}\}$/m, name);
   }
 });
@@ -86,17 +86,17 @@ test("push пропускает проверки, только если ручн
 test("CI: кэш npm и Electron, предел времени у тестов Node и у каждого набора PowerShell", () => {
   const workflow = readFileSync(join(workflowsDir, "checks.yml"), "utf8").replaceAll("\r\n", "\n");
   const job = (name) => workflow.split(/^  (?=[\w-]+:$)/m).find((part) => part.startsWith(`${name}:\n`)) ?? "";
-  for (const name of ["linux", "macos", "test"]) assert.match(job(name), /cache: npm\n\s+cache-dependency-path: [|]?\s*codex-bridge\/package-lock\.json/, name);
+  for (const name of ["linux", "macos", "powershell", "test"]) assert.match(job(name), /cache: npm\n\s+cache-dependency-path: [|]?\s*codex-bridge\/package-lock\.json/, name);
   assert.match(job("test"), /desktop\/package-lock\.json\n/);
   assert.match(job("test"), /uses: actions\/cache@[0-9a-f]{40} # v\S+\n\s+with:\n\s+path: ~\/AppData\/Local\/electron\/Cache\n\s+key: electron-\$\{\{ runner\.os \}\}-\$\{\{ hashFiles\('desktop\/package-lock\.json'\) \}\}/);
   assert.ok(job("test").indexOf("actions/cache@") < job("test").indexOf("node node_modules/electron/install.js"), "кэш — до загрузки Electron");
   assert.match(job("test"), /node (?:--import \S+ )?--test --test-timeout=\d+ tests\/\*\.mjs/);
-  assert.match(job("test"), /Start-Job -ArgumentList \$_\.FullName[\s\S]*\$null \| powershell -NoProfile -ExecutionPolicy Bypass -File \$file[\s\S]*Wait-Job \$job -Timeout \d+/);
+  assert.match(job("powershell"), /Start-Job -ArgumentList \$_\.FullName[\s\S]*\$null \| powershell -NoProfile -ExecutionPolicy Bypass -File \$file[\s\S]*Wait-Job \$job -Timeout \d+/);
   // В shell: powershell у GitHub $ErrorActionPreference='stop': stderr набора без 2>&1
   // приходит из задания записями NativeCommandError, Receive-Job бросает их, и первый
   // набор, написавший в stderr, обрывает шаг — следующие не идут.
-  assert.match(job("test"), /\$null \| powershell -NoProfile -ExecutionPolicy Bypass -File \$file 2>&1 \| ForEach-Object \{ "\$_" \}\n\s+"exit:\$LASTEXITCODE"/);
-  const receives = job("test").match(/Receive-Job \$job[^\n)]*/g) ?? [];
+  assert.match(job("powershell"), /\$null \| powershell -NoProfile -ExecutionPolicy Bypass -File \$file 2>&1 \| ForEach-Object \{ "\$_" \}\n\s+"exit:\$LASTEXITCODE"/);
+  const receives = job("powershell").match(/Receive-Job \$job[^\n)]*/g) ?? [];
   assert.ok(receives.length >= 2, "оба Receive-Job: готовое задание и по пределу времени");
   for (const r of receives) assert.match(r, /-ErrorAction Continue/, r);
 });

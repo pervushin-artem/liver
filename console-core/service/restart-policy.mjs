@@ -22,14 +22,16 @@ const STEADY_MINUTES = SUPERVISOR_POLICY.restart.steadyMinutes;
 
 /**
  * Память об агенте между тиками. downSince — замеченное падение, upSince — с какого момента снова жив,
- * gaveUpAt — когда сдались (null — нет), retries — попыток с тех пор.
+ * gaveUpAt — когда сдались (null — нет), retries — попыток с тех пор, message — поднимало и новое дело
+ * (сообщение, срок задания; отмечает супервизор Windows, windows-decide.mjs).
  */
 export function newRestartState() {
-  return { downSince: null, attempts: [], awaitingUp: false, upSince: null, gaveUpAt: null, retries: 0 };
+  return { downSince: null, attempts: [], awaitingUp: false, upSince: null, gaveUpAt: null, retries: 0, message: false };
 }
 
 const stepOf = (steps, done) => steps[Math.min(done, steps.length - 1)];
-const isSteady = (state, now) => state.upSince !== null && now - state.upSince >= STEADY_MINUTES * MINUTE;
+/** Поднятый проработал столько, что его остановка — уже не падение после подъёма. */
+export const isSteady = (state, now) => state.upSince !== null && now - state.upSince >= STEADY_MINUTES * MINUTE;
 
 /** Когда поднимать упавшего (мс); падение не замечено — null. message — его ждёт новое сообщение. */
 export function restartDueAt(state, { message = false } = {}) {

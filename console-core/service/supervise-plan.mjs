@@ -139,23 +139,28 @@ export function planRestarts(rows, memory, { now, quitting }) {
  * Первый проход службы (обычно — загрузка машины), как у супервизора Windows: со сном не
  * поднимается никто, кроме секретарей, — лежащие агенты отмечаются спящими и встанут по
  * сообщению или к сроку таймера. Сотня агентов, поднятых разом, съела бы всю память раньше,
- * чем сработает засыпание. Без сна — не больше STARTUP_LIMIT, остальных поднимет человек.
- * Работающих (служба перезапустилась, агенты живы) это не касается.
+ * чем сработает засыпание. Без сна встают и уснувшие, и погашенные вместе со службой: разбудить их
+ * некому. Не больше STARTUP_LIMIT, остальных поднимет человек. Работающих (служба перезапустилась,
+ * агенты живы) это не касается.
  * agents — флот без «сломанных»; decisions — {wanted, sleeping, sleepEnabled} (не меняются);
- * running(agent) — жив ли процесс: спрашивается последним и только у тех, кого это касается.
- * @returns null — менять нечего; иначе {decisions, notice: {key, params}, log}.
+ * held(agent) — лежащего держит решение человека или пауза; running(agent) — жив ли процесс:
+ * спрашивается последним и только у тех, кого это касается.
+ * @returns null — менять нечего; иначе {decisions, notice: {key, params} или null, log}.
  */
-export function planStartup(agents, decisions, { running }) {
-  const down = agents.filter((a) => a.kind !== "secretary" && a.enabled && !a.unsupported && decisions.wanted.has(a.key) && !decisions.sleeping.has(a.key) && !running(a));
+export function planStartup(agents, decisions, { running, held }) {
+  const asleep = (agent) => decisions.sleeping.has(agent.key);
+  const down = agents.filter((a) => a.kind !== "secretary" && a.enabled && !a.unsupported && decisions.wanted.has(a.key) && (!asleep(a) || (!decisions.sleepEnabled && !held(a))) && !running(a));
   if (!down.length) return null;
   const next = { wanted: new Set(decisions.wanted), sleeping: new Set(decisions.sleeping), sleepEnabled: decisions.sleepEnabled };
   if (next.sleepEnabled) {
     for (const agent of down) next.sleeping.add(agent.key);
     return { decisions: next, notice: { key: "ps.startup.sleep_on", params: { count: down.length } }, log: `после запуска службы оставлены спящими: ${down.map((a) => a.key).join(", ")}` };
   }
-  if (down.length <= STARTUP_LIMIT) return null;
+  const raised = down.slice(0, STARTUP_LIMIT);
   const rest = down.slice(STARTUP_LIMIT);
-  for (const agent of rest) next.wanted.delete(agent.key);
+  for (const agent of raised) next.sleeping.delete(agent.key);
+  for (const agent of rest) next.sleeping.add(agent.key);
+  if (!rest.length) return raised.some(asleep) ? { decisions: next, notice: null, log: `сон выключен: после запуска службы поднимаются: ${raised.map((a) => a.key).join(", ")}` } : null;
   return { decisions: next, notice: { key: "registry.service.boot_limit", params: { raised: STARTUP_LIMIT, total: down.length } },
     log: `сон выключен: после запуска службы не подняты (предел ${STARTUP_LIMIT}): ${rest.map((a) => a.key).join(", ")}` };
 }

@@ -105,6 +105,7 @@ test("PowerShell: супервизор даёт ровно те же строк�
     // Настоящие функции супервизора; подменены только запуск процесса, поиск wt и node и файлы лаунчеров.
     writeFileSync(script, `\uFEFF$ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+. '${q(join(repo, "panel", "node-call.ps1"))}'
 . '${q(join(repo, "panel", "supervisor-launch.ps1"))}'
 $f = [IO.File]::ReadAllText('${q(fixturePath)}', [Text.Encoding]::UTF8) | ConvertFrom-Json
 $claudeLauncher = $f.root + '\\agents\\claude\\launch.ps1'

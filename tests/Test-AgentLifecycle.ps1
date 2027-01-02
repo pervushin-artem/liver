@@ -73,6 +73,30 @@ try {
     Assert-True 'через 90 с — новая попытка' ($script:starts -eq 2)
     Assert-True 'тот же отказ второй раз не объявляется' (-not $third) $third
 
+    # Лежащего задание ждёт: срок — на ввод живому, предел ожидания — конец хранения задания.
+    $item = $script:schedulePending['C:\x\sched|job']
+    $item.Since = (Get-Date).AddHours(-3); $item.LaunchedAt = Get-Date
+    Assert-True 'три часа не поднимается — задание ждёт' (-not (Invoke-ScheduleDelivery @($down)) -and $script:schedulePending.Count -eq 1)
+    $item.Job.ExpiresAt = (Get-Date).AddMinutes(1).ToUniversalTime().ToString('o')
+    $null = Invoke-ScheduleDelivery @($down)
+    Assert-True 'до конца хранения — тоже' ($script:schedulePending.Count -eq 1)
+    $item.Job.ExpiresAt = (Get-Date).AddMinutes(-1).ToUniversalTime().ToString('o')
+    $said = Invoke-ScheduleDelivery @($down)
+    Assert-True 'срок хранения вышел — снято вслух' ($script:schedulePending.Count -eq 0 -and $said -eq (Get-PanelText 'ps.notice.schedule.expired' @{ bot = 'sched' })) $said
+
+    Write-Host 'Упавшего к заданию поднимают с выдержкой правил перезапуска:' -ForegroundColor Cyan
+    function global:Start-AgentFromRow($Row, [switch]$Unattended) { $script:starts++ }
+    $script:starts = 0
+    $entry = New-RaiseEntry (Get-Date).AddMinutes(-3); $entry.Restarts = @((Get-Date).AddMinutes(-4))
+    $script:pendingWake = @{ NextAt = [DateTime]::MinValue; Tried = @{ 'C:\x\sched' = $entry } }
+    $script:schedulePending = @{ 'C:\x\sched|job' = @{ Dir = 'C:\x\sched'; Job = @{ Text = 'x'; Key = 'job' }; Since = (Get-Date); LaunchedAt = $null; StartFailed = $false } }
+    $said = Invoke-ScheduleDelivery @($down)
+    Assert-True 'рано — не поднят, не отказ' ($script:starts -eq 0 -and -not $said) $said
+    $entry.DownSince = (Get-Date).AddMinutes(-6); $script:schedulePending['C:\x\sched|job'].LaunchedAt = $null
+    $said = Invoke-ScheduleDelivery @($down)
+    Assert-True 'выдержка вышла — поднят, попытка в общем счёте' ($script:starts -eq 1 -and @($entry.Restarts).Count -eq 2 -and $said -eq (Get-PanelText 'ps.notice.schedule.starting' @{ bot = 'sched' })) $said
+    $script:pendingWake = $null
+
     Write-Host 'Замок занят — прежний лаунчер ещё убирает:' -ForegroundColor Cyan
     $script:unattended = $false
     function global:Start-AgentFromRow($Row, [switch]$Unattended) { $script:starts++; $script:unattended = [bool]$Unattended; throw (New-AgentLockedError 'замок занят') }
@@ -672,7 +696,35 @@ try {
     Assert-True 'работы больше нет — счёт забыт' (-not $script:pendingWake.Tried.ContainsKey('C:\x\a'))
     # Новое сообщение: кого не поднимали — сразу, сдавшегося — с выдержкой и в тот же счёт.
     $script:raised = @(); $script:pendingWake.Tried = @{}
-    Assert-True 'счёта нет — сразу' ((Start-AgentForMessage (New-DownRow 'a') $t0) -eq $true -and $script:raised.Count -eq 1 -and $script:pendingWake.Tried.Count -eq 0)
+    Assert-True 'счёта нет — сразу, и счёт начат' ((Start-AgentForMessage (New-DownRow 'a') $t0) -eq $true -and $script:raised.Count -eq 1 -and @($script:pendingWake.Tried['C:\x\a'].Restarts).Count -eq 1)
+    # Падает на каждом сообщении, а принятой работы нет: сообщение ждёт в Telegram, проба — раз в минуту.
+    $raisedAt = @(0); $gaveUpAt = @(); $byWork = 0
+    foreach ($minute in 1..60) {
+        if (Invoke-WakeLook @(New-DownRow 'a') $t0.AddMinutes($minute)) { $byWork++ }
+        if ($script:wakeSaid -eq (Get-PanelText 'registry.service.notice.gave_up' @{ name = 'a'; count = 3 })) { $gaveUpAt += $minute }
+        if (Start-AgentForMessage (New-DownRow 'a') $t0.AddMinutes($minute)) { $raisedAt += $minute }
+    }
+    Assert-True 'те же выдержки и предел, что у принятой работы; дальше — раз в 15 минут' (($raisedAt -join ',') -eq '0,6,22,38,54') ($raisedAt -join ',')
+    Assert-True 'сдались — сказано один раз; без сообщения не поднимает никто' (($gaveUpAt -join ',') -eq '23' -and $byWork -eq 0) ($gaveUpAt -join ',')
+    $script:pendingWake.Tried = @{}
+    $null = Start-AgentForMessage (New-DownRow 'a') $t0
+    $null = Invoke-WakeLook @(New-DownRow 'a') $t0.AddMinutes(1)
+    $crashed = Get-RaiseStateCode $script:pendingWake.Tried 'C:\x\a'
+    $null = Invoke-WakeLook @(New-DownRow 'a') $t0.AddMinutes(61)
+    Assert-True 'упал один раз: «упал», через час без подъёмов забыто' ($crashed -eq 'crashed' -and $script:pendingWake.Tried.Count -eq 0) $crashed
+    $null = Start-AgentForMessage (New-DownRow 'a') $t0
+    foreach ($minute in 1, 15) { $null = Invoke-WakeLook @($alive) $t0.AddMinutes($minute) }
+    Assert-True 'проработал меньше положенного — счёт помнится' $script:pendingWake.Tried.ContainsKey('C:\x\a')
+    $null = Invoke-WakeLook @($alive) $t0.AddMinutes(16)
+    Assert-True 'проработал 15 минут — забыт: его остановка позже не «упал»' ($script:pendingWake.Tried.Count -eq 0)
+    $null = Start-AgentForMessage (New-DownRow 'a') $t0
+    Reset-AgentRaises (New-DownRow 'a')
+    $null = Invoke-WakeLook @(New-DownRow 'a') $t0.AddMinutes(5)
+    Assert-True 'погашенный панелью (сон, пауза) — спит, а не упал' ($script:pendingWake.Tried.Count -eq 0)
+    $refused = New-DownRow 'a' 'access-blocked'; $failure = ''
+    try { $null = Start-AgentForMessage $refused $t0 } catch { $failure = $_.Exception.Message }
+    Assert-True 'отказ до запуска — с причиной и не попытка' ($failure -eq (Get-PanelText 'ps.start.access_blocked' @{ bot = 'a' }) -and $script:pendingWake.Tried.Count -eq 0) $failure
+    $script:raised = @()
     $entry = New-RaiseEntry $t0
     $entry.GaveUpAt = $t0; $script:pendingWake.Tried['C:\x\a'] = $entry; $script:raised = @()
     Assert-True 'сдавшийся: рано — не поднят, попытка не потрачена' ((Start-AgentForMessage (New-DownRow 'a') $t0.AddMinutes(14)) -eq $false -and $script:raised.Count -eq 0 -and $entry.Retries -eq 0)
@@ -718,15 +770,23 @@ try {
     $clock.Restart()
     $answer = Invoke-Node @($slowScript, 'hang') 2
     Assert-True 'код выхода: завис — его нет, ошибка — с выводом' ($null -eq $answer.Code -and $clock.Elapsed.TotalSeconds -lt 20 -and (Invoke-Node @($slowScript, 'fail')).Code -eq 3 -and @((Invoke-Node @($slowScript, 'fail')).Lines)[0] -eq 'x')
+    # Лаунчеры агентов: тот же срок, а окружение — своё, с токеном агента.
+    $clock.Restart()
+    $answer = Invoke-LauncherNode @($slowScript, 'hang') 2
+    Assert-True 'лаунчер: завис — снят по сроку' ($null -eq $answer.Code -and $clock.Elapsed.TotalSeconds -lt 20)
+    $savedToken = $env:TELEGRAM_BOT_TOKEN
+    try { $env:TELEGRAM_BOT_TOKEN = '1:own'; $answer = Invoke-LauncherNode @('-e', "console.log(process.env.TELEGRAM_BOT_TOKEN); console.error('в stderr')") }
+    finally { $env:TELEGRAM_BOT_TOKEN = $savedToken }
+    Assert-True 'лаунчер: ответ, stderr и своё окружение' ($answer.Code -eq 0 -and $answer.Lines[0] -eq '1:own' -and $answer.Errors[0] -eq 'в stderr') ($answer | ConvertTo-Json -Compress)
     $jsonScript = Join-Path $root 'json.mjs'
     [IO.File]::WriteAllText($jsonScript, "import { readFileSync, writeFileSync } from 'node:fs'; const arg = (name) => process.argv[process.argv.indexOf(name) + 1]; if (process.argv[2] === 'hang') setInterval(() => {}, 1000); else if (process.argv[2] === 'echo') writeFileSync(arg('--json-out'), JSON.stringify({ got: JSON.parse(readFileSync(arg('--input'), 'utf8')).text, error: 'e' })), process.exitCode = 1;", (New-Object Text.UTF8Encoding $false))
     $text = 'Кириллица "в кавычках" & | %PATH%'
     $answer = Invoke-NodeJson @($jsonScript, 'echo') @{ text = $text }
     Assert-True 'ответ файлом — и при коде ошибки, текст дошёл ровно' ($answer.got -ceq $text -and $answer.error -eq 'e') ($answer | ConvertTo-Json -Compress)
     Assert-True 'ответа нет или завис — пусто' ($null -eq (Invoke-NodeJson @($jsonScript, 'silent')) -and $null -eq (Invoke-NodeJson @($jsonScript, 'hang') $null 2))
-    $tree = Get-SupervisorAst $repoRoot
-    $bare = @($tree.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -in @('node', 'node.exe') }, $true) | ForEach-Object { $_.Extent.Text })
-    Assert-True 'цикл не зовёт node без срока' ($bare.Count -eq 0) ($bare -join '; ')
+    $trees = @(Get-SupervisorAst $repoRoot) + @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'panel'), (Join-Path $repoRoot 'agents') -Recurse -Filter '*.ps1' | ForEach-Object { [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$null) })
+    $bare = @($trees | ForEach-Object { $_.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -in @('node', 'node.exe') }, $true) } | ForEach-Object { $_.Extent.Text } | Where-Object { $_ -ne 'node $bridge' })   # мост — сам агент: работает, пока его не остановят
+    Assert-True 'ни цикл, ни лаунчеры не зовут node без срока' ($bare.Count -eq 0) ($bare -join '; ')
 
     Write-Host 'Дела тика — по строкам последнего прохода:' -ForegroundColor Cyan
     $script:duties = @()

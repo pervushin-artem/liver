@@ -36,7 +36,7 @@ $script:calls = @()
 $script:exitOnRequest = @{}
 $script:stubborn = @{}
 $script:intents = @()
-function Set-AgentOperatorIntent($Row, [bool]$Stopped) { $script:intents += [string]$Row.Бот }
+function Set-AgentOperatorIntent($Row, [bool]$Stopped) { $script:intents += [string]$Row.Бот; if (-not $Stopped) { $script:lateStops.Remove([string]$Row.Key) } }
 function Stop-AgentFromRow($Row, [switch]$Drain, [switch]$NoWait, [switch]$Kill) {
     $script:calls += ('{0}:{1}' -f $Row.Бот, $(if ($Kill) { 'kill' } elseif ($NoWait) { 'ask' } else { 'stop' }))
     if ($script:stubborn[$Row.Бот]) { return }
@@ -90,6 +90,22 @@ try {
     $late.ProcessId = $lateProcess.Id; $late.StateCode = 'idle'
     Stop-LateStarts
     Assert-True 'встал — остановлен' ($lateProcess.HasExited -and $script:lateStops.Count -eq 0)
+    # Тот же агент, но лаунчер открыл сам человек: в своём окне или позже, чем открылась бы прежняя вкладка.
+    function Get-ProcessSnapshot { return [pscustomobject]@{ ById = @{} } }
+    function Get-AgentHolderProcess($Snapshot, [string]$StateDir) { return $script:lateHolder }
+    $panelLine = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\app\agents\claude\launch.ps1" -AgentId late'
+    foreach ($case in @(@('вкладка прежнего запуска', $panelLine, 3, $true), @('команда в своём окне', 'powershell.exe', -600, $false), @('лаунчер открыт через полминуты', $panelLine, 30, $false))) {
+        $name, $line, $openedAfter, $stopped = $case
+        $script:intents = @(); $script:lateStops = @{}
+        Add-LateStop $late
+        $script:lateHolder = [pscustomobject]@{ Name = 'powershell.exe'; CommandLine = $line; CreationDate = $script:lateStops['claude:late'].At.AddSeconds($openedAfter) }
+        $lateProcess = Start-FakeAgent
+        $procs += $lateProcess
+        $late.ProcessId = $lateProcess.Id
+        Stop-LateStarts
+        Assert-True ('{0} — {1}' -f $name, $(if ($stopped) { 'остановлен' } else { 'работает дальше' })) ($lateProcess.HasExited -eq $stopped -and $script:lateStops.Count -eq 0 -and $script:intents.Count -eq 1)
+    }
+    . (Get-RealFunction 'Get-ProcessSnapshot', 'Get-AgentHolderProcess')
     $late.ProcessId = 0; $late.StateCode = 'sleeping'; $script:launchRequestedAt = @{}
     Assert-True 'не поднимается — помнить нечего' (-not (Stop-RisingAgent $late) -and $script:lateStops.Count -eq 0)
 
