@@ -38,7 +38,7 @@
   "desktop.error.login_rejected": "The panel does not accept the sign-in: right after signing in it asks to sign in again.",
   "desktop.link.timeout": "the panel did not respond in time",
   "desktop.link.no_url": "open.mjs exited with code {code} and gave no sign-in link",
-  "open.foreign_port": "Something other than this panel answers on port {port}: another program, or a Liver started before its settings were created anew. The secret was not sent to it. Restart the computer; if that does not help, change \"port\" in the web panel settings.",
+  "open.foreign_port": "Something other than this panel answers on port {port}: another program, or an earlier Liver still running with the old settings. Restart the computer: that ends the earlier Liver. If this comes back, another program is using the port: close it, or put a different number in \"port\" in the file {path}.",
   "open.settings_corrupt": "The web panel settings file is damaged. It is set aside here: {aside}. The settings are being created anew, the panel port is {port}.",
   "open.settings_returned": "The new web panel settings could not be written; the previous file is back in place: {path}.",
   "open.data_unavailable": "No access to the panel data: {path} ({code}). The folder may not be accessible, another program may be using it, or the disk may be full. Fix this and open Liver again.",

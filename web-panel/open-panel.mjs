@@ -27,7 +27,7 @@ import { closeDesktopApp, desktopAppPids, electronBinary } from "../install/inst
 import { openUrl as openAddress } from "../console-core/platform/open-url.mjs";
 import { desktopAppEnv, nodeChildEnv } from "../console-core/platform/programs.mjs";
 import { launchAuthorization, newNonce, sign, signatureMatches } from "./auth.mjs";
-import { readPanelSettings } from "./settings.mjs";
+import { panelSettingsPath, readPanelSettings } from "./settings.mjs";
 import { unfinishedMove, unfinishedMoveError } from "../console-core/move-pending.mjs";
 import { activeStopMark, clearStopMark } from "../console-core/panel-stop-mark.mjs";
 import { relaunchThroughTask } from "../console-core/elevation.mjs";
@@ -72,7 +72,7 @@ export async function openPanel({
 } = {}) {
   const base = `http://127.0.0.1:${settings.port}`;
   const tr = panelTranslator(env);
-  const foreign = () => new Error(tr("open.foreign_port", { port: settings.port }));
+  const foreign = () => new Error(tr("open.foreign_port", { port: settings.port, path: panelSettingsPath(env) }));
 
   let state = await probe(base, settings.secret, fetchImpl);
   if (state === "foreign") throw foreign();
