@@ -11,10 +11,12 @@ import {
   fingerprintTelegramEffect,
   fingerprintTelegramPayload,
   TelegramFileReceiptStore,
+} from "../codex-bridge/telegram-receipt-store.mjs";
+import {
   TelegramReceiptCollisionError,
   TelegramReceiptLockTimeoutError,
   TelegramReceiptStateError,
-} from "../codex-bridge/telegram-receipt-store.mjs";
+} from "../codex-bridge/telegram-receipt-common.mjs";
 import { DEFAULT_LOCK_TIMEOUT_MS, LOCK_STALE_MS } from "../codex-bridge/telegram-receipt-lock.mjs";
 
 let passed = 0;

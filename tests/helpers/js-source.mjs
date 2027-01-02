@@ -4,8 +4,9 @@
 /**
  * Текст JS, где содержимое комментариев, регулярных выражений и (если strings) строк
  * заменено пробелами той же длины: имя внутри строки — не вызов, переводы строк на месте.
+ * comments — сюда складываются сами комментарии.
  */
-export function codeOnly(text, { strings = true } = {}) {
+export function codeOnly(text, { strings = true, comments = [] } = {}) {
   const out = text.split("");
   const blank = (a, b) => { for (let k = a; k < b; k++) if (out[k] !== "\n" && out[k] !== "\r") out[k] = " "; };
   const n = text.length;
@@ -25,8 +26,8 @@ export function codeOnly(text, { strings = true } = {}) {
   };
   while (i < n) {
     const c = text[i];
-    if (c === "/" && text[i + 1] === "/") { const e = text.indexOf("\n", i); const end = e < 0 ? n : e; blank(i, end); i = end; continue; }
-    if (c === "/" && text[i + 1] === "*") { const e = text.indexOf("*/", i + 2); const end = e < 0 ? n : e + 2; blank(i, end); i = end; continue; }
+    if (c === "/" && text[i + 1] === "/") { const e = text.indexOf("\n", i); const end = e < 0 ? n : e; comments.push(text.slice(i, end)); blank(i, end); i = end; continue; }
+    if (c === "/" && text[i + 1] === "*") { const e = text.indexOf("*/", i + 2); const end = e < 0 ? n : e + 2; comments.push(text.slice(i, end)); blank(i, end); i = end; continue; }
     if (c === '"' || c === "'") {
       let j = i + 1;
       while (j < n && text[j] !== c && text[j] !== "\n") j += text[j] === "\\" ? 2 : 1;

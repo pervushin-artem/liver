@@ -826,6 +826,9 @@ const TEST_ONLY_EXPORTS = new Map(Object.entries({
 const EXPORT_LIST_RE = /^export\s*\{[^}]*\}(?:\s*from\s*["'][^"']+["'])?;?/gm;
 const EXPORT_RE = /^export\s+(?:async\s+)?(?:function\*?|const|let|class)\s+([\w$]+)/gm;
 
+/** Сценарии GitHub Actions (.yml) тоже зовут модули: их шаги — код вида node -e. */
+const workflowFiles = () => readdirSync(join(root, ".github", "workflows")).map((name) => `.github/workflows/${name}`);
+
 /** Экспорты без потребителей: sources — Map «файл продукта → текст». Возвращает «файл имя». */
 export function deadExports(sources) {
   const words = new Map(); // файл → Map «имя → сколько раз»; перечни export { … } — не потребители
@@ -842,8 +845,7 @@ export function deadExports(sources) {
 }
 
 test("экспорт без потребителей в продукте — удалить вместе с тестом на него; нужные тестам — списком с причиной", () => {
-  const workflows = readdirSync(join(root, ".github", "workflows")).map((name) => `.github/workflows/${name}`);
-  const files = [...productFiles((f) => /\.(mjs|js|cjs|ps1|psm1|cmd|sh|html|iss)$/.test(f) && !VENDORED(f)), ...workflows];
+  const files = [...productFiles((f) => /\.(mjs|js|cjs|ps1|psm1|cmd|sh|html|iss)$/.test(f) && !VENDORED(f)), ...workflowFiles()];
   const dead = deadExports(new Map(files.map((f) => [f, source(f)])));
   assert.deepEqual(dead.filter((entry) => !TEST_ONLY_EXPORTS.has(entry)), [], "мёртвый экспорт (docs/ЭТАЛОН-КОДА.md, «Размер и форма модулей»)");
   assert.deepEqual([...TEST_ONLY_EXPORTS.keys()].filter((entry) => !dead.includes(entry)), [], "исключение больше не нужно — убрать строку");
@@ -860,9 +862,6 @@ test("экспорт без потребителей в продукте — у�
 // Сверяются имена, как и выше: совпало с чужим — пропускается, нужное лишним не назовут. Старые —
 // числом на файл, только уменьшаются.
 const EXTRA_EXPORTS = new Map(Object.entries({
-  "codex-bridge/state-safety.mjs": 1,
-  "codex-bridge/telegram-file-reply.mjs": 4,
-  "codex-bridge/telegram-receipt-store.mjs": 4,
   "console-core/service/fleet.mjs": 1,
   "console-core/service/service.mjs": 2,
   "console-core/service/sleep.mjs": 1,
@@ -889,7 +888,9 @@ export function extraExports(product, tests = new Map()) {
 
 test("лишний экспорт — убрать слово export или повтор чужого имени; старые — храповиком", () => {
   const files = (pick) => new Map(repoFiles(pick).filter((f) => !VENDORED(f)).map((f) => [f, source(f)]));
-  const extra = extraExports(files((f) => /\.(mjs|js|cjs|ps1|psm1|cmd|sh|html|iss|rs)$/.test(f) && !f.startsWith("tests/")), files((f) => /^tests\/.+\.(mjs|js|cjs|ps1)$/.test(f)));
+  const product = files((f) => /\.(mjs|js|cjs|ps1|psm1|cmd|sh|html|iss|rs)$/.test(f) && !f.startsWith("tests/"));
+  for (const f of workflowFiles()) product.set(f, source(f));
+  const extra = extraExports(product, files((f) => /^tests\/.+\.(mjs|js|cjs|ps1)$/.test(f)));
   const found = new Map();
   for (const entry of extra) { const file = entry.split(" ")[0]; found.set(file, (found.get(file) ?? 0) + 1); }
   const { grew, stale } = ratchet(found, EXTRA_EXPORTS);
@@ -908,15 +909,20 @@ test("лишний экспорт — убрать слово export или по
 // --- 13. дневник в комментариях -----------------------------------------------------------------
 //
 // «Комментарий — о коде, какой он сейчас»: когда, кто и почему правил — в git. Признак дневника —
-// полная дата в комментарии (ДД.ММ.ГГГГ, ГГГГ-ММ-ДД); момент с часом (2026-09-03T04:30) — пример
-// формата, не дневник. Дата без года неотличима от номера версии, имена и «раньше было» — ревью.
-const DIARY_DATE = /(?<![\d.])(?:\d{1,2}\.\d{2}\.20\d\d|20\d\d-\d\d-\d\d)(?![\dT]|\.\d)/;
-const COMMENT_PART = /(?:^|\s)(?:\/\/|#)\s.*|^\s*\/?\*.*/;
+// полная дата в комментарии (ДД.ММ.ГГГГ, ГГГГ-ММ-ДД). Не дневник: момент с часом (2026-09-03T04:30
+// или через пробел), часть имени файла и версия протокола. Дата без года неотличима от номера
+// версии, имена и «раньше было» — ревью.
+const DIARY_DATE = /(?<![\w.-])(?<!version[\s:"'`]{1,3})(?:\d{1,2}\.\d{2}\.20\d\d|20\d\d-\d\d-\d\d)(?![\w-]|\.\w|\s\d{1,2}:\d\d)/;
+// PowerShell и Rust: # и <# #>, // и /* */ (в PowerShell — внутри вложенного C#).
+const PS_COMMENT = /<#[\s\S]*?#>|(?:^|\s)#.*|(?:^|[\s;{}(),])\/\/.*|\/\*[\s\S]*?\*\//gm;
+const RUST_COMMENT = /(?:^|[\s;{}(),])\/\/.*|\/\*[\s\S]*?\*\//gm;
 const DIARY_DATES = new Map(Object.entries({
+  // Текст модуля вшивается в Telegram-плагин: правка комментария сменила бы вставку у всех.
+  "console-core/telegram-content.mjs": 1,
   // Дата — пример формата или условие проверки: перевод часов, пропущенный день, день недели.
   "codex-bridge/schedule-runner.mjs": 1,
   "panel/agent-panel-timers.ps1": 1,
-  "tests/test-cron-schedule.mjs": 2,
+  "tests/test-cron-schedule.mjs": 1,
   "tests/test-timer-words.mjs": 1,
   "tests/test-usage-limit.mjs": 1,
   "tests/test-web-dash.mjs": 1,
@@ -930,15 +936,31 @@ const DIARY_DATES = new Map(Object.entries({
   "panel/wake-agent.ps1": 2,
 }));
 
-export const diaryDates = (text) => text.split("\n").filter((line) => DIARY_DATE.test(COMMENT_PART.exec(line)?.[0] ?? "")).length;
+/** Комментарии файла одним текстом. В JS — разбором: «//» в строке или шаблоне — не комментарий. */
+function commentsOf(file, text) {
+  if (isPs(file) || isRust(file)) return (text.match(isPs(file) ? PS_COMMENT : RUST_COMMENT) ?? []).join("\n");
+  const comments = [];
+  codeOnly(text, { comments });
+  return comments.join("\n");
+}
+/** Сколько строк комментариев с датой. */
+export const diaryDates = (file, text) => commentsOf(file, text).split("\n").filter((line) => DIARY_DATE.test(line)).length;
 
 test("дата правки или замера в комментарии — в git, а не в коде; старые — храповиком", () => {
   const files = repoFiles((f) => (isJs(f) || isPs(f) || isRust(f)) && !VENDORED(f));
-  const found = new Map(files.map((f) => [f, diaryDates(source(f))]).filter(([, n]) => n));
+  const found = new Map(files.map((f) => [f, diaryDates(f, source(f))]).filter(([, n]) => n));
   const { grew, stale } = ratchet(found, DIARY_DATES);
   assert.deepEqual(grew, [], "дата в комментарии: оставить причину и число замера, дату убрать (docs/ЭТАЛОН-КОДА.md)");
   assert.deepEqual(stale, [], "дат стало меньше — поправить число в DIARY_DATES");
-  const day = "30.11." + "2026";
-  assert.equal(diaryDates(`// так решено ${day}\n * (${day}, проверка)\n  x(); // с ${day}\n# замер 2026-11-${"30"}`), 4);
-  assert.equal(diaryDates(`const at = "${day}";\n// вид 2026-09-03T04:30:00Z, версия 1.11.2026.4\n// Ubuntu 22.04, срок «31.10 15:00»`), 0);
+  const day = "30.11.2026";
+  const iso = "2026-11-30";
+  for (const text of [`// решено ${day}`, `//${day}`, `/// ${iso}`, `/* (${day}) */`, `x(); /* ${iso} */`, `/**\n * проверка ${day}\n */`, `const u = "https://a/b"; // с ${day}`]) {
+    assert.equal(diaryDates("a.mjs", text), 1, text);
+    if (!text.includes("https")) assert.equal(diaryDates("a.rs", text), 1, `rs: ${text}`);
+  }
+  for (const text of [`# замер ${day}`, `#${iso}`, `<#\nрешено\n${day}\n#>`, `$x = 1 <# ${iso} #>`, `  // ${day} в C#`]) assert.equal(diaryDates("a.ps1", text), 1, text);
+  for (const text of [
+    `const at = "${day}"; const s = "// ${day}";`, `// вид ${iso}T04:30:00Z, версия 1.11.2026.4`, `// журнал chat-${iso}.jsonl и ${iso}.log`,
+    "// anthropic-version 2023-06-01", "// anthropic-version: 2023-06-01", `// срок «${day} 18:00», «${iso} 17:05»`, "// Ubuntu 22.04, срок «31.10 15:00»",
+  ]) assert.equal(diaryDates("a.mjs", text), 0, text);
 });

@@ -3,9 +3,8 @@ import {
   deliverPendingFiles,
   executeTelegramFileReply,
   TELEGRAM_FILE_REPLY_TOOL,
-  telegramDeliveryMayBeUncertain,
-  telegramReplyMessageId,
 } from "../codex-bridge/telegram-file-reply.mjs";
+import { telegramDeliveryMayBeUncertain, telegramReplyMessageId } from "../codex-bridge/telegram-file-reply-common.mjs";
 // Как мост подключает инструмент (корень и модули) — проверки по тексту; поведение — исполнением ниже.
 import { bridgeSource } from "./helpers/bridge-source.mjs";
 

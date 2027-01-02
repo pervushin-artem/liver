@@ -21,7 +21,7 @@ registerHooks({
   },
 });
 const { createTelegramOutbound } = await import("../codex-bridge/telegram-outbound.mjs");
-const { telegramDeliveryMayBeUncertain } = await import("../codex-bridge/telegram-file-reply.mjs");
+const { telegramDeliveryMayBeUncertain } = await import("../codex-bridge/telegram-file-reply-common.mjs");
 const { createBridgeTelegramApi } = await import("../codex-bridge/telegram-client.mjs");
 
 // Куда писать можно — список доступа (assertOutbound моста, общий для всего исходящего).

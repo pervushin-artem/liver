@@ -58,9 +58,6 @@ function isLink(path) {
   try { return lstatSync(path).isSymbolicLink(); } catch { return false; }
 }
 
-// Команда «создать папку» полным путём — console-core/platform/shell.mjs; здесь — для прежних импортов.
-export { makeDirCommand };
-
 /**
  * Под песочницей запись в protectedDir не проходит, а в writableDir проходит. Второе —
  * контроль: иначе «не записалось» могло бы значить, что команды вообще не исполняются.

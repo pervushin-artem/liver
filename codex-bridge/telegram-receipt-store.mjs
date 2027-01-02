@@ -14,12 +14,7 @@ import {
 } from "./telegram-receipt-common.mjs";
 import { DEFAULT_LOCK_POLL_MS, DEFAULT_LOCK_TIMEOUT_MS, enqueueFile, receiptOwnerIsAlive } from "./telegram-receipt-lock.mjs";
 
-// Ошибки и общее — telegram-receipt-common.mjs, межпроцессный замок — telegram-receipt-lock.mjs;
-// снаружи их по-прежнему берут отсюда.
-export {
-  TelegramReceiptCollisionError, TelegramReceiptLockTimeoutError, TelegramReceiptStateError,
-  TelegramReceiptStoreCorruptError,
-} from "./telegram-receipt-common.mjs";
+// Ошибки и общее — telegram-receipt-common.mjs, межпроцессный замок — telegram-receipt-lock.mjs.
 
 export const TELEGRAM_RECEIPT_STATES = Object.freeze({
   RESERVED: "reserved",

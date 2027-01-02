@@ -3,11 +3,10 @@ import { mkdtemp } from "node:fs/promises";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { ALBUM_MAX_ITEMS, isAlbumPhoto } from "../codex-bridge/telegram-file-reply-common.mjs";
 import {
-  ALBUM_MAX_ITEMS,
   deliverPendingFiles,
   executeTelegramAlbumReply,
-  isAlbumPhoto,
   TELEGRAM_ALBUM_REPLY_TOOL,
 } from "../codex-bridge/telegram-file-reply.mjs";
 import { TelegramFileReceiptStore } from "../codex-bridge/telegram-receipt-store.mjs";

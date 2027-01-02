@@ -10,7 +10,8 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { TelegramFileReceiptStore, TelegramReceiptLockTimeoutError } from "../codex-bridge/telegram-receipt-store.mjs";
+import { TelegramFileReceiptStore } from "../codex-bridge/telegram-receipt-store.mjs";
+import { TelegramReceiptLockTimeoutError } from "../codex-bridge/telegram-receipt-common.mjs";
 import { beginEnrollment, confirmEnrollment } from "../console-core/guard.mjs";
 import { withStoreLock } from "../console-core/timers.mjs";
 
