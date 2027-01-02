@@ -8,12 +8,12 @@
 // - держатель до проверки не шлёт ничего, кроме своего nonce;
 // - клиент доказывает знание ключа подписью над nonce держателя, держатель — подписью над
 //   nonce клиента; назначение («holder»/«client») входит в подпись, так что ответ одной
-//   стороны не годится за другую (та же схема, что web-panel/auth.mjs);
+//   стороны не годится за другую (signature.mjs; та же схема, что web-panel/auth.mjs);
 // - клиент не принимает от держателя ничего, пока тот не докажет ключ; подпись клиента
 //   годится только для «client» и только к одному nonce, а занять имя канала, пока держатель
 //   жив, нельзя (первый экземпляр канала — exclusive).
 
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 
 export const PROTOCOL = 1;
 export { lineReader } from "./json-lines.mjs";
@@ -36,18 +36,7 @@ export function consoleSize(cols, rows) {
   return { cols: c, rows: Math.max(CONSOLE_MIN_ROWS, r) };
 }
 
-export const newNonce = () => randomBytes(18).toString("base64url");
 export const newKey = () => randomBytes(32).toString("base64url");
-
-export function sign(key, purpose, ...parts) {
-  return createHmac("sha256", String(key)).update([purpose, ...parts.map(String)].join("\n")).digest("base64url");
-}
-
-export function matches(expected, actual) {
-  const x = Buffer.from(String(expected ?? ""));
-  const y = Buffer.from(String(actual ?? ""));
-  return x.length === y.length && x.length > 0 && timingSafeEqual(x, y);
-}
 
 /** Отправить сообщение строкой JSON; возвращает её длину (0 — канал уже закрыт). */
 export function send(socket, message) {

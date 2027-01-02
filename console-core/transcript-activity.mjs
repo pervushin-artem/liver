@@ -18,6 +18,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { isTransientFsError } from "./fsutil.mjs";
+import { isSessionId } from "./id-rules.mjs";
 import { isMain } from "./platform/is-main.mjs";
 import { limitActive, parseUsageLimit } from "./usage-limit.mjs";
 
@@ -185,7 +186,7 @@ export function tailLines(path, { maxBytes, maxLines }) {
   const file = openTranscript(path);
   try {
     const from = Math.max(0, file.size - maxBytes);
-    const lines = file.read(from, file.size).toString("utf8").split("\n");
+    const lines = file.read(from, file.size).toString("utf8").split(/\r?\n/);
     return (from > 0 && lines.length > 1 ? lines.slice(1) : lines).filter((line) => line.trim()).slice(-maxLines);
   } finally { file.close(); }
 }
@@ -194,11 +195,10 @@ export function tailLines(path, { maxBytes, maxLines }) {
 const projectFolders = (projectsRoot) => (existsSync(projectsRoot) ? readdirSync(projectsRoot, { withFileTypes: true }) : [])
   .filter((entry) => entry.isDirectory() || entry.isSymbolicLink()).map((entry) => join(projectsRoot, entry.name));
 
-const SESSION_ID = /^[0-9a-f-]{36}$/i;
 
 /** Все файлы сессии: projects/<папка проекта>/<id>.jsonl; имя папки не вычисляем — ищем. */
 export function transcriptCopies(projectsRoot, sessionId) {
-  if (!SESSION_ID.test(String(sessionId ?? ""))) return [];
+  if (!isSessionId(sessionId)) return [];
   return projectFolders(projectsRoot).map((folder) => join(folder, `${sessionId}.jsonl`)).filter((file) => existsSync(file));
 }
 

@@ -18,23 +18,8 @@ import { ENGINE_ENV } from "../caller.mjs";
 import { TextError, messageOf, translator } from "../i18n.mjs";
 import { ensureModelServer } from "./ensure.mjs";
 import { agentModelOn, controlRequest, issueAgentKey, modelServerStatus, stopModelServer } from "./index.mjs";
-import { pathToFileURL } from "node:url";
-import { resolve } from "node:path";
-
+import { parseArgs } from "../cli-args.mjs";
 import { isMain } from "../platform/is-main.mjs";
-function parseArgs(argv) {
-  const positional = [];
-  const options = {};
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a.startsWith("--")) {
-      const next = argv[i + 1];
-      if (next === undefined || next.startsWith("--")) options[a.slice(2)] = true;
-      else { options[a.slice(2)] = next; i++; }
-    } else positional.push(a);
-  }
-  return { positional, options };
-}
 
 export async function runCli(argv, baseEnv = process.env, { out = (s) => process.stdout.write(s), err = (s) => process.stderr.write(s) } = {}) {
   const { positional, options } = parseArgs(argv);

@@ -13,9 +13,9 @@ import { join } from "node:path";
 import { isClaudeModel } from "./claude-models.mjs";
 import { DEFAULT_CLAUDE_MODEL } from "./config.mjs";
 import { stripBom, writeFileAtomic } from "./fsutil.mjs";
+import { isSessionId } from "./id-rules.mjs";
 import { findTranscript } from "./transcript-activity.mjs";
 
-const SESSION_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /** Текст файла; нет файла — пусто. Другая ошибка чтения — наружу: это не «файла нет». */
 function readText(file) {
@@ -47,7 +47,7 @@ export function claudeProjectsRoot(env = process.env) {
 export function resolveClaudeSession(stateDir, { projectsRoot = claudeProjectsRoot(), dryRun = false } = {}) {
   const file = join(stateDir, "session.id");
   const saved = readText(file);
-  if (SESSION_ID.test(saved) && findTranscript(projectsRoot, saved)) return { sessionId: saved, resume: true, args: ["--resume", saved] };
+  if (isSessionId(saved) && findTranscript(projectsRoot, saved)) return { sessionId: saved, resume: true, args: ["--resume", saved] };
   const sessionId = randomUUID();
   if (!dryRun) writeFileAtomic(file, sessionId);
   return { sessionId, resume: false, args: ["--session-id", sessionId] };

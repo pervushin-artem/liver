@@ -11,7 +11,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import http from "node:http";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { ENGINES, ENGINE_TABLE, knownEngine } from "../engines.mjs";
@@ -22,6 +22,7 @@ import { isValidId } from "../ids.mjs";
 import { appendLog } from "../log-file.mjs";
 import { consoleHome, runtimeDir } from "../paths.mjs";
 import { isPaused, readPause } from "../pause-state.mjs";
+import { isInside } from "../platform/paths.mjs";
 import { cudaNeedsLibraryPath } from "../platform/programs.mjs";
 import { beatFresh } from "../timers-base.mjs";
 import { pidAlive, processIdentity } from "../platform/processes.mjs";
@@ -68,11 +69,6 @@ export const modelsRoot = (env = process.env, config = null) => (config?.modelsD
 
 export class ModelServerError extends TextError {
   constructor(kind, params = {}) { super(`models.server.error.${kind}`, params); this.kind = kind; }
-}
-
-function isInside(root, path) {
-  const rel = relative(resolve(root), resolve(path));
-  return Boolean(rel) && !rel.startsWith("..") && !rel.split(sep).includes("..") && !isAbsolute(rel);
 }
 
 // --- настройка ----------------------------------------------------------------------------

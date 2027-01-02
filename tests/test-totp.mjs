@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { base32Decode, base32Encode, generateSecret, hotp, matchTotp, otpauthUri, totp } from "../console-core/totp.mjs";
+import { sameSecret } from "../console-core/signature.mjs";
 
 const SHA1_KEY = Buffer.from("12345678901234567890");
 const SHA256_KEY = Buffer.from("12345678901234567890123456789012");
@@ -74,4 +75,9 @@ test("ссылка otpauth: формат Key Uri, секрет и парамет
   assert.equal(uri.searchParams.get("algorithm"), "SHA1");
   assert.equal(uri.searchParams.get("digits"), "6");
   assert.equal(uri.searchParams.get("period"), "30");
+});
+
+test("секреты равны только целиком; пустой и отсутствующий не равны ничему", () => {
+  assert.equal(sameSecret("abc", "abc"), true);
+  for (const [a, b] of [["abc", "abd"], ["abc", "ab"], ["", ""], [undefined, undefined], [null, "null"]]) assert.equal(sameSecret(a, b), false, `${a} ${b}`);
 });

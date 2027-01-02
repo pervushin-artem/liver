@@ -19,6 +19,7 @@ import { basename, dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 
 import { readJsonOptional, readJsonOrDefault, readJsonRequired, readJsonState, writeFileAtomic } from "../console-core/fsutil.mjs";
+import { isSessionId } from "../console-core/id-rules.mjs";
 import { isChatKey } from "../console-core/telegram-gate.mjs";
 
 const OWNED_KEEP = 2000;
@@ -173,7 +174,7 @@ export function createChatStore({ stateDir, consoleHome, agentId, onProblem = ()
   function readSessionId(key) {
     let id = null;
     try { id = readFileSync(paths(key).session, "utf8").trim(); } catch (error) { if (error.code !== "ENOENT") throw error; }
-    return id && /^[0-9a-f-]{36}$/i.test(id) ? id : null;
+    return isSessionId(id) ? id : null;
   }
 
   /** Номер сессии для показа и запретов: не читается — null. */

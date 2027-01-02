@@ -15,27 +15,13 @@
 // - ответ со ссылкой подписан «launch-url»: подменённую ссылку open.mjs не откроет.
 // Назначение входит в подпись, поэтому подпись одного вида не годится за другой.
 
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { newNonce, sign } from "../console-core/signature.mjs";
 
 export const CLOCK_SKEW_MS = 30_000;
 const NONCE_RE = /^[A-Za-z0-9_-]{16,64}$/;
 
-export function newNonce() {
-  return randomBytes(18).toString("base64url");
-}
-
 export function isNonce(value) {
   return NONCE_RE.test(String(value ?? ""));
-}
-
-export function sign(secret, purpose, ...parts) {
-  return createHmac("sha256", String(secret)).update([purpose, ...parts.map(String)].join("\n")).digest("base64url");
-}
-
-export function signatureMatches(expected, actual) {
-  const x = Buffer.from(String(expected ?? ""));
-  const y = Buffer.from(String(actual ?? ""));
-  return x.length === y.length && x.length > 0 && timingSafeEqual(x, y);
 }
 
 /** Заголовок Authorization для запроса ссылки входа. */

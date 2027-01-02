@@ -13,8 +13,9 @@ import { engineOf } from "./engines.mjs";
 import { serviceText } from "./service-text.mjs";
 import {
   CALLBACK_PREFIX, CONFIRM_MS, GROUP_REFUSAL_MS, commandNameOf, commandOwnerOf, commandTargetOf, commandTranslator, commandVerdict,
-  createButtonStore, parseCallback, tokensEqual,
+  createButtonStore, parseCallback,
 } from "./telegram-command-base.mjs";
+import { sameSecret } from "./signature.mjs";
 import { RESTART_FILE, RESTART_RESULT_MS, createRestartCommand } from "./telegram-restart.mjs";
 
 // Настройки агента — отдельным модулем и только при первой такой команде (реестр, каталоги моделей).
@@ -127,7 +128,7 @@ export function createPanelCommands({
     const entry = BY_NAME.get(name);
     const store = stores.get(name);
     const record = store.read();
-    const current = record?.state === "asked" && tokensEqual(record.token, token) && record.chatId === String(msg.chat.id) && record.messageId === Number(msg.message_id);
+    const current = record?.state === "asked" && sameSecret(record.token, token) && record.chatId === String(msg.chat.id) && record.messageId === Number(msg.message_id);
     if (!current || !(now() < record.expiresAt)) {
       // Нажатие, которое Telegram отдал ещё раз новому процессу после перезапуска, — без слов.
       const redelivered = !record && Number(msg.date) * 1000 < now() - confirmMs;

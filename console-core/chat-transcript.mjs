@@ -17,6 +17,7 @@ import { isChatKey } from "./telegram-gate.mjs";
 import { chatsDirOf, knownEngine, routerStatusPath } from "./engines.mjs";
 import { codexSessionRoots, findCodexThreadRollout } from "./agent-status.mjs";
 import { readJsonOrDefault } from "./fsutil.mjs";
+import { isSessionId } from "./id-rules.mjs";
 import { findSessionTranscript } from "./transcript-activity.mjs";
 
 const MAX_ENTRIES = 300;            // записей в одном ответе
@@ -25,7 +26,6 @@ export const STEP_BYTES = 2 * 1024 * 1024; // больше за один опр�
 const TEXT_CHARS = 4000;
 const SHORT_CHARS = 300;
 const THINK_CHARS = 1500;
-const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isCodex = (engine) => knownEngine(engine)?.harness === "codex";
 
 const clip = (text, max) => {
@@ -69,15 +69,15 @@ export function chatSessionId(stateDir, key, { engine } = {}) {
   if (!isChatKey(key)) return null;
   if (isCodex(engine)) {
     const id = readJsonOrDefault(join(chatsDirOf(stateDir, engine, key), "thread.json"))?.threadId;
-    if (SESSION_ID.test(String(id ?? ""))) return String(id).toLowerCase();
+    if (isSessionId(id)) return String(id).toLowerCase();
   }
   try {
     const id = readFileSync(join(chatsDirOf(stateDir, engine, key), "session.id"), "utf8").trim();
-    if (SESSION_ID.test(id)) return id.toLowerCase();
+    if (isSessionId(id)) return id.toLowerCase();
   } catch { /* нет файла — смотрим статус */ }
   const status = readJsonOrDefault(routerStatusPath(stateDir, engine));
   const id = (Array.isArray(status?.chats) ? status.chats : []).find((c) => c?.key === key)?.sessionId;
-  return SESSION_ID.test(String(id ?? "")) ? String(id).toLowerCase() : null;
+  return isSessionId(id) ? String(id).toLowerCase() : null;
 }
 
 /**

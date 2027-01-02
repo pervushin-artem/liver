@@ -8,7 +8,7 @@
 // супервизору файлами-командами. Список состояний и действий — общие файлы
 // agent-states.json и panel-actions.json рядом с этим модулем.
 
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -20,7 +20,7 @@ import { readJsonRequired, writeFileAtomic } from "./fsutil.mjs";
 import { linesFromEnd } from "./log-file.mjs";
 import { pidAlive } from "./platform/processes.mjs";
 import { TextError, translator } from "./i18n.mjs";
-import { findSessionTranscript } from "./transcript-activity.mjs";
+import { findSessionTranscript, tailLines } from "./transcript-activity.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -205,19 +205,6 @@ function clip(text) {
   return flat.length > MAX_TEXT ? `${flat.slice(0, MAX_TEXT - 1)}…` : flat;
 }
 
-function tailLines(path) {
-  const fd = openSync(path, "r");
-  try {
-    const size = fstatSync(fd).size;
-    const length = Math.min(size, MAX_TAIL_BYTES);
-    const buffer = Buffer.alloc(length);
-    readSync(fd, buffer, 0, length, size - length);
-    const lines = buffer.toString("utf8").split(/\r?\n/);
-    if (size > length) lines.shift();   // первая строка обрезана посередине
-    return lines.filter(Boolean);
-  } finally { closeSync(fd); }
-}
-
 function textOf(content) {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -350,7 +337,7 @@ export function agentLogTail(env, key, { limit = 40, t = translator("ru") } = {}
   const claudeLog = engineOf(parsed.kind).harness === "claude";
   const path = claudeLog ? findClaudeTranscript(env, parsed.name) : findCodexRollout(env, parsed.name);
   if (!path) return { available: false, reason: t("registry.log.no_session_log"), entries: [] };
-  const lines = tailLines(path);
+  const lines = tailLines(path, { maxBytes: MAX_TAIL_BYTES, maxLines: Infinity });
   const entries = claudeLog ? claudeTranscriptEntries(lines, t) : codexRolloutEntries(lines);
   return { available: true, entries: entries.slice(-limit) };
 }

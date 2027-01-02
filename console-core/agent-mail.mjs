@@ -27,6 +27,7 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 
+import { cleanText } from "./clean-text.mjs";
 import { loadConfig } from "./config.mjs";
 import { engineOf, knownEngine } from "./engines.mjs";
 import { TextError, translator } from "./i18n.mjs";
@@ -55,8 +56,8 @@ function senderOf(caller, env) {
   return from;
 }
 
-function cleanText(value) {
-  const text = String(value ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/g, " ").trim();
+function mailText(value) {
+  const text = cleanText(value);
   if (!text) throw new TextError("mail.error.text_empty");
   if (text.length > MAIL_LIMITS.maxText) throw new TextError("mail.error.text_too_long", { max: MAIL_LIMITS.maxText });
   return text;
@@ -144,7 +145,7 @@ export function sendAgentMessage({ to: toId, text: rawText }, { env = process.en
   const config = loadConfig(configPath(env));
   if (config && projectClosed(config, from.project, to.project)) throw new TextError("mail.error.isolated", { id: to.id });
   if (!to.enabled) throw new TextError("mail.error.disabled", { id: to.id });
-  const text = cleanText(rawText);
+  const text = mailText(rawText);
   const adapter = adapterSet[knownEngine(to.engine)?.harness ?? to.engine]; // адаптер — ведущего: local доставляется как Codex
   if (!adapter) throw new TextError("mail.error.no_agent", { id: to.id });
   const event = {

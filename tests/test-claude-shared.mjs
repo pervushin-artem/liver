@@ -67,6 +67,8 @@ test("хвост транскрипта и поиск файла сессии", 
     assert.deepEqual(tailLines(file, all), ["x".repeat(50), line({ a: 1 }), line({ a: 2 })]);
     assert.deepEqual(tailLines(file, { ...all, maxBytes: 30 }), [line({ a: 1 }), line({ a: 2 })], "первая обрезанная строка отброшена");
     assert.deepEqual(tailLines(file, { ...all, maxLines: 1 }), [line({ a: 2 })]);
+    writeFileSync(file, "a\r\nb\r\n");
+    assert.deepEqual(tailLines(file, all), ["a", "b"], "журнал с переводами строк Windows");
     assert.throws(() => tailLines(join(root, "нет.jsonl"), all), { code: "ENOENT" });
   } finally { removeTestDir(root); }
 });

@@ -26,7 +26,8 @@ import { panelTranslator } from "../console-core/i18n.mjs";
 import { closeDesktopApp, desktopAppPids, electronBinary } from "../install/install-desktop.mjs";
 import { openUrl as openAddress } from "../console-core/platform/open-url.mjs";
 import { desktopAppEnv, nodeChildEnv } from "../console-core/platform/programs.mjs";
-import { launchAuthorization, newNonce, sign, signatureMatches } from "./auth.mjs";
+import { newNonce, sameSecret, sign } from "../console-core/signature.mjs";
+import { launchAuthorization } from "./auth.mjs";
 import { panelSettingsPath, readPanelSettings } from "./settings.mjs";
 import { unfinishedMove, unfinishedMoveError } from "../console-core/move-pending.mjs";
 import { activeStopMark, clearStopMark } from "../console-core/panel-stop-mark.mjs";
@@ -41,7 +42,7 @@ async function probe(base, secret, fetchImpl) {
   let response;
   try { response = await fetchImpl(`${base}/api/health?nonce=${nonce}`); } catch { return "none"; }
   const body = await response.json().catch(() => null);
-  return response.ok && signatureMatches(sign(secret, "health", nonce), body?.proof) ? "ours" : "foreign";
+  return response.ok && sameSecret(sign(secret, "health", nonce), body?.proof) ? "ours" : "foreign";
 }
 
 /**
@@ -99,7 +100,7 @@ export async function openPanel({
   const response = await fetchImpl(`${base}/api/launch-code`, { method: "POST", headers: { Authorization: header } });
   if (!response.ok) throw new Error(tr("open.link_refused", { status: response.status }));
   const { url, proof } = await response.json();
-  if (typeof url !== "string" || !url.startsWith(`${base}/login?code=`) || !signatureMatches(sign(settings.secret, "launch-url", nonce, url), proof)) {
+  if (typeof url !== "string" || !url.startsWith(`${base}/login?code=`) || !sameSecret(sign(settings.secret, "launch-url", nonce, url), proof)) {
     throw foreign();
   }
   openUrl(url);

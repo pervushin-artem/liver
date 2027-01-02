@@ -1,10 +1,11 @@
 // Вход в веб-панель: одноразовые коды ссылок входа, сессии и токен вкладки, сверка Host и
 // Origin. Как устроена защита — шапка web-panel/server.mjs и docs/БЕЗОПАСНОСТЬ.md.
 
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 
 import { dropExpired, setBounded } from "../console-core/bounded.mjs";
-import { CLOCK_SKEW_MS, isNonce, parseLaunchAuthorization, sign, signatureMatches } from "./auth.mjs";
+import { CLOCK_SKEW_MS, isNonce, parseLaunchAuthorization } from "./auth.mjs";
+import { sameSecret, sign } from "../console-core/signature.mjs";
 import { readBody, send, token } from "./server-http.mjs";
 
 // Метка этого запуска сервера (/api/health): сменилась — значит, отвечает уже новый сервер.
@@ -17,12 +18,6 @@ const CODE_TTL_MS = 60_000;
 // каждую выданную и брошенную ссылку. Сверх предела уходит самая старая ссылка.
 export const MAX_LOGIN_CODES = 16;
 const SESSION_TTL_MS = 12 * 3600_000;
-
-function safeEqual(a, b) {
-  const x = Buffer.from(String(a ?? ""));
-  const y = Buffer.from(String(b ?? ""));
-  return x.length === y.length && x.length > 0 && timingSafeEqual(x, y);
-}
 
 function cookie(req, name) {
   for (const part of String(req.headers.cookie ?? "").split(";")) {
@@ -63,11 +58,11 @@ export function createSessions({ tr, secret, clock, samePeer, runtime, sendSigni
   function tabSessionOf(req, cookieSession) {
     const header = req.headers["x-csrf-token"];
     if (!cookieSession || typeof header !== "string" || !header) return null;
-    if (safeEqual(header, cookieSession.csrf)) return cookieSession;
+    if (sameSecret(header, cookieSession.csrf)) return cookieSession;
     const now = Date.now();
     for (const [id, candidate] of sessions) {
       if (candidate.expires < now) { sessions.delete(id); continue; }
-      if (candidate.group === cookieSession.group && safeEqual(header, candidate.csrf)) return candidate;
+      if (candidate.group === cookieSession.group && sameSecret(header, candidate.csrf)) return candidate;
     }
     return null;
   }
@@ -84,7 +79,7 @@ export function createSessions({ tr, secret, clock, samePeer, runtime, sendSigni
     const now = Date.now();
     for (const [nonce, expires] of usedNonces) if (expires < now) usedNonces.delete(nonce);
     if (!auth || Math.abs(now - auth.ts) > CLOCK_SKEW_MS || usedNonces.has(auth.nonce) ||
-        !signatureMatches(sign(secret, "launch-code", auth.ts, auth.nonce), auth.sig)) {
+        !sameSecret(sign(secret, "launch-code", auth.ts, auth.nonce), auth.sig)) {
       return send(res, 401, { error: "forbidden" });
     }
     usedNonces.set(auth.nonce, now + 2 * CLOCK_SKEW_MS);   // повтор перехваченного заголовка не пройдёт

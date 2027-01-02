@@ -10,7 +10,7 @@
 // Запрос с кнопками лежит файлом в каталоге состояния бота (panel-<команда>.json): переживает
 // перезапуск процесса, который спрашивал. Забирается переименованием (take) — из двух процессов
 // (уходящего и нового) запрос получает ровно один.
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { linkSync, renameSync, rmSync } from "node:fs";
 
 import { parseAgentKey } from "./agent-status.mjs";
@@ -19,6 +19,7 @@ import { readJsonOptional, readJsonState, writeFileAtomic } from "./fsutil.mjs";
 import { isEnrolled, readTotpConfig } from "./guard.mjs";
 import { FALLBACK, readLanguage, translator } from "./i18n.mjs";
 import { ownerChatOf } from "./owner-chat.mjs";
+import { sameSecret } from "./signature.mjs";
 
 /** Сколько действуют кнопки. */
 export const CONFIRM_MS = 2 * 60_000;
@@ -84,11 +85,6 @@ export function parseCallback(data) {
 export const callbackData = (name, choice, token) => `${CALLBACK_PREFIX}${name}:${choice}:${token}`;
 export const newToken = () => randomBytes(12).toString("base64url");
 
-export const tokensEqual = (a, b) => {
-  const x = Buffer.from(String(a));
-  const y = Buffer.from(String(b));
-  return x.length === y.length && timingSafeEqual(x, y);
-};
 const validRecord = (v) => v !== null && typeof v === "object" && typeof v.token === "string" && ID_RE.test(String(v.chatId)) && Number.isSafeInteger(v.messageId);
 
 /**
@@ -113,7 +109,7 @@ export function createButtonStore({ file, log, now, onExpire, readTaken = readJs
     }
     try {
       const record = readTaken(taken);
-      if (validRecord(record) && tokensEqual(record.token, token)) return record;
+      if (validRecord(record) && sameSecret(record.token, token)) return record;
       // Успел смениться — чужой запрос на место, но только если места никто не занял: более
       // новый запрос (записан после переименования) не затирается. Жёсткая ссылка появляется
       // целиком и не заменяет существующий файл, в отличие от переименования.
@@ -133,7 +129,7 @@ export function createButtonStore({ file, log, now, onExpire, readTaken = readJs
   }
   async function expire(token) {
     const current = read();
-    if (!current || !tokensEqual(current.token, token) || current.state !== "asked") return;
+    if (!current || !sameSecret(current.token, token) || current.state !== "asked") return;
     if (now() < current.expiresAt) { arm(current); return; }
     const record = take(token);
     if (record) await onExpire(record);

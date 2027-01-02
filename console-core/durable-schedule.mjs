@@ -24,6 +24,7 @@ import { consoleRetryDelayMs } from "./console-retry.mjs";
 import { localTimeZone, nextRun } from "./cron-schedule.mjs";
 import { knownEngine } from "./engines.mjs";
 import { readJsonOptional, readJsonRequired, readJsonState, stripBom, writeFileAtomic } from "./fsutil.mjs";
+import { isSessionId } from "./id-rules.mjs";
 import { translator } from "./i18n.mjs";
 import { isMain } from "./platform/is-main.mjs";
 import { createProblemLog } from "./problem-log.mjs";
@@ -444,13 +445,11 @@ export function refreshAgentSchedule(stateDir, transcriptPath, now, { onSaved = 
   return jobs;
 }
 
-const SESSION_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-
 /** Номер общей сессии агента (<stateDir>/session.id) или null. */
 export function sharedSessionId(stateDir) {
   try {
     const id = stripBom(readFileSync(join(stateDir, "session.id"), "utf8")).trim();
-    return SESSION_ID.test(id) ? id : null;
+    return isSessionId(id) ? id : null;
   } catch { return null; } // файла ещё нет — и сессии нет
 }
 

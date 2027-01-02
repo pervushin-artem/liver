@@ -7,6 +7,7 @@ import { rmSync } from "node:fs";
 
 import { recordEvent } from "./agent-history.mjs";
 import { foreignOrigin, hasForeign, mergeOrigin } from "./foreign-log.mjs";
+import { cleanText } from "./clean-text.mjs";
 import { TextError } from "./i18n.mjs";
 import { isMailEvent, readInbox, record } from "./timers-events.mjs";
 import { AGENT_LIMITS, OPERATOR_LIMITS, computeNext, isoOrNull, validateSchedule } from "./timers-schedule.mjs";
@@ -71,10 +72,8 @@ export function findTimer(data, id, caller) {
 // --- операции ------------------------------------------------------------------------
 
 // field — prompt | title: ключи timer.error.<field>_empty и timer.error.<field>_too_long.
-function cleanText(value, max, field) {
-  // Управляющие знаки — пробел (переводы строк остаются): текст задания позже может
-  // набираться в консоль агента, где одиночный \r — это Enter.
-  const text = String(value ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/g, " ").trim();
+function timerText(value, max, field) {
+  const text = cleanText(value);
   if (!text) throw new TextError(`timer.error.${field}_empty`);
   if (text.length > max) throw new TextError(`timer.error.${field}_too_long`, { max });
   return text;
@@ -108,7 +107,7 @@ export function addTimer(input, { env = process.env, caller = callerFromEnv(env)
   const limits = limitsFor(caller);
   const schedule = validateSchedule(input.schedule, limits);
   if (schedule.kind === "interval" && !schedule.anchor) schedule.anchor = now.toISOString();
-  const prompt = cleanText(input.prompt, limits.maxPromptLength, "prompt");
+  const prompt = timerText(input.prompt, limits.maxPromptLength, "prompt");
   const whenOffline = input.whenOffline ?? "skip";
   if (!OFFLINE_POLICIES.includes(whenOffline)) throw new TextError("timer.error.bad_offline");
   const until = isoOrNull(input.until, "timer.error.bad_until");
@@ -120,7 +119,7 @@ export function addTimer(input, { env = process.env, caller = callerFromEnv(env)
     const timer = {
       id: newTimerId(data),
       agent: agentId,
-      title: input.title && String(input.title).trim() ? cleanText(input.title, 120, "title") : defaultTitle(prompt),
+      title: input.title && String(input.title).trim() ? timerText(input.title, 120, "title") : defaultTitle(prompt),
       schedule,
       prompt,
       enabled: input.enabled !== false,
@@ -173,7 +172,7 @@ export function updateTimer(id, changes, { env = process.env, caller = callerFro
     }
     // Сохранивший текст задания берёт таймер с неизвестным чатом себе. Чужой чат такого
     // таймера не видит.
-    if (changes.prompt !== undefined) timer.prompt = cleanText(changes.prompt, limits.maxPromptLength, "prompt");
+    if (changes.prompt !== undefined) timer.prompt = timerText(changes.prompt, limits.maxPromptLength, "prompt");
     if (changes.prompt !== undefined && !timer.chat && chatOfCaller(caller)) {
       // Ждущее событие — с прежним, непроверенным текстом: под новым чатом ему не уйти.
       const stale = chatOfTimer(timer) === UNKNOWN_CHAT ? readInbox(timer.agent, env).filter((e) => e.timerId === timer.id) : [];
@@ -184,7 +183,7 @@ export function updateTimer(id, changes, { env = process.env, caller = callerFro
       timer.chat = chatOfCaller(caller);
     }
     // Пустое имя — начало задания, как при создании.
-    if (changes.title !== undefined) timer.title = String(changes.title ?? "").trim() ? cleanText(changes.title, 120, "title") : defaultTitle(timer.prompt);
+    if (changes.title !== undefined) timer.title = String(changes.title ?? "").trim() ? timerText(changes.title, 120, "title") : defaultTitle(timer.prompt);
     // Правка задания агентом (не пауза), когда рядом писали не владельцы, — к пометке; владелец, сохранивший
     // текст задания в панели, его проверил — пометка снимается.
     if (caller.kind === "agent" && ["schedule", "prompt", "title", "until", "whenOffline"].some((k) => changes[k] !== undefined)) {

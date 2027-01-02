@@ -7,7 +7,8 @@ import { readFileSync, statSync } from "node:fs";
 import { connect } from "node:net";
 
 import { failed, refusalOf, unknown } from "./console-line.mjs";
-import { PROTOCOL, lineReader, matches, newNonce, send, sign } from "./holder-protocol.mjs";
+import { PROTOCOL, lineReader, send } from "./holder-protocol.mjs";
+import { newNonce, sameSecret, sign } from "./signature.mjs";
 
 /**
  * Жив ли держатель по файлу состояния: pid есть и файл обновлялся недавно (пульс держателя,
@@ -48,7 +49,7 @@ export function connectHolder(status, { timeoutMs = 5000 } = {}) {
           send(socket, { type: "auth", nonce: clientNonce, proof: sign(status.key, "client", message.nonce) });
           return;
         }
-        if (message.type === "ready" && matches(sign(status.key, "holder", clientNonce), message.proof)) {
+        if (message.type === "ready" && sameSecret(sign(status.key, "holder", clientNonce), message.proof)) {
           ready = true;
           clearTimeout(timer);
           const api = {

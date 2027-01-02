@@ -40,7 +40,8 @@ import { ipcPath } from "../console-core/platform/paths.mjs";
 import { START_SLACK_MS, processStartedAt } from "../console-core/platform/process-start.mjs";
 import { pidAlive } from "../console-core/platform/processes.mjs";
 import { limiter } from "../console-core/queues.mjs";
-import { CONSOLE_MIN_ROWS, PROTOCOL, consoleSize, lineReader, matches, newKey, newNonce, send, sign } from "../console-core/holder-protocol.mjs";
+import { CONSOLE_MIN_ROWS, PROTOCOL, consoleSize, lineReader, newKey, send } from "../console-core/holder-protocol.mjs";
+import { newNonce, sameSecret, sign } from "../console-core/signature.mjs";
 
 export const STATUS_FILE = HOLDER_STATUS_FILE;
 const SCROLLBACK = 1000;
@@ -122,7 +123,7 @@ export function createHolder({ agentId, statusDir, spec, runtime, cols = 120, ro
       if (!trusted) {
         // Клиент: {type:"auth", nonce, proof}. proof — подпись над nonce держателя, nonce —
         // для нашей ответной подписи. Неверно — разрыв без объяснений.
-        if (message.type !== "auth" || !matches(sign(key, "client", holderNonce), message.proof) || typeof message.nonce !== "string") { socket.destroy(); return; }
+        if (message.type !== "auth" || !sameSecret(sign(key, "client", holderNonce), message.proof) || typeof message.nonce !== "string") { socket.destroy(); return; }
         trusted = true;
         socket.setTimeout(0);
         send(socket, { type: "ready", proof: sign(key, "holder", message.nonce), agentId, title, cols: screen.cols, rows: screen.rows, exited, typing: true });

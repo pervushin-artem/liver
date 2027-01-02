@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 
 import { writeFileAtomic } from "../console-core/fsutil.mjs";
+import { isSessionId } from "../console-core/id-rules.mjs";
 import { chatIdOfKey } from "../console-core/telegram-gate.mjs";
 import { guardTag } from "../console-core/telegram-content.mjs";
 import { claudeEffortArgs, effortRejected } from "../console-core/claude-models.mjs";
@@ -51,7 +52,7 @@ export function createSessions(router) {
 
   function readSharedSessionId() {
     for (const name of ["session.id", "session.shared.id"]) {
-      try { const id = readFileSync(join(stateDir, name), "utf8").trim(); if (/^[0-9a-f-]{36}$/i.test(id)) return id; } catch { /* нет */ }
+      try { const id = readFileSync(join(stateDir, name), "utf8").trim(); if (isSessionId(id)) return id; } catch { /* нет */ }
     }
     return null;
   }

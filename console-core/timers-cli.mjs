@@ -23,6 +23,7 @@ import { currentCodeStamp, knownCodeStamp } from "./agent-code.mjs";
 import { agentRoots, consoleHome, secretaryRoot } from "./paths.mjs";
 import { colleagueLine, listColleagues, mailResultText } from "./agent-mail.mjs";
 import { sendAgentMessageShown } from "./agent-mail-copy.mjs";
+import { parseArgs } from "./cli-args.mjs";
 import { translator } from "./i18n.mjs";
 import { hasForeign, whoText } from "./foreign-log.mjs";
 import { readJsonRequired, stripBom, writeFileAtomic } from "./fsutil.mjs";
@@ -111,21 +112,6 @@ function assertSafePromptFile(path, env) {
   if (guarded.some(inside)) {
     throw new Error("--prompt-file не читает каталоги консоли, состояния агентов и секретов (там токены и 2FA); дайте текст через --prompt");
   }
-}
-
-function parseArgs(argv) {
-  const positional = [];
-  const options = {};
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a.startsWith("--")) {
-      const name = a.slice(2);
-      const next = argv[i + 1];
-      if (next === undefined || next.startsWith("--")) options[name] = true;
-      else { options[name] = next; i++; }
-    } else positional.push(a);
-  }
-  return { positional, options };
 }
 
 function readInput(options) {

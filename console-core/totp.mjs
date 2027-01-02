@@ -8,7 +8,9 @@
 // умолчанию считает SHA-1, 6 цифр, шаг 30 секунд — их и берём для владельца.
 // SHA-256/512 поддержаны ради векторов RFC 6238.
 
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
+
+import { sameSecret } from "./signature.mjs";
 
 const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
@@ -69,12 +71,6 @@ export function totp(key, unixSeconds, { period = 30, digits = 6, algorithm = "S
   return hotp(key, timeStep(unixSeconds, period), { digits, algorithm });
 }
 
-function sameCode(a, b) {
-  const x = Buffer.from(a);
-  const y = Buffer.from(b);
-  return x.length === y.length && timingSafeEqual(x, y);
-}
-
 /**
  * Проверка кода. Допуск — один шаг в обе стороны (часы телефона и машины
  * расходятся). Возвращает номер шага, на котором код совпал, или null.
@@ -91,7 +87,7 @@ export function matchTotp(key, code, unixSeconds, { period = 30, digits = 6, alg
   for (let delta = -window; delta <= window; delta++) {
     const step = current + delta;
     if (step < 0) continue;
-    if (sameCode(hotp(key, step, { digits, algorithm }), value) && step > afterStep && found === null) found = step;
+    if (sameSecret(hotp(key, step, { digits, algorithm }), value) && step > afterStep && found === null) found = step;
   }
   return found;
 }
