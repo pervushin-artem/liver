@@ -658,7 +658,7 @@ test("окно до 720 px: последняя вкладка карточки �
   assert.match(term, /const phoneOverview = \(\) => phone\(\) && routePathOf\(\) === "\/";/);
   assert.match(term, /const dockRoute = \(\) => \{ const path = routePathOf\(\); return path === "\/" \|\| path\.startsWith\("\/agent\/"\); \};/, "ящик — только на обзоре и странице агента");
   assert.match(term, /dock\.hidden = !c\.special && \(!hasAgents \|\| !dockRoute\(\) \|\| \(!host && phone\(\)\)\);/, "в окне до 720 px полосы нет ни на одной странице; консоль входа — везде");
-  assert.match(term, /if \(host\) host\.append\(dock\); else spot\.after\(dock\);/, "один ящик переезжает, второй не создаётся");
+  assert.match(term, /if \(host\) addChildren\(host, dock\); else spot\.after\(dock\);/, "один ящик переезжает, второй не создаётся");
   assert.match(term, /v === "console" && \(!host \|\| hostShown\)/, "скрытая «Работа» не тянет поток консоли");
   assert.match(term, /"--term-dock", dock\.hidden \|\| host \? "0px"/, "во вкладке ящик места внизу не занимает");
   assert.match(term, /if \(phoneOverview\(\) && window\.LiverCard\?\.showWork\(\)\)/, "«Развернуть» в окне до 720 px — вкладка «Работа»");
