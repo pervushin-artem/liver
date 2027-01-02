@@ -7,14 +7,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { removeTestDir } from "./cleanup.mjs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { launchAuthorization } from "../../web-panel/auth.mjs";
 import { startServer } from "../../web-panel/server.mjs";
 import { cleanEnv, cleanPanelOptions } from "./clean-machine.mjs";
-import { translator } from "../../console-core/i18n.mjs";
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const ELECTRON = join(ROOT, "desktop", "node_modules", "electron", "dist", process.platform === "win32" ? "electron.exe" : process.platform === "darwin" ? "Electron.app/Contents/MacOS/Electron" : "electron");

@@ -17,19 +17,10 @@
 // LIVER_E2E_UX_SHOTS=<папка> — снимки окна туда (ux-<язык>-<ширина>-<номер>.png и окна).
 
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
-import { launchAuthorization } from "../web-panel/auth.mjs";
-import { startServer } from "../web-panel/server.mjs";
-import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 import { translator } from "../console-core/i18n.mjs";
-import { AGENTS, ELECTRON, HARNESS, RESERVE_SECRETARY, ROOT, SHOTS, fakeAccounts, inApp, prepare, problems, skip, token, writeService } from "./helpers/web-ux.mjs";
+import { RESERVE_SECRETARY, SHOTS, inApp, problems, skip, token } from "./helpers/web-ux.mjs";
 
 /** Пауза на снимок окна — только когда снимки просят (LIVER_E2E_UX_SHOTS). */
 const shotMs = (ms) => (SHOTS ? ms : 0);

@@ -1,7 +1,7 @@
 // Пути по системам (console-core/platform/paths.mjs).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";

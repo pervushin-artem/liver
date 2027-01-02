@@ -5,19 +5,10 @@
 // Нужен Electron из desktop/node_modules (npm ci в desktop); его нет — тест пропускается.
 
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
-import { launchAuthorization } from "../web-panel/auth.mjs";
-import { startServer } from "../web-panel/server.mjs";
-import { cleanEnv, cleanPanelOptions } from "./helpers/clean-machine.mjs";
 import { translator } from "../console-core/i18n.mjs";
-import { AGENTS, ELECTRON, HARNESS, ROOT, SHOTS, fakeAccounts, inApp, prepare, problems, skip, token, writeService } from "./helpers/web-ux.mjs";
+import { SHOTS, inApp, problems, skip } from "./helpers/web-ux.mjs";
 
 const EDGE_ROUTES = ["/", "/?agent=planner", "/agent/planner"];
 function edgeScenario(width) {

@@ -1,7 +1,6 @@
 // Заглушка в конце хода Codex: агент ответил коллеге письмом — «без текстового ответа»
 // в чат не уходит; ход совсем без ответа — уходит, как прежде.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { finalFallbackKey } from "../codex-bridge/final-reply.mjs";

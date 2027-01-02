@@ -2,7 +2,6 @@
 // помощь при разлогине не зовёт в PowerShell, которого нет на Mac и Linux.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 
 import { translator } from "../console-core/i18n.mjs";
 import { bridgeSource } from "./helpers/bridge-source.mjs";

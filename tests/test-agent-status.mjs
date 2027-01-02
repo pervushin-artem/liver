@@ -19,7 +19,7 @@ import test from "node:test";
 
 import {
   AGENT_STATES, PANEL_ACTIONS, agentLogTail, claudeTranscriptEntries, codexRolloutEntries,
-  commandsDir, enqueueCommand, ensureSupervisor, maskSecrets, parseAgentKey, readFleetStatus, resultsDir,
+  commandsDir, enqueueCommand, ensureSupervisor, maskSecrets, parseAgentKey, readFleetStatus,
   statusPath, summarizeStates, supervisorLaunchCommand, validateCommand,
 } from "../console-core/index.mjs";
 import { appScripts } from "./helpers/page-scripts.mjs";

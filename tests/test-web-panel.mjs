@@ -10,7 +10,6 @@ import { syncBuiltinESMExports } from "node:module";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import { MAX_LOGIN_CODES } from "../web-panel/server-sessions.mjs";

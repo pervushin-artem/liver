@@ -10,8 +10,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import {
-  RESUME_LIMIT, autoEnd, beginPause, endPause, isPaused, parsePauseValue, pauseFile, pauseView, pausedWithin, programMatches, readPause,
-  dismissFromResume, holdsAgent, markFailed, markStopped, rememberAgent, resumeMessage, resumeStep,
+  RESUME_LIMIT, autoEnd, beginPause, endPause, isPaused, parsePauseValue, pauseFile, pauseView,
+  pausedWithin, programMatches, readPause, dismissFromResume, holdsAgent, markFailed, markStopped,
+  resumeMessage, resumeStep,
 } from "../console-core/agent-pause.mjs";
 import { enqueueCommand, readCommandResult, validateCommand } from "../console-core/agent-status.mjs";
 import { translator } from "../console-core/i18n.mjs";
