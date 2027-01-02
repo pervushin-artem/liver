@@ -35,7 +35,8 @@ export const DECLINED = 1223;
 const BAD_PLAN = 2;
 /**
  * Не разрешила система: нет прав; политика; защита приложений; антивирус; политика UAC «повышать только подписанные
- * программы» — на неё Windows отвечает кодом ERROR_DS_REFERRAL.
+ * программы» (ValidateAdminCodeSignatures=1) — Windows отвечает на неё кодом 0x8007202B (ERROR_DS_REFERRAL); в
+ * документации этого нет, проверено на машине с этой политикой.
  */
 const FORBIDDEN = new Set([0x80070005, 0x800704ec, 0x800711c7, 0x800700e1, 0x8007202b]);
 /** Код выхода Liver.exe — словом для людей: server.elevation.* словаря. Код Windows (HRESULT) — с единицы в старшем бите. */

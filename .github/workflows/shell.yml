@@ -29,7 +29,9 @@ on:
       - "tools/with-screen.sh"
       - "desktop/handover.mjs"
       - "console-core/window-runs.mjs"
+      - "tests/helpers/shell-window.mjs"
       - "tests/test-shell-window.mjs"
+      - "tests/test-shell-page.mjs"
       - "tests/test-shell-tasks.mjs"
       - "desktop/icon.ico"
       - "tests/fixtures/shell/**"
@@ -117,7 +119,7 @@ jobs:
             program="$PWD/dist/unpacked/Liver.app/Contents/MacOS/liver-shell"
           fi
           test -f "$program"
-          LIVER_TEST_SHELL="$program" tools/with-screen.sh node --import ./tests/helpers/sandbox.mjs --test --test-timeout=600000 tests/test-shell-window.mjs tests/test-shell-tasks.mjs
+          LIVER_TEST_SHELL="$program" tools/with-screen.sh node --import ./tests/helpers/sandbox.mjs --test --test-concurrency=1 --test-timeout=400000 tests/test-shell-window.mjs tests/test-shell-page.mjs tests/test-shell-tasks.mjs
       - name: The archive is still the one that was built
         env:
           BUILT: ${{ steps.build.outputs.sha256 }}

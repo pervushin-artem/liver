@@ -223,7 +223,7 @@ jobs:
           npm ci --prefix desktop
           cd desktop && node node_modules/electron/install.js
       - name: Real window
-        run: tools/with-screen.sh node --import ./tests/helpers/sandbox.mjs --test --test-timeout=600000 tests/test-shell-window.mjs tests/test-shell-tasks.mjs
+        run: tools/with-screen.sh node --import ./tests/helpers/sandbox.mjs --test --test-concurrency=1 --test-timeout=400000 tests/test-shell-window.mjs tests/test-shell-page.mjs tests/test-shell-tasks.mjs
       # Тот же замер, что у Electron в release.yml. Только отчёт: числа сборку не валят.
       # Своей оболочке окно показывают: не на экране WebKit считает страницу скрытой, и замер был бы льстивым.
       - name: Measure window (Electron and shell)
