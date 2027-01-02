@@ -689,6 +689,12 @@ button.big, a.btn.big { height: 40px; padding: 0 20px; font-size: 14px; font-wei
 .update-cta.done::before { content: "✓ "; }
 .update-pending { height: 30px; padding: 0 12px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line-strong); color: var(--ink); font-size: 12.5px; white-space: nowrap; cursor: pointer; }
 .update-pending::before { content: "⚠ "; }
+/* Окно 721–900 px: рядом с номером новой версии фраза сокращается многоточием — шапка не шире окна. */
+@media (max-width: 900px) and (min-width: 721px) {
+  .update { min-width: 0; }
+  .update-cta { flex: none; }
+  .update-pending { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+}
 .update-dialog { width: min(560px, 94vw); }
 .update-dialog h2 { margin: 0 0 4px; font-size: 20px; }
 .update-dialog h3 { margin: 18px 0 6px; font-size: 14px; }

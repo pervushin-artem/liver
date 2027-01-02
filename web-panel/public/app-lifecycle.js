@@ -89,7 +89,7 @@ function renderUpdate() {
   if (!el) return;
   el.replaceChildren();
   // В шапке — только короткая фраза; причина (бывает в несколько строк) — в окне.
-  if (update?.installPending) el.append(h("button", { type: "button", class: "update-pending", onclick: openPendingDialog }, t("update.install_title")));
+  if (update?.installPending) el.append(h("button", { type: "button", class: "update-pending", title: t("update.install_title"), onclick: openPendingDialog }, t("update.install_title")));
   if (update?.problems?.length) el.append(h("button", { type: "button", class: "update-cta", onclick: openProblemsDialog }, t("update.problem")));
   if (update?.autoNotice) el.append(h("button", { type: "button", class: "update-cta done", onclick: openNoticeDialog }, t("update.auto_done", { version: ver(update.autoNotice.to) })));
   if (update?.available) {
