@@ -19,6 +19,7 @@
   "telegram.menu.restart": "Перезапустить агента",
   "telegram.menu.model": "Модель агента",
   "telegram.menu.effort": "Насколько тщательно думать",
+  "telegram.menu.liver": "Управление Liver",
   "telegram.command.owner_only_short": "Только владелец, в личном чате с ботом.",
   "telegram.command.stale": "Эта кнопка больше не действует.",
   "telegram.command.failed": "Команда не выполнилась (подробности — в журнале агента).",

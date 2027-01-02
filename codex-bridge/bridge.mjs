@@ -200,7 +200,7 @@ process.on("exit", () => computerTools.close());
 // Группы (group-chat.mjs): сторож петли ботов, «свои» номера сообщений и контекст групп — в
 // state.json; адресат — общий с роутером Claude модуль, он создаётся, когда известно имя бота.
 const ownerKey = ownerUserId ? `dm-${ownerUserId}` : "";
-// Команды владельца в меню бота (/restart, /model, /effort): исполняет панель, а не Codex
+// Команды владельца в меню бота (/restart, /model, /effort, /liver): исполняет панель, а не Codex
 // (console-core/telegram-commands.mjs). Только агенту реестра; владелец — по общему правилу
 // commandOwnerOf: из включённой 2FA, без неё — как у копий писем агентов.
 const commandsAgent = { engine: engineCaps.id, id: process.env.AGENT_CONSOLE_AGENT_ID };
@@ -362,7 +362,7 @@ function printBanner(username) {
   console.log(` Thread:   ${slots.get(SHARED_SLOT)?.threadId ?? "—"}`);
   console.log(` Доступ:   ${sandbox}; сеть ${networkAccess || sandbox === "danger-full-access" ? "включена" : "выключена"}; approvals ${approvalPolicy}`);
   console.log(" Режим:    поток событий + steering новых сообщений");
-  console.log(" Команды:  /status, /new, /help, /restart, /model, /effort");
+  console.log(" Команды:  /status, /new, /help, /restart, /model, /effort, /liver");
   console.log("------------------------------------------------------------");
   console.log("Ожидаю сообщения. Ход работы Codex будет отображаться здесь.\n");
 }

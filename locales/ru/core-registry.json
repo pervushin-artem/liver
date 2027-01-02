@@ -149,6 +149,7 @@
   "files.error.foreign_owner": "Каталог {path} принадлежит другому пользователю. В нём хранятся токены и доступы — работать с ним небезопасно.",
   "files.error.not_private": "Не удалось закрыть каталог {path} от других пользователей: файловая система не меняет права. Перенесите данные панели на обычный диск.",
   "registry.command.quit_value": "выход: agents или пусто",
+  "registry.command.liver_value": "дело панели: негодное значение",
   "registry.service.quit_all": "агенты остановлены, служба останавливается",
   "registry.accounts.no_tmux": "Для входа в Claude нужен tmux: установите его (sudo apt install tmux или brew install tmux) и нажмите «Подключить» ещё раз",
   "registry.accounts.claude_tab": "Вход в Claude",

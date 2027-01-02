@@ -35,15 +35,17 @@ import { relaunchThroughTask } from "../console-core/elevation.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 
 const here = dirname(fileURLToPath(import.meta.url));
+const BOOT_TIMEOUT_MS = 5000;
 
-/** "ours" — на порту наша панель; "none" — никого; "foreign" — чужой процесс. */
-async function probe(base, secret, fetchImpl) {
+/** state: "ours" — на порту наша панель, boot — метка её запуска; "none" — никого; "foreign" — чужой процесс. */
+async function askHealth(base, secret, fetchImpl) {
   const nonce = newNonce();
   let response;
-  try { response = await fetchImpl(`${base}/api/health?nonce=${nonce}`); } catch { return "none"; }
+  try { response = await fetchImpl(`${base}/api/health?nonce=${nonce}`); } catch { return { state: "none" }; }
   const body = await response.json().catch(() => null);
-  return response.ok && sameSecret(sign(secret, "health", nonce), body?.proof) ? "ours" : "foreign";
+  return response.ok && sameSecret(sign(secret, "health", nonce), body?.proof) ? { state: "ours", boot: String(body.boot ?? "") } : { state: "foreign" };
 }
+const probe = async (...args) => (await askHealth(...args)).state;
 
 /**
  * Сервер панели — отдельный процесс Node; на Electron без системного Node — см. nodeChildEnv.
@@ -64,6 +66,13 @@ export async function openInBrowser(url, { onFail = (u) => console.log(panelTran
 export async function panelRunning({ env = process.env, fetchImpl = fetch } = {}) {
   const settings = readPanelSettings(env);
   return (await probe(`http://127.0.0.1:${settings.port}`, settings.secret, fetchImpl)) === "ours";
+}
+
+/** Метка запуска сервера панели: сменилась — отвечает уже новый. Не отвечает наша — "". */
+export async function panelBoot({ env = process.env, fetchImpl = fetch } = {}) {
+  const settings = readPanelSettings(env);
+  const quick = (url) => fetchImpl(url, { signal: AbortSignal.timeout(BOOT_TIMEOUT_MS) });
+  return (await askHealth(`http://127.0.0.1:${settings.port}`, settings.secret, quick)).boot ?? "";
 }
 
 export async function openPanel({

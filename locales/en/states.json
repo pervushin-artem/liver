@@ -69,6 +69,7 @@
   "action.stop-all.label": "Stop all",
   "action.sleep.label": "Sleep",
   "action.pause.label": "Pause agents",
+  "action.liver.label": "Panel job",
   "action.refresh.label": "Check",
   "action.quit.label": "Stop the service"
 }

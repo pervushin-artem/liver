@@ -15,7 +15,7 @@ export function createTelegramDispatch(bridge) {
 
   /**
    * Команда, которую зависший ход не держит (telegram-poll.mjs), — функцией «исполнить»; остальное — null.
-   * Это команда владельца (/restart, /model, /effort) или её кнопка (console-core/telegram-commands.mjs):
+   * Это команда владельца (/restart, /model, /effort, /liver) или её кнопка (console-core/telegram-commands.mjs):
    * исполняет их панель, до Codex они не доходят, отказ — тем, кому бот отвечает. И справка лички
    * (private-inbound.mjs, infoAnswerOf) — допущенным.
    */

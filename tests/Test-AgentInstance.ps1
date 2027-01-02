@@ -343,6 +343,15 @@ writeApproval(process.env, 'claude', 'bot', readProjection('claude', 'bot').proj
     $script:stoppedRows = @()
     $r = Invoke-PanelAction 'quit' $null '' @($held, $free)
     Assert-True 'quit без agents: агенты работают дальше' ($r.Quit -and $script:stoppedRows.Count -eq 0)
+    # Дело самой панели (/liver в Telegram): супервизор передаёт его ядру, ответ — его же.
+    $script:nodeAnswer = [pscustomobject]@{ ok = $true; message = 'начато' }
+    function Invoke-NodeJson([string[]]$Arguments, $InputObject = $null, [int]$TimeoutSeconds = 30) { $script:nodeArguments = $Arguments; return $script:nodeAnswer }
+    $r = Invoke-PanelAction 'liver' $null 'restart:AAAAAAAAAAAAAAAA:claude:cook' @($held)
+    Assert-True 'liver: дело отдано ядру, супервизор работает дальше' ($r.Ok -and -not $r.Quit -and $r.Message -eq 'начато' -and (Split-Path $script:nodeArguments[0] -Leaf) -eq 'liver-job-cli.mjs' -and $script:nodeArguments[1] -eq 'restart:AAAAAAAAAAAAAAAA:claude:cook')
+    $script:nodeAnswer = $null
+    $r = Invoke-PanelAction 'liver' $null 'restart:AAAAAAAAAAAAAAAA:claude:cook' @($held)
+    Assert-True 'liver: node не ответил — отказ, а не «начато»' (-not $r.Ok -and $r.Message)
+    . (Get-RealFunction 'Invoke-NodeJson')
     [IO.File]::WriteAllText($approvedFile, $approvedText.Replace('"1001"', '"6666"'), $utf8)
     $run = Invoke-ClaudeLauncher
     Assert-Equal 'подделанное одобрение: claude не запущен' $run.Ran $false

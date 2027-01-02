@@ -70,7 +70,7 @@ export async function startFakeBotApi({ username = "agent_one_bot", me = {} } = 
     }
     const ok = (result) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ ok: true, result })); };
     if (method === "getUpdates") {
-      const offset = Number(body.offset) || 0;
+      const offset = Number(body.offset ?? url.searchParams.get("offset")) || 0;
       const pick = () => {
         const got = updates.filter((u) => u.update_id >= offset);
         return got.length || !fromHead || !(offset > nextUpdate) ? got : [...updates];

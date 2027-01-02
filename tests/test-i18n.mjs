@@ -72,6 +72,11 @@ export const UI_FILES = [
   "console-core/computer-lease.mjs",
   "console-core/computer-lease-file.mjs",
   "console-core/computer-status.mjs",
+  "console-core/liver-actions.mjs",
+  "console-core/liver-ask.mjs",
+  "console-core/liver-jobs.mjs",
+  "web-panel/liver-job.mjs",
+  "web-panel/panel-session.mjs",
 ];
 const HTML_FILES = ["web-panel/public/index.html"];
 const CYRILLIC = /[А-Яа-яЁё]/;

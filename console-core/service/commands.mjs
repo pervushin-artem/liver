@@ -7,6 +7,7 @@ import { PANEL_ACTIONS, commandsDir, resultsDir, validateCommand } from "../agen
 import { chatsDirOf, knownEngine } from "../engines.mjs";
 import { stripBom, writeFileAtomic } from "../fsutil.mjs";
 import { messageOf, panelTranslator } from "../i18n.mjs";
+import { startLiverJob } from "../liver-jobs.mjs";
 import { loadTimers } from "../timers.mjs";
 import { late } from "../wiring.mjs";
 import { pathEngineOf } from "./fleet.mjs";
@@ -46,6 +47,7 @@ export function createCommands(service) {
     }
     const partial = ({ stopped, failed }) => answer(false, "registry.service.stop_failed", { stopped: stopped.join(", ") || panelTranslator(env)("ps.quit.nobody"), names: failed.join("; ") });
     const sleepTail = () => (readDecisions().sleepEnabled ? ` ${panelTranslator(env)("ps.action.stop_all_sleep_tail")}` : "");
+    if (action === "liver") return startLiverJob(env, value).then(() => answer(true, "liver.job.started"));
     if (action === "pause") return servicePause.command(value);
     if (action === "quit") {
       // Сначала отметка выхода: присмотр, сон и таймеры больше никого не поднимают.

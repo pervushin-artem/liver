@@ -177,7 +177,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
       chat: { kind: key.startsWith("dm-") ? "dm" : "grp", chatId: chatIdOfKey(key) }, system: true, text,
     }),
   });
-  // Команды владельца в меню бота (/restart, /model, /effort): исполняет панель, а не сессия
+  // Команды владельца в меню бота (/restart, /model, /effort, /liver): исполняет панель, а не сессия
   // (console-core/telegram-commands.mjs). Владелец — из 2FA; без неё — как у копий писем агентов.
   const commandsAgent = { engine: spec.sessionEnv?.AGENT_CONSOLE_ENGINE, id: agentId };
   const panelCommands = createPanelCommands({ stateDir, env: genv, agent: commandsAgent, t: panelT, log: (text) => log(text),

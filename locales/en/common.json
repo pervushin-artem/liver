@@ -19,6 +19,7 @@
   "telegram.menu.restart": "Restart the agent",
   "telegram.menu.model": "The agent's model",
   "telegram.menu.effort": "How carefully to think",
+  "telegram.menu.liver": "Manage Liver",
   "telegram.command.owner_only_short": "Owner only, in a private chat with the bot.",
   "telegram.command.stale": "This button no longer works.",
   "telegram.command.failed": "The command did not run (details are in the agent's log).",

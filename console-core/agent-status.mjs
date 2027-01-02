@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { agentStateDir, codexAgentStateDir, consoleHome, secretaryRoot } from "./paths.mjs";
 import { ENGINES, engineOf, knownEngine } from "./engines.mjs";
 import { readJsonRequired, writeFileAtomic } from "./fsutil.mjs";
+import { parseLiverJob } from "./liver-jobs.mjs";
 import { linesFromEnd } from "./log-file.mjs";
 import { pidAlive } from "./platform/processes.mjs";
 import { TextError, translator } from "./i18n.mjs";
@@ -145,6 +146,8 @@ export function validateCommand({ action, target, value } = {}) {
   if (action === "timers" && !["sync", ""].includes(String(value ?? ""))) throw new TextError("registry.command.timers_value");
   // Пауза агентов: пусто — переключить, on, off, until:<ISO>, program:<имя> (разбор — agent-pause.mjs).
   if (action === "pause" && !/^(on|off|until:[0-9T:.+Z-]{10,40}|program:[\p{L}\p{N} ._()+-]{1,64}|)$/u.test(String(value ?? ""))) throw new TextError("registry.command.pause_value");
+  // Дело самой панели (liver-jobs.mjs): какое, его номер и чьему владельцу сказать итог.
+  if (action === "liver" && !parseLiverJob(value)) throw new TextError("registry.command.liver_value");
   return { action, target: spec.scope === "agent" ? String(target) : "", value: value == null ? "" : String(value) };
 }
 

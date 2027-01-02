@@ -1,6 +1,7 @@
 // Сообщение панели владельцу в чат агента — ботом этого агента и без участия самого агента
 // (он может быть остановлен). Одно место для всех, кто так пишет: копии писем агентов
-// (agent-mail-copy.mjs) и сообщения о паузе (pause-notice.mjs).
+// (agent-mail-copy.mjs), сообщения о паузе (pause-notice.mjs), итоги дел панели (web-panel/liver-job.mjs)
+// и вопросы о них (liver-ask.mjs).
 //
 // Только sendMessage: getUpdates отобрал бы у агента его сообщения. Адресат — личка владельца
 // (owner-chat.mjs), никогда не группа. Отправленное попадает в архив чата (chat-log.mjs), как у
@@ -59,21 +60,34 @@ export function operatorTarget(id, env = process.env) {
   return { chat: operatorChatOf(id, env), openToken: () => String(readProjection("secretary", id, { env }).raw?.token ?? "").trim(), logDir: null };
 }
 
-/** Отправить text (длинный — частями), без звука. Не вышло — OwnerMessageError. */
-export async function sendToOwner({ chat, openToken, logDir }, text, { env = process.env, fetchImpl } = {}) {
-  if (!/^\d{1,20}$/.test(chat)) throw new OwnerMessageError("no owner chat", "nobody");
+/** Bot API бота агента с записью отправленного в архив чата; нечем — OwnerMessageError. target — ownerTarget. */
+export async function ownerApi({ openToken, logDir }, { env = process.env, fetchImpl } = {}) {
   const token = await openToken();
   if (!token) throw new OwnerMessageError("no token", "nobody");
   // Подмена адреса — только в тестах и на петле; иначе отказ, а не токен на чужой сервер.
   const base = apiBaseFromEnv(env);
   // Тот же архив, что пишет движок: у Codex он в state — иначе сообщения нет в истории чата агента.
   const chatLog = logDir ? createChatLog({ fileFor: (id) => chatLogFile(logDir, id) }) : null;
-  let tg;
-  try { tg = createTelegramApi(token, { base, ...(fetchImpl ? { fetchImpl } : {}), onResult: (...sent) => chatLog?.called(...sent) }); }
+  try { return createTelegramApi(token, { base, ...(fetchImpl ? { fetchImpl } : {}), onResult: (...sent) => chatLog?.called(...sent) }); }
   catch { throw new OwnerMessageError("no token", "nobody"); } // токен не того вида — как его нет
-  for (const part of text ? chunkText(text, TELEGRAM_TEXT_LIMIT, "newline") : []) {
+}
+
+/**
+ * Отправить text (длинный — частями). silent — без звука; replyMarkup — кнопки под последней частью. Ответ —
+ * номер последнего сообщения. Не вышло — OwnerMessageError.
+ */
+export async function sendToOwner(target, text, { env = process.env, fetchImpl, silent = true, replyMarkup = null } = {}) {
+  const { chat } = target;
+  if (!/^\d{1,20}$/.test(chat)) throw new OwnerMessageError("no owner chat", "nobody");
+  const tg = await ownerApi(target, { env, fetchImpl });
+  const parts = text ? chunkText(text, TELEGRAM_TEXT_LIMIT, "newline") : [];
+  let messageId = null;
+  for (const [i, part] of parts.entries()) {
+    const buttons = replyMarkup && i === parts.length - 1 ? { reply_markup: replyMarkup } : {};
     try {
-      await tg.call("sendMessage", { chat_id: chat, text: part, disable_notification: true, link_preview_options: { is_disabled: true } }, { timeoutMs: SEND_TIMEOUT_MS });
+      const sent = await tg.call("sendMessage", { chat_id: chat, text: part, disable_notification: silent, link_preview_options: { is_disabled: true }, ...buttons }, { timeoutMs: SEND_TIMEOUT_MS });
+      messageId = Number(sent?.message_id) || null;
     } catch (error) { throw sendFailure(error); }
   }
+  return messageId;
 }

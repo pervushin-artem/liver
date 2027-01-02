@@ -92,8 +92,8 @@ export function createLifecycle({ env, tr, failed }, { runtime, terminals, killP
     ["POST", /^\/api\/shutdown$/, (body) => shutdown({ agents: body?.agents === true, browser: body?.browser === true })],
     // Панель обновилась на диске, а сервер работает прежней версией: перезапустить сервер и
     // службу тем же путём, что после обновления. Агенты не останавливаются.
-    ["POST", /^\/api\/restart$/, async () => {
-      try { await restartOnce(); } catch (error) { throw new HttpError(503, messageOf(error, panelTranslator(env))); }
+    ["POST", /^\/api\/restart$/, async (body) => {
+      try { await restartOnce({ window: body?.window !== false }); } catch (error) { throw new HttpError(503, messageOf(error, panelTranslator(env))); }
       return { restarting: true };
     }],
   ];

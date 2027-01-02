@@ -206,6 +206,12 @@ function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Ro
             $script:accessGuardNext = [datetime]::MinValue
             return (New-PanelActionResult $true (Get-PanelText 'ps.action.refreshed') 0)
         }
+        'liver' {
+            # Дело самой панели (console-core\liver-jobs.mjs): начинает отдельный процесс, супервизор его не ждёт.
+            $answer = Invoke-NodeJson @((Join-Path $repoRoot 'console-core\liver-job-cli.mjs'), $Value)
+            if (-not $answer) { return (New-PanelActionResult $false (Get-PanelText 'liver.job.not_started')) }
+            return (New-PanelActionResult ([bool]$answer.ok) ([string]$answer.message) 0)
+        }
         'quit' {
             # quit agents — «Остановить → Всё»: агенты и выход одним шагом цикла, между ними
             # сон, будильник и таймеры никого не поднимут.

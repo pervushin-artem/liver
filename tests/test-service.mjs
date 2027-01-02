@@ -694,7 +694,8 @@ test("команды: старые, испорченные и чужие не и
   assert.deepEqual(t.started.filter((key) => key === "codex:cx"), []);
   assert.deepEqual(readdirSync(commandsDir(t.env)).sort(), ["half-written.tmp", "x.json"], "чужие файлы не тронуты");
   assert.equal(service.tick().length, 0);
-  for (const action of PANEL_ACTIONS.filter((a) => a.id !== "quit")) {
+  // liver начинает настоящий отдельный процесс: весь его путь — в tests/test-liver-job.mjs.
+  for (const action of PANEL_ACTIONS.filter((a) => !["quit", "liver"].includes(a.id))) {
     const value = action.scope === "chat" ? "dm-1" : action.id === "model" ? "claude-opus-5-5" : "";
     const result = await t.command(service, action.id, action.scope === "agent" ? "codex:cx" : action.scope === "chat" ? "claude:chat" : "", value);
     assert.ok(result && result.message && !/^registry\./.test(result.message), `${action.id}: понятный ответ`);

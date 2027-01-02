@@ -58,7 +58,7 @@ test("мост Codex: /restart — меню у владельца, отказы,
 
   const menu = await until(() => bot.calls.find((c) => c.method === "setMyCommands"), { what: () => `меню бота\n${first.output()}` });
   assert.deepEqual(menu.body.scope, { type: "chat", chat_id: OWNER });
-  assert.deepEqual(menu.body.commands.map((c) => c.command), ["status", "new", "help", "restart", "model", "effort"]);
+  assert.deepEqual(menu.body.commands.map((c) => c.command), ["status", "new", "help", "restart", "model", "effort", "liver"]);
   // Меню пишется до первого опроса: опрос ждём, а не проверяем сразу.
   const poll = await until(() => bot.calls.find((c) => c.method === "getUpdates"), { what: "первый опрос" });
   assert.ok(poll.body.allowed?.includes("callback_query"), "мост просит нажатия кнопок");

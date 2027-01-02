@@ -1,4 +1,4 @@
-// Команды владельца в меню бота: /restart, /model, /effort (docs/ЧАТЫ.md, «Команды владельца в
+// Команды владельца в меню бота: /restart, /model, /effort, /liver (docs/ЧАТЫ.md, «Команды владельца в
 // Telegram»). Исполняет панель, а не модель агента: приёмник Telegram (мост Codex, плагин Claude
 // общего режима, роутер чатов) узнаёт команду раньше агента и отдаёт её сюда вместе с нажатиями
 // кнопок и своим вызовом Bot API. Приёмник знает только этот модуль: новая команда — строка
@@ -13,7 +13,7 @@ import { engineOf } from "./engines.mjs";
 import { StaleCodeError, lazyImport } from "./lazy-import.mjs";
 import { serviceText } from "./service-text.mjs";
 import {
-  CALLBACK_PREFIX, CONFIRM_MS, GROUP_REFUSAL_MS, commandNameOf, commandOwnerOf, commandTargetOf, commandTranslator, commandVerdict,
+  CALLBACK_PREFIX, CONFIRM_MS, GROUP_REFUSAL_MS, LIVER_FILE, commandNameOf, commandOwnerOf, commandTargetOf, commandTranslator, commandVerdict,
   createButtonStore, parseCallback,
 } from "./telegram-command-base.mjs";
 import { sameSecret } from "./signature.mjs";
@@ -21,6 +21,9 @@ import { RESTART_FILE, RESTART_RESULT_MS, createRestartCommand } from "./telegra
 
 // Настройки агента — отдельным модулем и только при первой такой команде (реестр, каталоги моделей).
 const setting = (name) => async (ctx) => (await lazyImport(() => import("./telegram-agent-setting.mjs"), { t: ctx.t, log: ctx.log })).createSettingCommand(ctx, name);
+
+// Управление самой панелью — тоже отложенно.
+const liver = async (ctx) => (await lazyImport(() => import("./telegram-liver.mjs"), { t: ctx.t, log: ctx.log })).createLiverCommand(ctx);
 
 /**
  * Команды по порядку меню. file — запрос с кнопками в каталоге состояния бота; refusal — отказ
@@ -32,6 +35,7 @@ export const PANEL_COMMANDS = Object.freeze([
   { name: "restart", file: RESTART_FILE, refusal: "restart.telegram.owner_only", expired: "restart.telegram.expired", available: () => true },
   { name: "model", file: "panel-model.json", refusal: "agent_setting.telegram.owner_only", expired: "agent_setting.telegram.expired", available: () => true, create: setting("model") },
   { name: "effort", file: "panel-effort.json", refusal: "agent_setting.telegram.owner_only", expired: "agent_setting.telegram.expired", available: (caps) => caps.efforts.length > 0, create: setting("effort") },
+  { name: "liver", file: LIVER_FILE, refusal: "liver.telegram.owner_only", expired: "liver.telegram.expired", available: () => true, create: liver },
 ]);
 const NAMES = Object.freeze(PANEL_COMMANDS.map((c) => c.name));
 const BY_NAME = new Map(PANEL_COMMANDS.map((c) => [c.name, c]));
@@ -66,9 +70,9 @@ export function createPanelCommands({
     file: join(stateDir, c.file), now, log: (m) => log(`команды: /${c.name}: ${m}`),
     onExpire: (record) => edit(record, record.expired ?? say(tn(c.expired, { command: `/${c.name}` }))).catch(quiet("срок не показан")),
   })]));
-  const ctx = (name) => ({ env, agentId, target, t: tn, say, call, log: (m) => log(`команды: /${name}: ${m}`), now, store: stores.get(name), confirmMs, edit, quiet });
+  const ctx = (name) => ({ env, agentId, target, t: tn, say, call, log: (m) => log(`команды: /${name}: ${m}`), now, store: stores.get(name), confirmMs, edit, quiet, resultMs, ...(stepMs ? { stepMs } : {}) });
 
-  const restart = createRestartCommand({ ...ctx("restart"), resultMs, ...(stepMs ? { stepMs } : {}) });
+  const restart = createRestartCommand(ctx("restart"));
   const handlers = new Map([["restart", Promise.resolve(restart)]]);
   function handler(name) {
     if (!handlers.has(name)) {
@@ -152,14 +156,16 @@ export function createPanelCommands({
     await run.press(choice, record, answer);
   }
 
-  /** Новый процесс: итог перезапуска прежнего и сроки открытых кнопок — без загрузки команд. */
+  /** Новый процесс: итог отданного прежним и сроки открытых кнопок; ради одних сроков команда не грузится. */
   async function resume() {
-    await restart.resume();
-    for (const [name, store] of stores) {
-      if (name === "restart") continue;
+    await Promise.all([...stores].map(async ([name, store]) => {
+      if (name === "restart") { await restart.resume(); return; }
       const record = store.read();
-      if (record && !(await store.resumeAsked(record))) store.take(record.token); // вид неизвестен — убрать
-    }
+      if (!record || await store.resumeAsked(record)) return;
+      const run = record.state === "queued" ? await handler(name) : null;
+      if (run?.resume) await run.resume(record);
+      else store.take(record.token); // вид неизвестен — убрать
+    }));
   }
 
   /**

@@ -24,6 +24,8 @@ import { agentRoots, consoleHome, secretaryRoot } from "./paths.mjs";
 import { colleagueLine, listColleagues, mailResultText } from "./agent-mail.mjs";
 import { sendAgentMessageShown } from "./agent-mail-copy.mjs";
 import { parseArgs } from "./cli-args.mjs";
+import { lazyImport } from "./lazy-import.mjs";
+import { isPaused, readPause } from "./pause-state.mjs";
 import { translator } from "./i18n.mjs";
 import { hasForeign, whoText } from "./foreign-log.mjs";
 import { readJsonRequired, stripBom, writeFileAtomic } from "./fsutil.mjs";
@@ -34,6 +36,9 @@ import "./platform/exec-search.mjs"; // не искать программы в 
 
 const SELF = fileURLToPath(new URL("./timers.mjs", import.meta.url));
 const TICK_MS = Number(process.env.AGENT_CONSOLE_TIMER_TICK_MS || 15_000);
+
+/** Как часто демон смотрит боты остановленных агентов, пока стоит пауза: кнопку нажимают и ждут. */
+const PAUSED_LOOK_MS = Number(process.env.AGENT_CONSOLE_PAUSED_LOOK_MS || 4000);
 
 const USAGE = `Таймеры панели агентов — долговечные расписания, которые не истекают и переживают перезапуск.
 
@@ -50,6 +55,10 @@ const USAGE = `Таймеры панели агентов — долговечн
 Переписка агентов одного проекта (только для агента):
   agents                                       кому можно написать: все агенты панели
   send --to <id агента> --text "<текст>"       написать любому агенту панели
+
+Сама панель (только для агента, по просьбе владельца):
+  liver <действие>                             прислать владельцу кнопку: без его нажатия ничего не будет;
+                                               restart, update, pause, sleepon, sleepoff, winnew, winold
 
 Агент видит и меняет только свои таймеры; --agent у него можно не указывать.
 --offline start — если агент не запущен, панель его поднимет; skip (по умолчанию) —
@@ -197,12 +206,30 @@ function startDaemon(env) {
   child.unref();
 }
 
+/** На «Паузе агентов» /liver слушает демон (liver-paused.mjs): больше некому. Процесс сам по себе не держит. */
+async function listenWhilePaused(env, log) {
+  let listener = null;
+  let trouble = "";
+  for (;;) {
+    try {
+      if (!listener && isPaused(readPause(env))) listener = (await lazyImport(() => import("./liver-paused.mjs"), { log })).createPausedListener({ env, log });
+      await listener?.look();
+      trouble = "";
+    } catch (error) {
+      if (error.message !== trouble) log(`/liver на паузе: ${error.message}`);
+      trouble = error.message;
+    }
+    await new Promise((done) => { setTimeout(done, PAUSED_LOOK_MS).unref(); });
+  }
+}
+
 async function runDaemon(env) {
   securePrivateRoots(env);
   if (!claimDaemon(env, new Date(), { tickMs: TICK_MS, code: currentCodeStamp({ env }) })) return 0;   // уже работает — второй не нужен
   const logFile = join(timersDir(env), "daemon.log");
   const log = (message) => { try { appendLog(logFile, `${new Date().toISOString()} ${message}\n`); } catch { /* журнал не важнее обхода */ } };
   log(`демон таймеров запущен, pid ${process.pid}`);
+  void listenWhilePaused(env, log);
   for (;;) {
     try {
       const summary = tick({ env });
@@ -278,6 +305,12 @@ export async function runCli(argv, baseEnv = process.env) {
       case "send": {
         const result = await sendAgentMessageShown({ to: options.to === true ? "" : options.to, text: options.text === true ? "" : options.text }, { env, caller, now });
         output(options, result, mailResultText(result));
+        return 0;
+      }
+      case "liver": {
+        const { askLiver } = await lazyImport(() => import("./liver-ask.mjs")); // остальным командам он ни к чему
+        const sent = await askLiver(positional[1], { env, caller });
+        output(options, { sent }, sent);
         return 0;
       }
       case "history": {

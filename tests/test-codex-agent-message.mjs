@@ -58,6 +58,19 @@ test("AgentMessage: отказ — текстом модели, без искл�
   } finally { done(); }
 });
 
+test("AgentMessage: адрес «liver:» — просьба о самой панели, от имени агента; отказ — текстом модели", async () => {
+  const { env, done } = sandbox();
+  try {
+    const asked = [];
+    const ask = async (action, options) => { asked.push([action, options.caller]); return "asked"; };
+    assert.deepEqual(await executeAgentMessage({ action: "send", to: "liver:", text: "restart" }, { env, agentId: "artist", ask }), { success: true, text: "asked" });
+    assert.deepEqual(asked, [["restart", { kind: "agent", agentId: "artist" }]]);
+    // Без подмены: фоновой службы в песочнице нет.
+    const refused = await executeAgentMessage({ action: "send", to: "liver:", text: "restart" }, { env, agentId: "artist" });
+    assert.deepEqual([refused.success, refused.text.length > 0], [false, true]);
+  } finally { done(); }
+});
+
 test("AgentMessage: изолированный проект закрыт и в списке, и для сообщения", async () => {
   const { env, done } = sandbox();
   try {

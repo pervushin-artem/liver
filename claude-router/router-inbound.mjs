@@ -58,7 +58,7 @@ export function createInbound(router) {
     const message = update.message;
     if (!message) return;
     noteUnallowedGroup(message);
-    // Команды владельца (/restart, /model, /effort) исполняет панель, а не сессия: до очереди чата
+    // Команды владельца (/restart, /model, /effort, /liver) исполняет панель, а не сессия: до очереди чата
     // они не доходят (console-core/telegram-commands.mjs).
     if (panelCommands?.isCommand(message, botUsername)) {
       const access = loadAccess();

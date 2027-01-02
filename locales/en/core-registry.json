@@ -145,6 +145,7 @@
   "files.error.foreign_owner": "The folder {path} belongs to another user. It holds tokens and access lists, so it is not safe to use.",
   "files.error.not_private": "Could not make the folder {path} private: its file system does not change permissions. Move the panel data to a regular disk.",
   "registry.command.quit_value": "quit: agents or empty",
+  "registry.command.liver_value": "panel job: bad value",
   "registry.service.quit_all": "agents stopped, the service is stopping",
   "registry.accounts.no_tmux": "Signing in to Claude needs tmux: install it (sudo apt install tmux or brew install tmux) and press «Connect» again",
   "registry.accounts.claude_tab": "Claude sign-in",

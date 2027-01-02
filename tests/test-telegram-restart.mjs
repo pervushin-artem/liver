@@ -28,6 +28,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const read = (path) => readFileSync(join(root, path), "utf8");
 const MODULE = join(root, "console-core", "telegram-commands.mjs");
 const SETTING_MODULE = join(root, "console-core", "telegram-agent-setting.mjs");
+const LIVER_MODULE = join(root, "console-core", "telegram-liver.mjs");
 
 const OWNER = "7001";
 const GUEST = "7002";
@@ -105,8 +106,8 @@ async function ask(restart, api) {
 
 test("команда: /restart, /model, /effort и с именем своего бота — да; чужой бот, другое слово, середина текста, подпись к файлу — нет", () => {
   const msg = (text, extra = {}) => ({ text, entities: [{ type: "bot_command", offset: 0, length: String(text).split(" ")[0].length }], ...extra });
-  assert.deepEqual(PANEL_COMMANDS.map((c) => c.name), ["restart", "model", "effort"]);
-  for (const text of ["/restart", "/restart now", "/restart@Agent_One_Bot", "/restart@agent_one_bot x", "/model", "/effort@agent_one_bot"]) assert.ok(isPanelCommand(msg(text), "agent_one_bot"), text);
+  assert.deepEqual(PANEL_COMMANDS.map((c) => c.name), ["restart", "model", "effort", "liver"]);
+  for (const text of ["/restart", "/restart now", "/restart@Agent_One_Bot", "/restart@agent_one_bot x", "/model", "/effort@agent_one_bot", "/liver"]) assert.ok(isPanelCommand(msg(text), "agent_one_bot"), text);
   for (const text of ["/restart@other_bot", "/restarted", "please /restart", "restart", "/Restart", "", "/models", "/start", "/effort@other_bot"]) assert.ok(!isPanelCommand(msg(text), "agent_one_bot"), text);
   assert.ok(!isPanelCommand(msg("/restart@agent_one_bot"), ""), "имя бота неизвестно — с именем не наша");
   assert.ok(!isPanelCommand({ text: "/restart" }, "agent_one_bot"), "без отметки команды Telegram — не команда");
@@ -331,16 +332,16 @@ test("меню: только в личке владельца, свои кома
   assert.equal(await make(s, api).menu(["start", "help", "status"]), true);
   const [set] = api.of("setMyCommands");
   assert.deepEqual(set.scope, { type: "chat", chat_id: OWNER });
-  assert.deepEqual(set.commands.map((c) => c.command), ["start", "help", "status", "restart", "model", "effort"]);
-  assert.deepEqual(set.commands.slice(3).map((c) => c.description), ["restart", "model", "effort"].map((name) => T(`telegram.menu.${name}`)));
+  assert.deepEqual(set.commands.map((c) => c.command), ["start", "help", "status", "restart", "model", "effort", "liver"]);
+  assert.deepEqual(set.commands.slice(3).map((c) => c.description), ["restart", "model", "effort", "liver"].map((name) => T(`telegram.menu.${name}`)));
   for (const lang of ["ru", "en"]) {
     const tr = translator(lang);
-    for (const name of ["start", "help", "status", "new", "restart", "model", "effort"]) assert.notEqual(tr(`telegram.menu.${name}`), `telegram.menu.${name}`, `${lang}: ${name}`);
+    for (const name of ["start", "help", "status", "new", "restart", "model", "effort", "liver"]) assert.notEqual(tr(`telegram.menu.${name}`), `telegram.menu.${name}`, `${lang}: ${name}`);
   }
   // У движка без шкалы ступеней пункта «Насколько тщательно думать» в меню нет.
   const local = fakeApi();
   await make(s, local, { agent: { engine: "local", id: "cook" }, ownerOf: () => OWNER }).menu(["status"]);
-  assert.deepEqual(local.of("setMyCommands")[0].commands.map((c) => c.command), ["status", "restart", "model"]);
+  assert.deepEqual(local.of("setMyCommands")[0].commands.map((c) => c.command), ["status", "restart", "model", "liver"]);
   const lonely = fakeApi();
   writeFileSync(join(s.stateDir, "access.json"), JSON.stringify({ dmPolicy: "allowlist", allowFrom: [OWNER, GUEST], groups: {} }));
   assert.equal(await make(s, lonely).menu(["start"]), false);
@@ -440,7 +441,7 @@ test("вставки под bun в обе стороны: v2 у claude преж�
   const v2 = applyRestartPatch(SYNTHETIC).text;
   const v1 = readFileSync(join(root, "tests", "fixtures", "plugin-restart-v1.ts.txt"), "utf8");
   const restartModule = join(root, "console-core", "telegram-restart.mjs");
-  const commands = [["restart", "model", "effort"], "/^lvr-/", "start"];
+  const commands = [["restart", "model", "effort", "liver"], "/^lvr-/", "start"];
   assert.deepEqual(run(v2, { AGENT_CONSOLE_COMMANDS_MODULE: MODULE }), commands, "новый лаунчер");
   assert.deepEqual(run(v2, { AGENT_CONSOLE_RESTART_MODULE: restartModule }), commands, "claude прежнего лаунчера: модуль команд — рядом с модулем v1");
   assert.deepEqual(run(v2, {}), ["start"], "без переменных — плагин как прежде");
@@ -469,7 +470,7 @@ test("настоящий плагин: цепочка правок ставит 
   assert.doesNotMatch(result.state, /no-anchor/, result.state);
   execFileSync(BUN, ["build", "--no-bundle", join(plugin, "server.ts")], { windowsHide: true, stdio: "ignore" });
   const probe = join(dir, "probe.mjs");
-  // Модуль настроек агента плагин грузит лениво, при первой /model или /effort, — тоже под bun.
-  writeFileSync(probe, `const mod = await import(${JSON.stringify(pathToFileURL(MODULE).href)});\nconst r = mod.createPanelCommands({ stateDir: ${JSON.stringify(dir)}, call: async () => {}, agent: { engine: "claude", id: "cook" } });\nconst setting = await import(${JSON.stringify(pathToFileURL(SETTING_MODULE).href)});\nconsole.log(typeof r.command, typeof r.callback, typeof r.resume, typeof r.menu, r.names.join(","), typeof setting.createSettingCommand);\n`);
-  assert.equal(execFileSync(BUN, ["run", probe], { windowsHide: true, encoding: "utf8" }).trim(), "function function function function restart,model,effort function");
+  // Модули настроек агента и самой панели плагин грузит лениво, при первой своей команде, — тоже под bun.
+  writeFileSync(probe, `const mod = await import(${JSON.stringify(pathToFileURL(MODULE).href)});\nconst r = mod.createPanelCommands({ stateDir: ${JSON.stringify(dir)}, call: async () => {}, agent: { engine: "claude", id: "cook" } });\nconst setting = await import(${JSON.stringify(pathToFileURL(SETTING_MODULE).href)});\nconst liver = await import(${JSON.stringify(pathToFileURL(LIVER_MODULE).href)});\nconsole.log(typeof r.command, typeof r.callback, typeof r.resume, typeof r.menu, r.names.join(","), typeof setting.createSettingCommand, typeof liver.createLiverCommand);\n`);
+  assert.equal(execFileSync(BUN, ["run", probe], { windowsHide: true, encoding: "utf8" }).trim(), "function function function function restart,model,effort,liver function function");
 });

@@ -163,6 +163,8 @@ const ACTION_PLACEMENT = {
   "stop-all": "stop-dialog", sleep: "settings", refresh: "none", quit: "stop-dialog",
   // Пауза агентов — выключатель в шапке (pause.js) и пункт меню значка в трее.
   pause: "header",
+  // Дело панели просят из Telegram, а на странице у перезапуска, обновления и окна свои кнопки.
+  liver: "none",
   // Действия одного чата агента в режиме «сессия на чат»: строка чата в обзоре и раздел «Чаты».
   "chat-stop": "chat", "chat-restart": "chat", "chat-reset-context": "chat", "chat-resume-loop": "chat",
 };

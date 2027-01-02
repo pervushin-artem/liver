@@ -13,9 +13,10 @@ import { HttpError } from "./server-errors.mjs";
  * После обновления и по кнопке «Включить новую версию»: перезапуск отдельным процессом
  * (web-panel/restart.mjs). Сервер выходит, только когда помощник точно запущен
  * (web-panel/restart-launch.mjs); не запустился — исключение, сервер работает дальше.
+ * window: false — окно не открывать: его и не было (дело из Telegram, liver-job.mjs).
  */
-export async function restartPanelProcess({ env = process.env } = {}) {
-  await launchRestartHelper({ env, serverPid: process.pid });
+export async function restartPanelProcess({ env = process.env, window = true } = {}) {
+  await launchRestartHelper({ env, serverPid: process.pid, extraArgs: window ? [] : ["--no-browser"] });
   setTimeout(() => process.exit(0), 300);
 }
 
@@ -81,12 +82,12 @@ export function createUpdate({ env, clock, tr }, { updater, restartAfterUpdate, 
   }
   // Перезапуск один за раз: второе нажатие ждёт того же помощника, а не запускает второго.
   let restartJob = null;
-  function restartOnce() {
-    restartJob ??= Promise.resolve().then(() => restartAfterUpdate({ env })).catch((error) => { restartJob = null; throw error; });
+  function restartOnce({ window = true } = {}) {
+    restartJob ??= Promise.resolve().then(() => restartAfterUpdate({ env, window })).catch((error) => { restartJob = null; throw error; });
     return restartJob;
   }
   /** Поставить версию и перезапуститься — кнопкой и автообновлением, под одним замком. */
-  async function installUpdate(target) {
+  async function installUpdate(target, { window = true } = {}) {
     if (updating) throw new HttpError(409, tr("update.running"));
     updating = true;
     try {
@@ -98,7 +99,7 @@ export function createUpdate({ env, clock, tr }, { updater, restartAfterUpdate, 
       catch (error) { updating = false; for (const part of partJobs()) part.resume(); throw error; }
       forgetKnown();
       // Версия уже стоит; не начался перезапуск — сервер остаётся на прежней, страница скажет почему.
-      try { await restartOnce(); } catch (error) { return { ...result, restarting: false, restartError: messageOf(error, panelTranslator(env)) }; }
+      try { await restartOnce({ window }); } catch (error) { return { ...result, restarting: false, restartError: messageOf(error, panelTranslator(env)) }; }
       return { ...result, restarting: true };
     } finally { updating = false; }
   }
@@ -122,7 +123,7 @@ export function createUpdate({ env, clock, tr }, { updater, restartAfterUpdate, 
   const routes = [
     ["GET", /^\/api\/update$/, () => updateView(false)],
     ["POST", /^\/api\/update\/check$/, () => updateView(true)],
-    ["POST", /^\/api\/update$/, (body) => installUpdate(body?.target)],
+    ["POST", /^\/api\/update$/, (body) => installUpdate(body?.target, { window: body?.window !== false })],
     ["POST", /^\/api\/update\/notice\/dismiss$/, () => { autoUpdater.dismiss(); dismissProblems(consoleHome(env)); return { ok: true }; }],
     ["PUT", /^\/api\/update\/auto$/, (body) => ({ auto: autoUpdater.setEnabled(body?.auto === true) })],
   ];

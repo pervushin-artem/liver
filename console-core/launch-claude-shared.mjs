@@ -89,7 +89,7 @@ export function sharedEnv({ agent, project, stateDir }, { access, computer = nul
   out.AGENT_CONSOLE_SEEN_GROUPS_MODULE = join(REPO, "console-core", "seen-groups.mjs");
   // Агент занят долгим делом, а человек ждёт ответа: плагин один раз пишет за него.
   out.AGENT_CONSOLE_BUSY_NOTICE_MODULE = join(REPO, "console-core", "busy-notice.mjs");
-  // Команды владельца в меню бота (/restart, /model, /effort): исполняет панель, а не агент.
+  // Команды владельца в меню бота (/restart, /model, /effort, /liver): исполняет панель, а не агент.
   out.AGENT_CONSOLE_COMMANDS_MODULE = join(REPO, "console-core", "telegram-commands.mjs");
   // И прежняя переменная: плагин, где осталась вставка restart v1, грузит по ней /restart.
   out.AGENT_CONSOLE_RESTART_MODULE = join(REPO, "console-core", "telegram-restart.mjs");

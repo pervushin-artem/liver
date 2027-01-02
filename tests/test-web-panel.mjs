@@ -1325,6 +1325,8 @@ test("перезапуск не начался — сервер остаётся
     assert.equal(res.status, 503);
     assert.match(res.json.error, /restart did not start \(detached: no ready mark in 10 s\)/);
     assert.equal(seen[0].env, env, "помощник запускается с окружением панели");
+    await s.send("POST", "/api/restart", { window: false });
+    assert.deepEqual(seen.map((options) => options.window), [true, false], "окна не было (/liver) — его и не открывать");
     assert.equal((await s.get("/api/state")).status, 200, "сервер работает дальше");
     const update = await s.send("POST", "/api/update", { target: "v1.1.0" });
     assert.equal(update.status, 200);

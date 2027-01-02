@@ -112,9 +112,9 @@ test("действия супервизора, клавиши консоли и 
   assert.deepEqual([...own].sort(), JSON.parse(readFileSync(join(root, "console-core", "panel-actions.json"), "utf8")).navigationKeys.sort());
   assert.match(loop, /Resolve-ConsoleKeyAction \(\[string\]\$key\.Key\)/);
   // Клавиша есть у каждого действия, КРОМЕ действий чата: строк чатов в консоли нет
-  // (docs/ЧАТЫ.md), их кнопки — только в вебе. Равенством, а не «у кого-то есть».
+  // (docs/ЧАТЫ.md), их кнопки — только в вебе, — и дел панели: их просят из Telegram. Равенством, а не «у кого-то есть».
   for (const action of PANEL_ACTIONS) {
-    assert.equal(action.consoleKeys.length === 0, action.scope === "chat", `${action.id}: клавиша есть ровно у действий не-чата`);
+    assert.equal(action.consoleKeys.length === 0, ["chat", "job"].includes(action.scope), `${action.id}: клавиша есть ровно у действий не-чата и не дел панели`);
   }
   const byKey = new Map();
   for (const action of PANEL_ACTIONS) for (const key of action.consoleKeys) byKey.set(key, [...(byKey.get(key) ?? []), action.id]);
@@ -132,7 +132,7 @@ test("действия супервизора, клавиши консоли и 
   // (POST /api/shutdown выполняет stop-all и quit), отдельная кнопка дублировала бы его.
   const viaShutdown = new Set(["quit"]);
   // «Проверить» кнопки нет: страница опрашивает состояние сама.
-  const notInWeb = new Set(["refresh"]);
+  const notInWeb = new Set(["refresh", "liver"]);
   const chatList = /function chatActions\(chat\) \{([\s\S]*?)\n  \}/.exec(read("web-panel/public/dash-agent.js"))?.[1] ?? "";
   const chatActionIds = new Set([...chatList.matchAll(/\{ id: "([a-z-]+)"/g)].map((m) => m[1]));
   assert.ok(chatActionIds.size > 0, "dash-agent.js: список действий чата");

@@ -23,7 +23,7 @@ test("/restart: меню у владельца, отказ группе и др�
     writeFileSync(join(t.consoleHome, "runtime", "status.json"), JSON.stringify({ writtenAt: new Date().toISOString(), supervisor: { pid: process.pid, mode: "test" }, agents: [] }));
     const menu = await waitFor(() => t.api.calls.find((c) => c.method === "setMyCommands"), 15_000, "меню бота");
     assert.deepEqual(menu.body.scope, { type: "chat", chat_id: String(OWNER) });
-    assert.deepEqual(menu.body.commands.map((c) => c.command), ["start", "help", "status", "restart", "model", "effort"]);
+    assert.deepEqual(menu.body.commands.map((c) => c.command), ["start", "help", "status", "restart", "model", "effort", "liver"]);
 
     const cmd = { entities: [{ type: "bot_command", offset: 0, length: 8 }] };
     t.api.push(grp("/restart", cmd));

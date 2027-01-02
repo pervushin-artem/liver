@@ -1,6 +1,6 @@
-// Общая основа команд владельца в меню бота (/restart, /model, /effort; docs/ЧАТЫ.md, «Команды
+// Общая основа команд владельца в меню бота (/restart, /model, /effort, /liver; docs/ЧАТЫ.md, «Команды
 // владельца в Telegram»): кто может, разбор команды и нажатия, одноразовые кнопки со сроком.
-// Сами команды — console-core/telegram-restart.mjs и console-core/telegram-agent-setting.mjs,
+// Сами команды — console-core/telegram-restart.mjs, telegram-agent-setting.mjs и telegram-liver.mjs,
 // их перечень и разбор входящего — console-core/telegram-commands.mjs.
 //
 // Кто может: только владелец (commandOwnerOf: id из 2FA, без неё — единственный человек списка
@@ -23,6 +23,8 @@ import { sameSecret } from "./signature.mjs";
 
 /** Сколько действуют кнопки. */
 export const CONFIRM_MS = 2 * 60_000;
+/** Запрос /liver и просьбы агента о панели (liver-ask.mjs) в каталоге состояния бота: открыт один на двоих. */
+export const LIVER_FILE = "panel-liver.json";
 /** Отказ в одной группе — не чаще раза в этот срок: участники не засыплют чат ответами бота. */
 export const GROUP_REFUSAL_MS = 10 * 60_000;
 /** Кнопка: lvr-<команда>:<выбор>:<ключ запроса>; callback_data Telegram — до 64 байт. */
@@ -142,5 +144,8 @@ export function createButtonStore({ file, log, now, onExpire, readTaken = readJs
     return true;
   }
 
-  return { read, take, write, arm, expire, resumeAsked, disarm: () => clearTimeout(timer) };
+  /** Свой файл команды рядом с запросом. */
+  const fileNear = (suffix) => file.replace(/\.json$/, `-${suffix}.json`);
+
+  return { read, take, write, arm, expire, resumeAsked, fileNear, disarm: () => clearTimeout(timer) };
 }
