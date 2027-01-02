@@ -240,7 +240,7 @@ test("что сказать в «Настройках»: каждое состо
   assert.equal(st(false, user, highest), "off");
   assert.equal(st(false, admin, least), "off_pending");
   const keys = translator("ru");
-  for (const state of ["on", "off", "missing", "restart", "no_admin", "off_pending", "unknown"]) assert.ok(keys.has(`settings.elevation.state_${state}`), state);
+  for (const word of ["text_on", "text_off", "price", ...["missing", "restart", "no_admin", "off_pending", "unknown"].map((state) => `state_${state}`)]) assert.ok(keys.has(`settings.elevation.${word}`), word);
 });
 
 test("выключатель: по умолчанию включён; LIVER_ELEVATION=off (песочница тестов) выключает всё", async () => {

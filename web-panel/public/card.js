@@ -418,7 +418,7 @@
     const list = timers?.timers ?? [];
     const alive = timers?.daemon?.alive !== false;
     setChildren(panels.timers,
-      timers && !alive ? daemonDownNote("timer.daemon_down_card") : null,
+      timers && !alive ? daemonDownNote() : null,
       list.length ? timerList(list, { compact: true, daemonAlive: alive, redraw }) : h("p", { class: "hint" }, t("timer.none")),
       h("div", { class: "actions" }, newTimerButton(() => openTimerDialog({ agentId: row.id, onDone: redraw }), { small: true })),
     );
