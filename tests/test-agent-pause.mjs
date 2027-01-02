@@ -398,7 +398,7 @@ function world() {
     activity: (a) => ({ state: t.states[a.key] ?? "idle", channel: true, chats: null, lastActivity: null }), pending: (a) => t.pending.has(a.key),
     memory: () => new Map(), background: () => false, probe: async () => ({ ok: true, count: 1 }), token: () => "t",
     transcriptOf: () => join(t.root, "none.jsonl"), codeChanged: () => null, registry: () => null, reap: async () => null,
-    pauseDeps: { stopModels: async () => false, announce: () => { t.announced.push(readPause(t.env)); }, commandsOf: () => [], programRunning: () => t.program },
+    pauseDeps: { stopModels: async () => { if (t.modelsStuck) throw new Error("процесс 7 не завершился"); return false; }, announce: () => { t.announced.push(readPause(t.env)); }, commandsOf: () => [], programRunning: () => t.program },
   });
   t.command = async (service, action, target, value) => {
     const id = enqueueCommand(t.env, { action, target, value }, { now: new Date(t.time) });
@@ -413,6 +413,16 @@ function world() {
   };
   return t;
 }
+
+test("служба: сервер моделей не остановился — ответ паузы так и говорит", async () => {
+  const t = world();
+  try {
+    t.modelsStuck = true;
+    const answer = await t.command(t.make(), "pause", "", "on");
+    assert.ok([ru, en].some((text) => answer.message.endsWith(text("pause.answer.models_not_stopped"))), answer.message);
+    assert.ok(t.logs.some((line) => line.includes("процесс 7 не завершился")));
+  } finally { t.done(); }
+});
 
 test("служба: пауза останавливает всех, на паузе никто не просыпается и после перезапуска службы; снятие поднимает занятых", async () => {
   const t = world();

@@ -93,7 +93,7 @@ export function createServicePause({ env, now = Date.now, log, notify, stopAll, 
     const { stopped, failed } = await stopAll();
     nextTick = 0; // остановленных отмечает ближайший тик
     let models = "";
-    try { if (await stopModels()) models = ` ${t()("pause.answer.models_stopped")}`; } catch (error) { log(`пауза агентов: сервер моделей: ${error.message}`); }
+    try { if (await stopModels()) models = ` ${t()("pause.answer.models_stopped")}`; } catch (error) { models = ` ${t()("pause.answer.models_not_stopped")}`; log(`пауза агентов: сервер моделей: ${error.message}`); }
     const view = pauseView(state, new Date(now()));
     const key = view.until ? "on_until" : view.program ? "on_program" : "on";
     const time = view.until ? new Date(view.until).toTimeString().slice(0, 5) : "";

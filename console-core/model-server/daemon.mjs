@@ -2,7 +2,7 @@
 // консоли): место — daemon.json под замком, живость — пульс (файл переписывается каждые
 // BEAT_MS), как у демона таймеров. Поднимают его оба супервизора через ensureModelServer
 // (ensure.mjs) и только если локальные модели включены; мост — никогда. Поднят на замену демону
-// с прежним кодом (REPLACE_ARG) — сначала просит его уйти, если тот свободен.
+// с прежним кодом (REPLACE_ARG) — сначала просит его уйти, если тот свободен; отказал — выходит сам.
 //
 // Внутри: llama-server под сторожем (engine.mjs, guard.mjs), шлюз моделей перед ним
 // (model-gateway), канал управления (status, reload, issue-key, revoke-key, stop, probe) и здоровье
@@ -52,14 +52,8 @@ import { configChanges, createDeepseekSettings } from "./daemon-settings.mjs";
 import { createSpend } from "./daemon-spend.mjs";
 import { createEngine } from "./engine.mjs";
 import {
-  BEAT_MS, TEMPLATES_DIR, appendDaemonLog, claimModelServer, engineFile, modelServerDir, REPLACE_ARG, readConfig, serverWanted, stateFile, stopModelServer, tokenFile,
+  BEAT_MS, TEMPLATES_DIR, appendDaemonLog, claimModelServer, engineFile, modelServerDir, REPLACE_ARG, readConfig, retireModelServer, serverWanted, stateFile, tokenFile,
 } from "./index.mjs";
-
-/**
- * Сколько демон, которого меняют, должен быть без обращений. Не меньше срока, на который устаревает снимок
- * супервизора (STATUS_STALE_MS): по нему видно идущие ходы, а начавшийся после него обратился к шлюзу.
- */
-export const REPLACE_QUIET_MS = 45_000;
 
 /** Код этого демона: всё, что он загружает, и шаблоны разговора, которые читает движок. */
 const daemonCode = () => codeOf(["daemon.mjs", ...readdirSync(TEMPLATES_DIR).map((name) => `templates/${name}`)].map((name) => `console-core/model-server/${name}`));
@@ -84,6 +78,7 @@ function reapLeftovers(env, log) {
  * @param {object} [o.hardware]   железо (detectHardware) — подставляют проверки
  * @param {string} [o.engineRunner]  "node": движок — скрипт Node (поддельный llama-server проверок)
  * @param {object} [o.previous]   состояние прежнего демона: его порты берутся, если свободны
+ * @param {boolean} [o.successor]  прежний ушёл по просьбе этого: остановка тем временем отменяет и его
  * @param {object} [o.engineOptions]  выдержки и сроки engine.mjs — для проверок
  * @returns {Promise<{already?:true, disabled?:true, stopped?:Promise<string>, stop?:(reason?:string)=>Promise<void>}>}
  */
@@ -91,6 +86,7 @@ export async function runDaemon({
   env = process.env, hardware = null, detect = detectHardware, engineRunner = env.AGENT_CONSOLE_MODEL_ENGINE_RUNNER,
   engineOptions = {}, onExitHook = true, deepseekKey = () => openDeepseekKeyAsync({ env }),
   previous = readJsonOrDefault(stateFile(env), null),
+  successor = false,
   cudaRetryLoadTimeoutMs, cudaCrashLimit, cudaCrashWindowMs, // не заданы — пределы daemon-cuda.mjs
   // Канал управления: на Windows — именованная труба (index.mjs, «канал управления»).
   controlPipe = usesNamedPipes(),
@@ -98,7 +94,7 @@ export async function runDaemon({
   securePrivateRoots(env);
   mkdirSync(modelServerDir(env), { recursive: true });
   const code = daemonCode();
-  if (!claimModelServer(env, { code })) return { already: true };
+  if (!claimModelServer(env, { code }, { successor })) return { already: true };
   const log = (event) => appendDaemonLog(env, event);
   const config = readConfig(env);
   if (!serverWanted(config)) {
@@ -192,9 +188,10 @@ export async function runDaemon({
       ...createCommands(daemon),
       status: async () => ({ status: status() }),
       reload,
-      // pid — просьба к демону с этим номером, quietMs — только если столько времени к модели не обращались.
+      // pid — просьба к демону с этим номером, quietMs — просьба преемника: только если столько времени к модели не
+      // обращались и демона уже не останавливают (место тогда занимать незачем).
       stop: async (body) => {
-        if ((body?.pid ?? process.pid) !== process.pid || (Number.isFinite(body?.quietMs) && gateways.usedWithin(body.quietMs))) return { stopping: false };
+        if ((body?.pid ?? process.pid) !== process.pid || (Number.isFinite(body?.quietMs) && (finishing || gateways.usedWithin(body.quietMs)))) return { stopping: false };
         setImmediate(() => shutdown("stop"));
         return { stopping: true };
       },
@@ -262,10 +259,17 @@ export async function runDaemon({
 // Запуск как программы: node console-core/model-server/daemon.mjs [--replace <номер>]
 if (isMain(import.meta.url)) {
   const at = process.argv.indexOf(REPLACE_ARG);
-  // Состояние прежнего — до просьбы: уходя, он убирает свой файл. Отказал — место занято, и выйдет этот.
+  const successor = at > 0;
+  // Состояние прежнего — до просьбы: уходя, он убирает свой файл.
   const previous = readJsonOrDefault(stateFile(), null);
-  if (at > 0) await stopModelServer(process.env, { pid: Number(process.argv[at + 1]), quietMs: REPLACE_QUIET_MS });
-  const handle = await runDaemon({ previous });
+  if (successor) {
+    const gone = await retireModelServer(process.env, Number(process.argv[at + 1])).catch((error) => {
+      appendDaemonLog(process.env, { event: "replace_failed", kind: error?.kind ?? error?.code ?? "" });
+      return false;
+    });
+    if (!gone) process.exit(0);   // работает прежний; следующий обход супервизора попробует снова
+  }
+  const handle = await runDaemon({ previous, successor });
   if (handle.stopped) {
     for (const signal of ["SIGTERM", "SIGINT", "SIGHUP", "SIGBREAK"]) {
       try { process.on(signal, () => handle.stop(signal)); } catch { /* сигнала нет на этой системе */ }

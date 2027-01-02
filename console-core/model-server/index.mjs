@@ -9,7 +9,7 @@
 // локальными моделями не пользуется, поведение панели не меняется.
 
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import http from "node:http";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +21,7 @@ import { TextError } from "../i18n.mjs";
 import { isValidId } from "../ids.mjs";
 import { appendLog } from "../log-file.mjs";
 import { consoleHome, runtimeDir } from "../paths.mjs";
+import { isPaused, readPause } from "../pause-state.mjs";
 import { cudaNeedsLibraryPath } from "../platform/programs.mjs";
 import { beatFresh } from "../timers-base.mjs";
 import { pidAlive, processIdentity } from "../platform/processes.mjs";
@@ -34,6 +35,11 @@ export const ENGINE_MARKER = "installed.json";
 export const BEAT_MS = 5_000;
 /** «Поднят на замену демону с этим номером» — в командной строке демона (ensure.mjs → daemon.mjs). */
 export const REPLACE_ARG = "--replace";
+/**
+ * Сколько демон, которого меняют, должен быть без обращений. Не меньше срока, на который устаревает снимок
+ * супервизора (STATUS_STALE_MS): по нему видно идущие ходы, а начавшийся после него обратился к шлюзу.
+ */
+export const REPLACE_QUIET_MS = 45_000;
 export const GiB = 1024 ** 3;
 
 // --- где что лежит ------------------------------------------------------------------------
@@ -50,6 +56,8 @@ export const agentsFile = (env = process.env) => join(modelServerDir(env), "agen
 export const engineFile = (env = process.env) => join(modelServerDir(env), "engine.json");
 export const modelCheckFile = (env = process.env) => join(modelServerDir(env), "model-check.json");
 export const logFile = (env = process.env) => join(modelServerDir(env), "daemon.log");
+/** Преемник, который ждёт выхода прежнего демона (retireModelServer): { pid, at }. */
+const successorFile = (env = process.env) => join(modelServerDir(env), "successor.json");
 const lockFile = (env = process.env) => join(modelServerDir(env), "claim.lock");
 /** Расход DeepSeek за сутки по агентам (токены, оценка в долларах) — пишет демон. */
 export const spendFile = (env = process.env) => join(modelServerDir(env), "spend.json");
@@ -403,11 +411,21 @@ export function readModelServer(env = process.env) {
   return { ...info, alive: beatFresh(file, beatMs) && pidAlive(info.pid) };
 }
 
-/** Захват места демона под замком (O_EXCL). false — уже работает другой. */
-export function claimModelServer(env = process.env, extra = {}) {
+/**
+ * Захват места демона под замком (O_EXCL). false — места нет: работает другой, стоит пауза агентов или преемника
+ * (successor: он просил прежнего уйти) отменили, пока он ждал. Пауза смотрится здесь, а не только тем, кто поднимал:
+ * пока прежний уходил, владелец мог её поставить.
+ */
+export function claimModelServer(env = process.env, extra = {}, { successor = false } = {}) {
   return withLock(env, () => {
     const current = readModelServer(env);
     if (current.alive && current.pid !== process.pid) return false;
+    const cancelled = successor && readJsonOrDefault(successorFile(env), null)?.pid !== process.pid;
+    if (cancelled || isPaused(readPause(env))) {
+      appendDaemonLog(env, { event: "start_cancelled", reason: cancelled ? "stopped" : "paused" });
+      return false;
+    }
+    rmSync(successorFile(env), { force: true });
     writeFileAtomic(stateFile(env), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), beatMs: BEAT_MS, ...extra }));
     return true;
   });
@@ -492,16 +510,24 @@ export async function issueAgentKey(agentId, env = process.env, engine = "local"
 /** Шлюзы демона — по движку агента: у кого в таблице движков `modelServer` (модель этой машины, DeepSeek). */
 export const GATEWAY_ENGINES = Object.freeze(ENGINES.filter((id) => ENGINE_TABLE[id].modelServer === true));
 
-const requestsNow = ({ queue, deepseek } = {}) => Boolean(queue?.running || queue?.waiting || deepseek?.running || deepseek?.waiting);
+/** Отвечает ли модель сейчас — по пульсу демона (daemon.json, status). */
+export const requestsNow = ({ queue, deepseek } = {}) => Boolean(queue?.running || queue?.waiting || deepseek?.running || deepseek?.waiting);
+
+const EXIT_MS = 5_000;
+async function exitedIn(pid, ms) {
+  for (const deadline = Date.now() + ms; pidAlive(pid);) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  return true;
+}
 
 /**
- * Остановить демона: просьбой по каналу; согласился или не ответил, а процесс остался — сигналом, если номер и правда
- * его. pid — только этого: его место мог занять новый. quietMs — только незанятого: к модели никто не обращается и не
- * обращался столько времени; не ответил — не трогать. → остановлен ли.
+ * Демон state уходит: просьбой по каналу; согласился или не ответил, а процесс остался — сигналом, если номер и
+ * правда его. quietMs — только незанятого: к модели никто не обращается и не обращался столько времени; не ответил —
+ * не трогать. false — отказал. Не вышел и от сигнала или не узнать, он ли это, — исключение not_stopped.
  */
-export async function stopModelServer(env = process.env, { pid = null, quietMs = null, timeoutMs = 20_000, kill = (id) => process.kill(id) } = {}) {
-  const state = readModelServer(env);
-  if (!state.alive || (pid !== null && state.pid !== pid)) return false;
+async function leave(env, state, { quietMs = null, timeoutMs = 20_000, kill = (id) => process.kill(id), identify = processIdentity } = {}) {
   // Демон прежней версии условий просьбы не читает: занят ли он — по его пульсу.
   if (quietMs !== null && requestsNow(state.status)) return false;
   try {
@@ -510,12 +536,54 @@ export async function stopModelServer(env = process.env, { pid = null, quietMs =
   } catch (error) {
     if (quietMs !== null) { appendDaemonLog(env, { event: "replace_failed", kind: error?.kind ?? error?.code ?? "" }); return false; }
   }
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline && pidAlive(state.pid)) await new Promise((r) => setTimeout(r, 100));
-  if (pidAlive(state.pid) && /model-server[\\/]daemon\.mjs/.test(processIdentity(state.pid)?.commandLine ?? "")) {
-    try { kill(state.pid); } catch { /* уже вышел */ }
+  if (await exitedIn(state.pid, timeoutMs)) return true;
+  const identity = identify(state.pid);
+  // Номер достался другой программе — демона уже нет.
+  if (identity && !/model-server[\\/]daemon\.mjs/.test(identity.commandLine)) return true;
+  if (identity) { try { kill(state.pid); } catch { /* уже вышел или не наш — скажет ожидание */ } }
+  if (await exitedIn(state.pid, identity ? EXIT_MS : 0)) return true;
+  throw new ModelServerError("not_stopped", { pid: state.pid });
+}
+
+/**
+ * Остановить демона и отменить преемника, который ждёт его выхода: иначе он поднял бы модель сразу после остановки.
+ * Отмена и чтение места — под замком захвата: преемник либо ещё увидит отмену, либо уже виден как демон и
+ * останавливается следующим кругом. → был ли кто остановлен; не остановился — исключение not_stopped.
+ */
+export async function stopModelServer(env = process.env, options = {}) {
+  if (!existsSync(modelServerDir(env))) return false;
+  let stopped = false;
+  for (let last = null; ;) {
+    const state = withLock(env, () => { rmSync(successorFile(env), { force: true }); return readModelServer(env); });
+    if (!state.alive || state.pid === last) return stopped;
+    last = state.pid;
+    stopped = await leave(env, state, options) || stopped;
   }
-  return true;
+}
+
+/** Преемник ждёт прежнего не дольше: его просьба, срок выхода и сигнал — с запасом. */
+const SUCCESSOR_STALE_MS = 120_000;
+
+/**
+ * Попросить демона с номером pid уйти, чтобы занять его место (claimModelServer с successor). Просящий сначала
+ * объявляет себя: остановка, пришедшая, пока он ждёт, отменит и его. false — не уйдёт: занят, место уже у
+ * другого или преемник у него есть.
+ */
+export async function retireModelServer(env, pid, { quietMs = REPLACE_QUIET_MS, ...options } = {}) {
+  const state = withLock(env, () => {
+    const current = readModelServer(env);
+    const other = readJsonOrDefault(successorFile(env), null);
+    const waiting = other && other.pid !== process.pid && Math.abs(Date.now() - other.at) < SUCCESSOR_STALE_MS && pidAlive(other.pid);
+    if (!current.alive || current.pid !== pid || waiting) return null;
+    writeFileAtomic(successorFile(env), JSON.stringify({ pid: process.pid, at: Date.now() }));
+    return current;
+  });
+  if (!state) return false;
+  let gone = false;
+  try { gone = await leave(env, state, { quietMs, ...options }); } finally {
+    if (!gone) withLock(env, () => { if (readJsonOrDefault(successorFile(env), null)?.pid === process.pid) rmSync(successorFile(env), { force: true }); });
+  }
+  return gone;
 }
 
 /** Здоровье для панели (этап 7): из файла демона, без ключей и текстов. */

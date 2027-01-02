@@ -177,7 +177,7 @@ function Invoke-AgentPause([string]$Value, [object[]]$Rows) {
     }
     $script:pauseNextTick = Get-Date   # остановленных отмечает ближайший тик
     $models = ''
-    try { $models = Stop-PauseModelServer } catch { Write-SupervisorLog "пауза агентов: сервер моделей: $($_.Exception.Message)" }
+    try { $models = Stop-PauseModelServer } catch { $models = ' ' + (Get-PanelText 'pause.answer.models_not_stopped'); Write-SupervisorLog "пауза агентов: сервер моделей: $($_.Exception.Message)" }
     $key = $(if ($state.view.until) { 'pause.answer.on_until' } elseif ($state.view.program) { 'pause.answer.on_program' } else { 'pause.answer.on' })
     $time = $(if ($state.view.until) { ([datetime]$state.view.until).ToLocalTime().ToString('HH:mm') } else { '' })
     $message = (Get-PanelText $key @{ count = $alive.Count; time = $time; program = [string]$state.view.program }) + $models
@@ -200,8 +200,9 @@ function Stop-PauseModelServer {
         $env:AGENT_CONSOLE_AGENT_ID = $null
         $ErrorActionPreference = 'Continue'
         $null = & node $script:pauseModelCli 'stop' '--json-out' $out 2>$null
-        if (-not (Test-Path -LiteralPath $out)) { return '' }
+        if (-not (Test-Path -LiteralPath $out)) { throw 'node: model server CLI gave no answer' }
         $result = [IO.File]::ReadAllText($out, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        if ($result.error) { throw [string]$result.error }
         if ($result.stopped) { return ' ' + (Get-PanelText 'pause.answer.models_stopped') }
         return ''
     }

@@ -12,6 +12,7 @@
   "pause.answer.dismissed": "Подъём после паузы отменён: {names}.",
   "pause.answer.not_stopped": "Не остановлены: {names}.",
   "pause.answer.models_stopped": "Сервер моделей остановлен.",
+  "pause.answer.models_not_stopped": "Сервер моделей остановить не удалось — модель может занимать видеокарту.",
   "pause.notice.stopping": "Пауза: остановлено {done} из {total}…",
   "pause.notice.ended_time": "Пауза кончилась по сроку — агенты возвращаются.",
   "pause.notice.ended_program": "Программа закрыта — пауза снята, агенты возвращаются.",

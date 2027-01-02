@@ -206,12 +206,12 @@ function openStopDialog() {
 
 /**
  * После остановки: сервера больше нет, страница говорит, как запустить снова. Агентов
- * остановить не удалось (службы не было, не ответила, кто-то не остановился) — так и сказано,
+ * или сервер моделей остановить не удалось (службы не было, не ответила, кто-то не остановился) — так и сказано,
  * а не «всё остановлено», и программа Liver не закрывается сама: это надо прочитать.
  */
 function showStopped({ agents, agentsStopped, steps, launch }) {
   stopped = true;
-  const left = agents && !agentsStopped;
+  const left = agents && (!agentsStopped || (steps ?? []).some(({ action, ok }) => action === "models" && !ok));
   const problems = (steps ?? []).filter((s) => !s.ok && s.message).map((s) => s.message);
   document.body.replaceChildren(h("div", { class: "welcome" }, h("div", { class: "welcome-card" },
     h("div", { class: "wordmark", "aria-hidden": "true" }, "LIVER", h("i", {}, "_")),

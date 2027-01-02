@@ -558,7 +558,7 @@
   "stop.running": "Stopping…",
   "stop.done_title": "Liver is stopped",
   "stop.done_all": "Agents, the background service and the panel are stopped.",
-  "stop.done_partial": "The panel is stopped, but not all agents are:",
+  "stop.done_partial": "The panel is stopped, but not everything else is:",
   "stop.restart_shortcut": "To start again, use the “Liver” launcher:",
   "stop.restart_command": "To start again, run this command:",
   "stop.restart_file": "To start again, run this file in the panel folder:",

@@ -17,15 +17,13 @@
 //   messaged, dismissed (владелец остановил его посреди подъёма: не поднимается) }. finishedAt — подъём закончен. Сообщения людям по этим полям — pause-notice.mjs.
 // spans — прошлые паузы (последние MAX_SPANS): срок доставки события таймера их не считает.
 
-import { join } from "node:path";
-
 import { displayCommand } from "./agent-reap.mjs";
-import { readJsonState, writeFileAtomic } from "./fsutil.mjs";
+import { writeFileAtomic } from "./fsutil.mjs";
 import { TextError } from "./i18n.mjs";
-import { consoleHome } from "./paths.mjs";
+import { PAUSE_VERSION, isPaused, pauseFile, readPause } from "./pause-state.mjs";
 import { serviceText } from "./service-text.mjs";
 
-export const PAUSE_VERSION = 1;
+export { isPaused, pauseFile, readPause };
 /** Сколько агентов поднимается одновременно при снятии паузы — тот же предел, что после запуска службы. */
 export const RESUME_LIMIT = 12;
 /** Агент, не поднявшийся за это время, больше не держит место в порции (поднимут его потом сообщение или таймер). */
@@ -48,19 +46,9 @@ const MAX_CHATS = 20;
 // именами процессов и никогда не запускают.
 const PROGRAM_RE = /^[\p{L}\p{N} ._()+-]{1,64}$/u;
 
-export const pauseFile = (env = process.env) => join(consoleHome(env), "runtime", "pause.json");
-
-/** Состояние паузы; нет файла — выключена. Испорченный откладывается рядом (readJsonState) — пауза снята. */
-export function readPause(env = process.env, { onCorrupt } = {}) {
-  const saved = readJsonState(pauseFile(env), { onCorrupt });
-  return saved && ["paused", "resuming", "off"].includes(saved.state) ? saved : { version: PAUSE_VERSION, state: "off", spans: Array.isArray(saved?.spans) ? saved.spans : [] };
-}
-
 export function writePause(state, env = process.env) {
   writeFileAtomic(pauseFile(env), `${JSON.stringify(state, null, 2)}\n`);
 }
-
-export const isPaused = (state) => state?.state === "paused";
 
 // --- выбор владельца -----------------------------------------------------------------------
 

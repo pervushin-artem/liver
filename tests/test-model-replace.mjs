@@ -1,6 +1,6 @@
 // Демон моделей после обновления панели (console-core/model-server/ensure.mjs, code-stamp.mjs): с прежним кодом
 // заменяется вместе со сторожем и движком, с нынешним — нет; пока у агента ход или к модели обращаются — ждёт;
-// чужой процесс с записанным номером не трогается. Настоящие процессы, движок — tests/fixtures/fake-llama.mjs.
+// чужой процесс с записанным номером не трогается; остановка и пауза посреди замены останавливают и преемника. Настоящие процессы, движок — tests/fixtures/fake-llama.mjs.
 import "./fixtures/clean-agent-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -14,11 +14,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { STATUS_STALE_MS, statusPath } from "../console-core/agent-status.mjs";
 import { codeOf, sameCode } from "../console-core/code-stamp.mjs";
-import { REPLACE_QUIET_MS } from "../console-core/model-server/daemon.mjs";
 import { ensureModelServer } from "../console-core/model-server/ensure.mjs";
 import {
-  DAEMON_SCRIPT, REPLACE_ARG, configFile, engineFile, issueAgentKey, logFile, readModelServer, stateFile, stopModelServer,
+  DAEMON_SCRIPT, REPLACE_ARG, REPLACE_QUIET_MS, configFile, engineFile, issueAgentKey, logFile, modelServerDir, readModelServer, retireModelServer, stateFile, stopModelServer, tokenFile,
 } from "../console-core/model-server/index.mjs";
+import { pauseFile } from "../console-core/pause-state.mjs";
 import { pidAlive } from "../console-core/platform/processes.mjs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 
@@ -105,19 +105,47 @@ test("ensure: меняет только демона с другим кодом 
   const code = codeOf(["console-core/model-server/daemon.mjs"]);
   place(code);
   assert.equal(ensure(agents()), "running", "код тот же");
-  for (const old of [null, { ...code, stamp: "другой" }]) {
-    place(old);
-    assert.equal(ensure(), "running", "снимка нет — идут ли ходы, неизвестно");
-    assert.equal(ensure({ running: false, agents: [] }), "running", "снимок стар");
-    for (const state of ["working", "queued", "permission-wait"]) {
-      assert.equal(ensure(agents({ kind: "local", state })), "running", state);
-      assert.equal(ensure(agents({ kind: "deepseek", state: "limit", chats: [{ state: "idle" }, { state }] })), "running", `чат: ${state}`);
-    }
-    assert.deepEqual(calls.splice(0), []);
-    assert.equal(ensure(agents({ kind: "local", state: "idle" }, { kind: "claude", state: "working" }, { kind: "codex", state: "working" })), "replacing", "ходы других движков не мешают");
-    assert.deepEqual(calls.splice(0), [[DAEMON_SCRIPT, REPLACE_ARG, String(process.pid)]]);
+  place({ ...code, stamp: "другой" });
+  assert.equal(ensure(), "running", "снимка нет — идут ли ходы, неизвестно");
+  assert.equal(ensure({ running: false, agents: [] }), "running", "снимок стар");
+  for (const state of ["working", "queued", "permission-wait"]) {
+    assert.equal(ensure(agents({ kind: "local", state })), "running", state);
+    assert.equal(ensure(agents({ kind: "deepseek", state: "limit", chats: [{ state: "idle" }, { state }] })), "running", `чат: ${state}`);
   }
+  assert.deepEqual(calls.splice(0), []);
+  assert.equal(ensure(agents({ kind: "local", state: "idle" }, { kind: "claude", state: "working" }, { kind: "codex", state: "working" })), "replacing", "ходы других движков не мешают");
+  assert.deepEqual(calls.splice(0), [[DAEMON_SCRIPT, REPLACE_ARG, String(process.pid)]]);
   assert.ok(REPLACE_QUIET_MS >= STATUS_STALE_MS, "ход, которого ещё нет в снимке, виден по обращению к шлюзу");
+  rmSync(stateFile(s.env)); // иначе уборка ждала бы, пока выйдет сам тест
+});
+
+test("ensure: демон прежней версии, который о своей занятости не скажет, меняется после двух обходов без ходов и запросов", (t) => {
+  const s = setup(t);
+  const ensure = (...agents) => ensureModelServer(s.env, { spawnImpl: () => ({}), fleet: () => ({ running: true, agents }) });
+  const place = (status) => put(stateFile(s.env), JSON.stringify({ pid: process.pid, beatMs: 60_000, ...(status ? { status } : {}) }));
+  const free = (local, cloud) => ({ queue: { running: 0, waiting: 0 }, counters: { requests: local }, deepseek: { running: 0, waiting: 0, counters: { requests: cloud } } });
+  const idle = join(modelServerDir(s.env), "idle.json");
+  /** Прошёл срок между обходами. */
+  const later = () => { const seen = JSON.parse(readFileSync(idle, "utf8")); writeFileSync(idle, JSON.stringify({ ...seen, at: seen.at - REPLACE_QUIET_MS })); };
+  place(null);
+  assert.equal(ensure(), "running", "здоровья ещё не сказал");
+  assert.equal(existsSync(idle), false);
+  place(free(3, 1));
+  assert.deepEqual([ensure(), ensure()], ["running", "running"], "обходы подряд без срока между ними — один обход");
+  later();
+  place(free(3, 2));
+  assert.equal(ensure(), "running", "между обходами был запрос");
+  later();
+  assert.equal(ensure({ kind: "local", state: "working" }), "running", "идёт ход");
+  assert.deepEqual([existsSync(idle), ensure()], [false, "running"], "счёт заново");
+  later();
+  place({ ...free(3, 2), queue: { running: 1, waiting: 0 } });
+  assert.deepEqual([ensure(), existsSync(idle)], ["running", false], "модель отвечает");
+  place(free(3, 2));
+  assert.equal(ensure(), "running");
+  later();
+  assert.equal(ensure(), "replacing");
+  rmSync(stateFile(s.env)); // иначе уборка ждала бы, пока выйдет сам тест
 });
 
 test("чужой процесс с номером демона не трогается ни заменой, ни остановкой", { timeout: 120_000 }, async (t) => {
@@ -130,7 +158,66 @@ test("чужой процесс с номером демона не трогае
   assert.equal(replacing.exitCode, 0);
   await stopModelServer(s.env, { timeoutMs: 300 });
   assert.ok(pidAlive(stranger.pid));
+  const killed = [];
+  await assert.rejects(stopModelServer(s.env, { timeoutMs: 300, identify: () => null, kill: (pid) => killed.push(pid) }), { kind: "not_stopped" }, "не узнали, чей процесс, — не «остановлен»");
+  assert.deepEqual(killed, []);
   rmSync(stateFile(s.env)); // иначе уборка ждала бы, пока он выйдет
+});
+
+/** Прежний демон, который согласился уйти и уходит, когда велит тест (leaves), и преемник — настоящий, ждёт его. */
+async function replacing(s) {
+  const script = join(s.dir, "predecessor.mjs"), go = join(s.dir, "go"), askedFile = join(s.dir, "asked");
+  writeFileSync(script, `import http from "node:http";
+import { appendFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
+const [state, token, go, asked] = process.argv.slice(2);
+const server = http.createServer((req, res) => { req.resume().on("end", () => { appendFileSync(asked, "x"); res.writeHead(200, { "content-type": "application/json" }); res.end('{"stopping":true}'); }); });
+server.listen(0, "127.0.0.1", () => {
+  writeFileSync(token, "t");
+  writeFileSync(state, JSON.stringify({ pid: process.pid, beatMs: 600000, controlPort: server.address().port }));
+});
+setInterval(() => { if (existsSync(go)) { rmSync(state); process.exit(0); } }, 20);
+`);
+  const first = s.run([script, stateFile(s.env), tokenFile(s.env), go, askedFile]);
+  await s.until("прежний демон", () => readModelServer(s.env).alive && readModelServer(s.env).controlPort);
+  const asked = (times) => s.until(`просьба уйти (${times})`, () => existsSync(askedFile) && readFileSync(askedFile, "utf8").length >= times);
+  const successor = s.run([DAEMON_SCRIPT, REPLACE_ARG, String(first.pid)]);
+  await asked(1);
+  return { first, successor, asked, askedTimes: () => readFileSync(askedFile, "utf8").length, leaves: () => writeFileSync(go, ""),
+    gaveUp: async () => {
+      await s.until("преемник вышел", () => successor.exitCode !== null);
+      assert.deepEqual([successor.exitCode, existsSync(stateFile(s.env)), s.record()], [0, false, []], "место свободно, модель не загружалась");
+    } };
+}
+
+test("преемник ждёт прежнего один: второй уходит сразу, первый занимает место", { timeout: 180_000 }, async (t) => {
+  const s = setup(t);
+  const { first, successor, askedTimes, leaves } = await replacing(s);
+  const another = s.run([DAEMON_SCRIPT, REPLACE_ARG, String(first.pid)]);
+  await s.until("второй преемник вышел", () => another.exitCode !== null);
+  assert.equal(askedTimes(), 1);
+  leaves();
+  assert.equal((await s.ready()).pid, successor.pid);
+});
+
+test("пауза агентов, пока преемник ждёт выхода прежнего: модель не поднимается", { timeout: 180_000 }, async (t) => {
+  const s = setup(t);
+  const { leaves, gaveUp } = await replacing(s);
+  put(pauseFile(s.env), JSON.stringify({ version: 1, state: "paused", since: new Date().toISOString(), agents: [] }));
+  leaves();
+  await gaveUp();
+});
+
+test("«Остановить → Всё», пока преемник ждёт выхода прежнего: не остаётся ни одного, а опоздавший не поднимается", { timeout: 180_000 }, async (t) => {
+  const s = setup(t);
+  const { first, asked, leaves, gaveUp } = await replacing(s);
+  const stopping = stopModelServer(s.env);
+  await asked(2);
+  leaves();
+  assert.equal(await stopping, true);
+  await gaveUp();
+  const late = s.run([DAEMON_SCRIPT, REPLACE_ARG, String(first.pid)]);
+  await s.until("опоздавший вышел", () => late.exitCode !== null);
+  assert.deepEqual([late.exitCode, s.record()], [0, []]);
 });
 
 test("настоящие процессы: демон прежней версии меняется вместе со сторожем и движком, один раз и только свободный", { timeout: 300_000 }, async (t) => {
@@ -154,8 +241,8 @@ test("настоящие процессы: демон прежней верси�
       (res) => { res.resume().on("end", () => done(res.statusCode)); }).on("error", fail).end(body);
   });
   assert.equal(status, 200);
-  assert.equal(await stopModelServer(s.env, { quietMs: 600_000 }), false);
-  assert.equal(await stopModelServer(s.env, { quietMs: 0, pid: first.pid + 1 }), false, "просьба к другому демону");
+  assert.equal(await retireModelServer(s.env, first.pid, { quietMs: 600_000 }), false);
+  assert.equal(await retireModelServer(s.env, first.pid + 1, { quietMs: 0 }), false, "просьба к другому демону");
   assert.equal(readModelServer(s.env).pid, first.pid);
 
   // Модель замолчала на REPLACE_QUIET_MS — супервизор, обходя раз за разом, его меняет.

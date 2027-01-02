@@ -8,6 +8,7 @@
   "models.server.error.template_missing": "Нет шаблона разговора {name} в программе панели.",
   "models.server.error.not_running": "Сервер моделей не запущен.",
   "models.server.error.control_failed": "Сервер моделей не ответил ({status}).",
+  "models.server.error.not_stopped": "Сервер моделей не остановлен: процесс {pid} не завершился.",
   "models.server.error.bad_agent": "Неверный id агента.",
   "models.server.error.busy": "Сервер моделей занят другим запуском — попробуйте ещё раз.",
   "models.server.error.config_unreadable": "Настройка сервера моделей сейчас не читается ({code}) — её держит другая программа (часто антивирус). Настройка не изменена; попробуйте ещё раз через минуту.",

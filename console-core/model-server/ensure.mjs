@@ -8,14 +8,17 @@
 // супервизор (daemon.mjs, REPLACE_ARG): обход супервизора не ждёт, пока освободится память модели.
 
 import { spawn } from "node:child_process";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 
-import { isPaused, readPause } from "../agent-pause.mjs";
 import { readFleetStatus } from "../agent-status.mjs";
 import { sameCode } from "../code-stamp.mjs";
 import { ENGINE_TABLE } from "../engines.mjs";
+import { readJsonOrDefault, writeFileAtomic } from "../fsutil.mjs";
+import { isPaused, readPause } from "../pause-state.mjs";
 import "../platform/exec-search.mjs"; // не искать программы в текущей папке
 import { nodeChildEnv } from "../platform/programs.mjs";
-import { DAEMON_SCRIPT, REPLACE_ARG, modelServerWanted, readModelServer } from "./index.mjs";
+import { DAEMON_SCRIPT, REPLACE_ARG, REPLACE_QUIET_MS, modelServerDir, modelServerWanted, readModelServer, requestsNow } from "./index.mjs";
 
 /** Ход идёт, ждёт своей очереди или разрешения человека. */
 const IN_TURN = new Set(["working", "queued", "permission-wait"]);
@@ -30,13 +33,38 @@ function outdated({ code }) {
   try { return !sameCode(code); } catch { return false; }
 }
 
+/** Обход, на котором демон прежней версии стоял без дела: { pid, requests — сколько запросов он принял всего, at }. */
+const idleFile = (env) => join(modelServerDir(env), "idle.json");
+
+/**
+ * Демон прежней версии кода не называет и просьбу «уйди, только если к тебе давно не обращались» (quietMs) не понимает:
+ * ушёл бы и посреди хода, которого ещё нет в снимке. Поэтому о нём решают два обхода: на обоих нет ни ходов, ни
+ * запросов, между ними прошло не меньше REPLACE_QUIET_MS, и новых запросов он не принял.
+ */
+function idleSincePass(env, { pid, status }, quiet) {
+  if (!quiet || !status || requestsNow(status)) { rmSync(idleFile(env), { force: true }); return false; }
+  const requests = (status.counters?.requests ?? 0) + (status.deepseek?.counters?.requests ?? 0);
+  const seen = readJsonOrDefault(idleFile(env), null);
+  const age = Date.now() - seen?.at;
+  if (seen?.pid === pid && seen.requests === requests && age >= 0) return age >= REPLACE_QUIET_MS;
+  writeFileAtomic(idleFile(env), JSON.stringify({ pid, requests, at: Date.now() }));
+  return false;
+}
+
+/** Пора ли менять демона: код другой, и он свободен. Демон, знающий quietMs, о запросах решит сам (daemon.mjs, stop). */
+function replaceable(env, current, fleet) {
+  if (!outdated(current)) return false;
+  const quiet = noTurns(fleet());
+  return current.code ? quiet : idleSincePass(env, current, quiet);
+}
+
 /** → disabled | paused | running | started | replacing (поднят новый, он и попросит прежнего уйти). */
 export function ensureModelServer(env = process.env, { spawnImpl = spawn, fleet = () => readFleetStatus(env) } = {}) {
   if (!modelServerWanted(env)) return "disabled";
   // Пауза агентов (agent-pause.mjs): видеокарта — владельцу; поднимется после снятия.
   if (isPaused(readPause(env))) return "paused";
   const current = readModelServer(env);
-  if (current.alive && !(outdated(current) && noTurns(fleet()))) return "running";
+  if (current.alive && !replaceable(env, current, fleet)) return "running";
   const args = current.alive ? [DAEMON_SCRIPT, REPLACE_ARG, String(current.pid)] : [DAEMON_SCRIPT];
   const child = spawnImpl(process.execPath, args, { detached: true, stdio: "ignore", windowsHide: true, env: nodeChildEnv(env) });
   child.once?.("error", (error) => console.error(`сервер моделей не запущен: ${error.message}`));

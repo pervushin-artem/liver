@@ -69,7 +69,7 @@ export function createLifecycle({ env, tr, failed }, { runtime, terminals, killP
     if (agents) {
       if (stopDaemon(env, { kill: killProcess })) steps.push({ action: "timers", ok: true });
       // Сервер моделей держит гигабайты памяти — «Всё» гасит и его (вместе с llama-server).
-      try { if (await stopModelServer(env)) steps.push({ action: "models", ok: true }); } catch { /* не запущен */ }
+      try { if (await stopModelServer(env)) steps.push({ action: "models", ok: true }); } catch (error) { steps.push({ action: "models", ok: false, message: messageOf(error, panelTranslator(env)) }); }
       for (const holder of await terminals.list()) {
         if (!holder.pid) continue;   // tmux: сессии закрывают лаунчеры агентов при остановке
         try { killProcess(holder.pid); steps.push({ action: "console", ok: true, message: holder.id }); } catch { /* уже вышел */ }

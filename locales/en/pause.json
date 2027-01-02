@@ -12,6 +12,7 @@
   "pause.answer.dismissed": "Start after the pause cancelled: {names}.",
   "pause.answer.not_stopped": "Not stopped: {names}.",
   "pause.answer.models_stopped": "Model server stopped.",
+  "pause.answer.models_not_stopped": "The model server could not be stopped — the model may still occupy the graphics card.",
   "pause.notice.stopping": "Pause: {done} of {total} stopped…",
   "pause.notice.ended_time": "The pause ran out — agents are coming back.",
   "pause.notice.ended_program": "The program closed — pause lifted, agents are coming back.",
