@@ -56,13 +56,13 @@ function countFs() {
 }
 const since = (start) => ({ reads: counted.reads - start.reads, looks: counted.looks - start.looks });
 
-/** Самая долгая остановка потока за ms после вызова fn (сам вызов — тоже в счёт). */
-async function longestStall(fn, ms) {
+/** Самая долгая остановка потока за ms после вызова fn (сам вызов — тоже в счёт); done() — кончить раньше. */
+export async function longestStall(fn, ms, done = () => false) {
   let last = performance.now();
   const until = last + ms;
   let worst = 0;
   fn();
-  while (last < until) {
+  while (last < until && !done()) {
     await new Promise((next) => setImmediate(next));
     const now = performance.now();
     worst = Math.max(worst, now - last);
@@ -71,10 +71,10 @@ async function longestStall(fn, ms) {
   return worst;
 }
 
-const spread = (values) => { const sorted = [...values].sort((a, b) => a - b); return { median: sorted[Math.floor(sorted.length / 2)], max: sorted.at(-1) }; };
+export const spread = (values) => { const sorted = [...values].sort((a, b) => a - b); return { median: sorted[Math.floor(sorted.length / 2)], max: sorted.at(-1) }; };
 
 /** Агенты, одобренные списки и таймеры мира замера — теми же функциями, что у панели. */
-async function fillWorld(from, env, count) {
+export async function fillWorld(from, env, count) {
   const { beginEnrollment, confirmEnrollment, readProjection, writeApproval } = await from("console-core/guard.mjs");
   const { base32Decode, totp } = await from("console-core/totp.mjs");
   const { updateRegistry } = await from("console-core/config.mjs");

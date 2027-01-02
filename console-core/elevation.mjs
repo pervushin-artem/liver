@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
 import { readRunAsAdmin, writeRunAsAdmin } from "./i18n.mjs";
 import { consoleHome } from "./paths.mjs";
-import { VIA_TASK_ARG, applyTasks, deleteTask, elevationSupported, legacyAutostartLink, markStarted, ownToken, queryTask, runTask, taskAbsent, taskNames, waitStarted } from "./platform/elevation.mjs";
+import { VIA_TASK_ARG, applyTasks, deleteTask, elevationSupported, legacyAutostartLink, markStarted, ownToken, ownTokenSoon, queryTask, readTask, runTask, taskAbsent, taskNames, waitStarted } from "./platform/elevation.mjs";
 import { taskProgram } from "./task-program.mjs";
 import { placedTaskProgram } from "./window-shell.mjs";
 
@@ -41,7 +41,7 @@ async function dropTasks(names, { elevate }) {
 }
 
 const REAL = {
-  readToken: ownToken, queryTask, taskAbsent, runTask, applyTasks: changeTasks, dropTasks, deleteTask, waitStarted,
+  readToken: ownToken, ownTokenSoon, queryTask, readTask, taskAbsent, runTask, applyTasks: changeTasks, dropTasks, deleteTask, waitStarted,
   legacyLink: (env) => (existsSync(legacyAutostartLink(env)) ? legacyAutostartLink(env) : null), removeFile: (path) => rmSync(path, { force: true }),
 };
 
@@ -103,12 +103,26 @@ function settle(on, { env, autostart, deps }) {
 export function elevationFacts({ appDir, env = process.env, platform = process.platform, deps = REAL }) {
   const supported = available(env, platform);
   const token = supported ? deps.readToken() : null;
-  if (!supported || !token) return { supported, wanted: supported && readRunAsAdmin(env), token: null, task: null, logon: null, names: null };
+  if (!token) return noFacts(supported, env);
   const names = taskNames(appDir, token.sid);
-  const [task, logon] = [deps.queryTask(names.main), deps.queryTask(names.logon)];
+  return factsOf({ token, names, task: deps.queryTask(names.main), logon: deps.queryTask(names.logon) }, { env, deps });
+}
+
+/** То же для сервера: программы Windows работают рядом, остальные ответы их не ждут. */
+export async function elevationFactsSoon({ appDir, env = process.env, platform = process.platform, deps = REAL }) {
+  const supported = available(env, platform);
+  const token = supported ? await deps.ownTokenSoon() : null;
+  if (!token) return noFacts(supported, env);
+  const names = taskNames(appDir, token.sid);
+  const [task, logon] = await Promise.all([deps.readTask(names.main), deps.readTask(names.logon)]);
+  return factsOf({ token, names, task, logon }, { env, deps });
+}
+
+const noFacts = (supported, env) => ({ supported, wanted: supported && readRunAsAdmin(env), token: null, task: null, logon: null, names: null });
+function factsOf({ token, names, task, logon }, { env, deps }) {
   const asked = readJsonOrDefault(askedFile(env), null);
   if (asked?.name === names.main && alreadyAs({ main: task, logon, token, highest: asked.on, autostart: asked.autostart })) settle(asked.on, { env, autostart: asked.autostart, deps });
-  return { supported, wanted: readRunAsAdmin(env), token, task, logon, names };
+  return { supported: true, wanted: readRunAsAdmin(env), token, task, logon, names };
 }
 
 /**

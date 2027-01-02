@@ -16,7 +16,7 @@
 // задачу» — console-core/elevation.mjs.
 
 import { createHash } from "node:crypto";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -83,10 +83,25 @@ export function ownToken() {
   return ownToken.value;
 }
 
+/** То же, не останавливая цикл событий: для сервера. */
+export async function ownTokenSoon() {
+  if (ownToken.value === undefined) {
+    const token = parseToken(await outputOf(windowsProgram("whoami.exe"), WHOAMI_ARGS, { timeout: 10_000 }));
+    ownToken.value ??= token;
+  }
+  return ownToken.value;
+}
+
+const WHOAMI_ARGS = ["/user", "/groups", "/fo", "csv", "/nh"];
+/** Вывод программы или "": не запустилась, не успела, ответила ошибкой. */
+const outputOf = (program, args, { timeout }) => new Promise((done) => {
+  execFile(program, args, { windowsHide: true, timeout, encoding: "latin1" }, (error, stdout) => done(error ? "" : stdout));
+});
+
 /** Маркер этого процесса (whoami.exe из System32, ~30 мс) или null — не узнать. */
 export function readToken({ run = execFileSync } = {}) {
   try {
-    return parseToken(run(windowsProgram("whoami.exe"), ["/user", "/groups", "/fo", "csv", "/nh"], { encoding: "latin1", windowsHide: true, timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] }));
+    return parseToken(run(windowsProgram("whoami.exe"), WHOAMI_ARGS, { encoding: "latin1", windowsHide: true, timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] }));
   } catch { return null; }
 }
 
@@ -119,9 +134,13 @@ export function legacyAutostartLink(env = process.env) {
   return join(roaming, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "Агенты (фон).lnk");
 }
 
+const taskQuery = (name) => ["/query", "/tn", name, "/xml"];
+/** queryTask, не останавливая цикл событий: для сервера. */
+export const readTask = async (name) => parseTask(await outputOf(SCHTASKS(), taskQuery(name), { timeout: 15_000 }));
+
 /** Задача по имени: { highest, enabled, viaTask, userId } или null — её нет (или не прочесть). */
 export function queryTask(name, { run = spawnSync } = {}) {
-  const result = run(SCHTASKS(), ["/query", "/tn", name, "/xml"], { windowsHide: true, timeout: 15_000, encoding: "latin1", stdio: ["ignore", "pipe", "pipe"] });
+  const result = run(SCHTASKS(), taskQuery(name), { windowsHide: true, timeout: 15_000, encoding: "latin1", stdio: ["ignore", "pipe", "pipe"] });
   return result.status === 0 ? parseTask(result.stdout) : null;
 }
 

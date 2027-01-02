@@ -140,43 +140,49 @@ function layoutCardBody(view, start) {
 
 // Главное — сколько занимает каждый агент; id агента — в подсказке, проект — названием, пути
 // папок — под «Подробнее» с копированием. Время подсчёта — «5 мин назад», точное — в подсказке.
-async function viewDisk(refresh = false) {
-  const layout = await api("GET", "/api/layout");
-  const data = await api(refresh ? "POST" : "GET", refresh ? "/api/disk/refresh" : "/api/disk");
+let diskCounting = false;   // «Пересчитать» нажато: ответ ещё идёт, куда бы человек ни ушёл
+async function recountDisk() {
+  const redraw = () => { if (routePathOf() === "/disk") drawSection("/disk"); };
+  diskCounting = true;
+  redraw();
+  try { remember("/api/disk", await api("POST", "/api/disk/refresh")); } catch (error) { toast(error.message, true); }
+  diskCounting = false;
+  redraw();
+}
+function viewDisk() {
+  const { part, waiting } = PageParts;
+  const layout = known("/api/layout"), data = known("/api/disk");
+  const head = part("head", [diskCounting, Boolean(data)], () => h("div", { class: "page-head" }, h("h1", {}, t("disk.title")),
+    h("button", { type: "button", class: "btn", "data-act": "disk-refresh", disabled: diskCounting || !data, onclick: recountDisk }, t(diskCounting ? "disk.counting" : "disk.refresh"))));
+  const move = layout?.available ? [part("layout", layout, () => layoutCard(layout))] : [];
+  if (!data) return [head, h("p", { class: "lead", role: "status" }, t("disk.counting")), ...move, waiting("agents", t("disk.agents"), 6), waiting("folders", t("disk.folders"), 5)];
   const total = data.roots.reduce((sum, r) => sum + r.bytes, 0);
-  const projectName = (id) => state.projects.find((p) => p.id === id)?.name ?? id ?? "—";
-  const rows = data.agents.map((a) => h("tr", { "data-agent": a.name },
+  const counted = new Date(data.computedAt);
+  const countedNow = AgentDash.countedText(data.computedAt, Date.now());
+  const names = data.agents.map((a) => state.projects.find((p) => p.id === a.project)?.name ?? a.project ?? "—");
+  return [head,
+    part("lead", [data.computedAt, total], () => h("p", { class: "lead" }, t("disk.lead", { total: bytesText(total) }), countedNow ? " " : null,
+      countedNow ? liveText(h("span", { class: "muted", "data-live": "disk-counted", title: counted.toLocaleString(uiLocale()) }), (at) => AgentDash.countedText(data.computedAt, at)) : null)),
+    ...move,
+    part("agents", [data.agents, names], () => diskAgentsCard(data.agents, names)),
+    part("folders", [data.roots, data.otherClaude, data.otherCodex], () => h("div", { class: "card", "data-card": "folders" }, h("h2", {}, t("disk.folders")),
+      h("table", { class: "disk-table" }, h("tbody", {}, data.roots.map((r) => h("tr", {}, h("td", {}, t(`disk.root.${r.id}`)), h("td", { class: "num" }, bytesText(r.bytes)))))),
+      h("p", { class: "hint" }, t("disk.other", { claude: bytesText(data.otherClaude), codex: bytesText(data.otherCodex) })),
+      techDetails(data.roots.map((r) => [t(`disk.root.${r.id}`), r.path]), t("disk.where"), "disk:paths"))),
+    h("div", { class: "callout" }, t("disk.note"))];
+}
+function diskAgentsCard(list, projectNames) {
+  const rows = list.map((a, i) => h("tr", { "data-agent": a.name },
     h("td", { title: a.name }, h("strong", {}, a.purpose || a.name)),
-    h("td", {}, projectName(a.project)),
+    h("td", {}, projectNames[i]),
     h("td", { class: "num" }, bytesText(a.stateBytes)),
     h("td", { class: "num" }, bytesText(a.transcriptBytes)),
     h("td", { class: "num" }, h("strong", {}, bytesText(a.stateBytes + a.transcriptBytes)))));
-  const button = h("button", { type: "button", class: "btn", "data-act": "disk-refresh", onclick: async () => {
-    button.disabled = true;
-    button.textContent = t("disk.counting");
-    // Пока считалось, человек мог уйти на другую страницу: тогда ответ ничего не трогает.
-    const seq = renderSeq;
-    try {
-      const content = await viewDisk(true);
-      if (seq === renderSeq && routePathOf() === "/disk") $view.replaceChildren(...content.flat().filter(Boolean));
-    } catch (error) { toast(error.message, true); button.disabled = false; button.textContent = t("disk.refresh"); }
-  } }, t("disk.refresh"));
-  const counted = new Date(data.computedAt);
-  const countedNow = AgentDash.countedText(data.computedAt, Date.now());
   const agents = rows.length
     ? h("div", { class: "table-scroll" }, h("table", { class: "disk-table" }, h("thead", {}, h("tr", {}, [t("disk.col.agent"), t("disk.col.project"), t("disk.col.files"), t("disk.col.transcripts"), t("disk.col.total")].map((x, i) => h("th", { class: i > 1 ? "num" : null }, x)))),
       h("tbody", {}, rows)))
     : h("div", { "data-empty": "agents" }, h("p", { class: "muted" }, t("disk.no_agents")),
       h("div", { class: "actions" }, h("a", { class: "btn primary", href: "#/new-agent?fresh=1" }, t("nav.new_agent"))));
-  return [h("div", { class: "page-head" }, h("h1", {}, t("disk.title")), button),
-    h("p", { class: "lead" }, t("disk.lead", { total: bytesText(total) }), countedNow ? " " : null,
-      countedNow ? liveText(h("span", { class: "muted", "data-live": "disk-counted", title: counted.toLocaleString(uiLocale()) }), (at) => AgentDash.countedText(data.computedAt, at)) : null),
-    ...[layoutCard(layout)].filter(Boolean),
-    h("div", { class: "card" }, h("h2", {}, t("disk.agents")), agents,
-      rows.length ? techDetails(data.agents.map((a) => [a.purpose || a.name, a.name]), t("disk.ids"), "disk:ids") : null),
-    h("div", { class: "card", "data-card": "folders" }, h("h2", {}, t("disk.folders")),
-      h("table", { class: "disk-table" }, h("tbody", {}, data.roots.map((r) => h("tr", {}, h("td", {}, t(`disk.root.${r.id}`)), h("td", { class: "num" }, bytesText(r.bytes)))))),
-      h("p", { class: "hint" }, t("disk.other", { claude: bytesText(data.otherClaude), codex: bytesText(data.otherCodex) })),
-      techDetails(data.roots.map((r) => [t(`disk.root.${r.id}`), r.path]), t("disk.where"), "disk:paths")),
-    h("div", { class: "callout" }, t("disk.note"))];
+  return h("div", { class: "card" }, h("h2", {}, t("disk.agents")), agents,
+    rows.length ? techDetails(list.map((a) => [a.purpose || a.name, a.name]), t("disk.ids"), "disk:ids") : null);
 }

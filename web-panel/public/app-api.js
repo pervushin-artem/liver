@@ -55,13 +55,28 @@ const newestAnswers = new Map();
  */
 async function newest(path) {
   const asked = nextAsk();
-  const answer = await api("GET", path);
-  const known = newestAnswers.get(path);
-  if (known?.asked > asked) return known.answer;
-  newestAnswers.set(path, { asked, answer });
-  liveState.learned(path, answer.tag);   // app-state.js
-  return answer;
+  try {
+    const answer = await api("GET", path);
+    const newer = newestAnswers.get(path);
+    if (newer?.asked > asked) return newer.answer;
+    remember(path, answer, asked);
+    liveState.learned(path, answer.tag);   // app-state.js
+    return answer;
+  } catch (error) {
+    if (!newestAnswers.has(path)) askErrors.set(path, error);
+    throw error;
+  }
 }
+/** Ответ на path, который пришёл иначе: изменение вернуло тот же вид, живое состояние. */
+function remember(path, answer, asked = nextAsk()) {
+  if (known(path) === answer) return;
+  askErrors.delete(path);
+  newestAnswers.set(path, { asked, answer });
+}
+/** Что странице уже известно: прошлый ответ на path, или undefined. Отсюда раздел рисуется сразу. */
+function known(path) { return newestAnswers.get(path)?.answer; }
+/** Ответа ещё не было, и последняя попытка не удалась: её ошибка. */
+const askErrors = new Map();
 
 async function request(method, path, body, signal) {
   const session = sessionNumber;

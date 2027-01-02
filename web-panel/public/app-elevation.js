@@ -3,13 +3,11 @@
 // перезапускает Liver: права меняются только у нового процесса. Техника — под «Подробнее».
 "use strict";
 
-async function elevationCard() {
-  const info = await api("GET", "/api/elevation").catch(() => null); // не ответил — карточки нет, как не на Windows
-  if (!info?.supported) return null;
+function elevationCard(info) {
   const on = info.wanted === true;
   const card = h("div", { class: "card", "data-card": "elevation" });
   const doing = h("p", { class: "callout", role: "status", "data-elevation-doing": "", hidden: true });
-  const refreshCard = async () => { if (card.isConnected) card.replaceWith(await elevationCard() ?? h("span")); };
+  const refreshCard = async () => { await newest("/api/elevation").catch(() => { /* не ответил — на виду прежнее */ }); if (card.isConnected) PageParts.replace(card, elevationCard(known("/api/elevation"))); };
   let asked = false; // спросила эта карточка: чем кончилось, скажет ответ на её запрос
   let sent = false;  // её запрос у сервера; пока человек вводит код, спрашивать не о чем
   // Права меняются (хотя бы и из другого окна): кнопки ждут, а чего ждут — словами сервера.

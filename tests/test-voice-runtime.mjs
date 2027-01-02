@@ -224,7 +224,7 @@ test("веб-панель: состояние, установка в фоне с
 
 test("страница: карточка распознавания в настройках, все её тексты на обоих языках", () => {
   const app = readFileSync(new URL("../web-panel/public/app-settings.js", import.meta.url), "utf8");
-  assert.match(app, /cards\.push\(await voiceCard\(\)\)/);
+  assert.match(app, /part\("voice", v, \(\) => voiceCard\(v\)\)/);
   const ru = JSON.parse(readFileSync(new URL("../locales/ru/voice.json", import.meta.url), "utf8"));
   const en = JSON.parse(readFileSync(new URL("../locales/en/voice.json", import.meta.url), "utf8"));
   assert.deepEqual(Object.keys(ru).sort(), Object.keys(en).sort());

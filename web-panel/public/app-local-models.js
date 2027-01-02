@@ -66,7 +66,8 @@ function localHardwareText(v) {
 /** Программы, из которых берутся уже скачанные модели (имена программ не переводятся). */
 const LOCAL_SOURCES = Object.freeze({ ollama: "Ollama", lmstudio: "LM Studio" });
 
-async function localModelsCard() {
+/** v — что ответил сервер, { failed } или null (ещё не ответил). */
+function localModelsCard(v) {
   const card = h("div", { class: "card lm-card", id: "local-models", "data-card": "local-models" });
   let risky = false;   // галочка «всё равно маленькую»: переживает перерисовку карточки
   LiverUnfinished.own(card, "local-models", () => risky);
@@ -106,6 +107,7 @@ async function localModelsCard() {
   };
 
   const paint = (v) => {
+    if (v && !v.failed) remember("/api/local-models", v);
     const head = [h("h2", {}, t("local.title")), h("p", { class: "muted" }, t("local.text"))];
     if (!v) { card.replaceChildren(...head, h("p", { class: "lm-loading", role: "status" }, t("local.loading"))); return; }
     if (v.failed) {
@@ -143,7 +145,7 @@ async function localModelsCard() {
         job.speed ? t("local.progress.speed", { speed: sizeText(job.speed) }) : "", localEta(job.eta)].filter(Boolean);
       parts.push(h("div", { class: "lm-progress", role: "status" },
         h("b", {}, `${t(`models.install.step.${job.step}`)} ${model ? model.name : job.name ?? ""}`.trim()),
-        h("div", { class: "lm-bar", "aria-hidden": "true" }, h("i", { style: `width:${percent}%` })),
+        h("div", { class: "lm-bar", "aria-hidden": "true" }, h("i", { style: `transform:scaleX(${percent / 100})` })),
         h("div", { class: "muted" }, [`${percent}%`, ...bits].join(" · ")),
         h("p", { class: "muted" }, t("local.progress.close_ok")),
         h("div", { class: "actions" }, h("button", { type: "button", "data-act": "cancel", onclick: (e) => call("/api/local-models/cancel", {}, e.currentTarget).then(() => load()) }, t("local.cancel")))));
@@ -271,6 +273,7 @@ async function localModelsCard() {
   };
 
   // Следующий вопрос — разовым опросом страницы (polls.js): в скрытом окне он ждёт возврата.
+  const load = () => newest("/api/local-models").then((next) => { paint(next); follow(next); }, (error) => paint({ failed: error.message }));
   const follow = (v) => {
     localTimer?.stop();
     const busy = v?.job?.running || ["starting", "loading"].includes(localServerCode(v?.server));
@@ -282,10 +285,7 @@ async function localModelsCard() {
       follow(next ?? v);
     });
   };
-  const load = async () => {
-    try { const v = await api("GET", "/api/local-models"); paint(v); follow(v); } catch (error) { paint({ failed: error.message }); }
-  };
-  paint(null);
-  load();   // не ждём: железо узнаётся до 20 с, остальные настройки уже на экране
+  paint(v);
+  if (v && !v.failed) follow(v);
   return card;
 }

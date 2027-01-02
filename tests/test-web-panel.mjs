@@ -1461,7 +1461,7 @@ test("шапка и боковое меню: расход в шапке, раз�
   }
   assert.ok(side.includes('id="stop-btn"'), "«Остановить» — внизу меню");
   assert.ok(!html.includes('id="lang-btn"'), "язык — в «Настройках»");
-  assert.match(app, /async function viewSettings\(\)[\s\S]*confirm\(t\("settings\.sleep\.confirm_off"\)\)[\s\S]*runAction\("sleep"/, "сон — в «Настройках», выключение — с вопросом");
+  assert.match(app, /function viewSettings\(\)[\s\S]*confirm\(t\("settings\.sleep\.confirm_off"\)\)[\s\S]*runAction\("sleep"/, "сон — в «Настройках», выключение — с вопросом");
   assert.doesNotMatch(app, /runAction\("refresh"/, "кнопки «Проверить» нет");
   // Служба в шапке — только когда не работает: «работает, с 21:55, сон включён» — шум.
   assert.match(app, /if \(!sup \|\| sup\.running\) \{ el\.replaceChildren\(\); el\.hidden = true; return; \}/);

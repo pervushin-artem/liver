@@ -98,6 +98,13 @@ function openRowMenu(anchor, items) {
   window.addEventListener("scroll", () => menu.remove(), { once: true, passive: true });
 }
 
+/** Строка агента как часть таблицы: в данных — всё, что она показывает и чем отвечает на нажатия. */
+function rowPart(row, item, running) {
+  const entry = row.entry;
+  return PageParts.part(row.key, [row, item, running, row.registry && row.id === selection.agent, sinceText(entry), entry?.lastActivity ? ago(entry.lastActivity) : "",
+    timerChips(state.timers, row.timerAgent)], () => agentRow(row, item));
+}
+
 function agentRow(row, item) {
   const entry = row.entry;
   const running = Boolean(fleet?.supervisor.running);
@@ -186,7 +193,7 @@ function chatSubRows(row) {
   // Щелчок по строке чата выбирает агента и этот чат: ящик внизу покажет работу чата.
   const pick = (chat) => (row.registry ? () => selectAgent(row.id, { chat: chat.key }) : null);
   const on = (chat) => row.registry && selection.agent === row.id && selection.chat === chat.key;
-  return chats.map((chat) => h("div", { class: `row chat-row${row.registry ? " pickable" : ""}${on(chat) ? " selected" : ""}`, role: "row", "data-key": `${row.key}/${chat.key}`,
+  return chats.map((chat) => PageParts.part(`${row.key}/${chat.key}`, [chat, chat.lastActivity ? ago(chat.lastActivity) : "", on(chat), Boolean(row.registry), fleet?.supervisor.running], () => h("div", { class: `row chat-row${row.registry ? " pickable" : ""}${on(chat) ? " selected" : ""}`, role: "row", "data-key": `${row.key}/${chat.key}`,
     "data-id": row.registry ? row.id : null, "data-chat": chat.key, onclick: pick(chat) },
     h("div", { class: "nm", role: "cell", title: chat.blocked ?? "" }, h("span", { class: "chat-mark", "aria-hidden": "true" }), h("b", {}, chatTitle(chat)),
       h("span", { class: "id mono" }, chat.profile === "full" ? t("chat.profile_full") : t("chat.profile_limited_short"))),
@@ -194,32 +201,36 @@ function chatSubRows(row) {
     h("div", { class: "when", role: "cell" }, chat.lastActivity ? ago(chat.lastActivity) : h("span", { class: "none" }, "—")),
     h("div", { class: "eng", role: "cell" }, chat.queue ? t("chat.queue", { count: chat.queue }) : ""),
     h("div", { class: "tm-cell", role: "cell" }),
-    h("div", { class: "acts", role: "cell" }, fleet?.supervisor.running ? chatButtons(row.key, chat) : null)));
+    h("div", { class: "acts", role: "cell" }, fleet?.supervisor.running ? chatButtons(row.key, chat) : null))));
 }
 
 /** Свёрнут ли проект на экране: пока идёт поиск, проект с найденным агентом раскрыт (выбор человека не меняется). */
 function groupCollapsed(group) { return dash.collapsed.has(group.id) && !dash.q.trim(); }
 
 function groupHead(group, visible, attentionKeys) {
-  const collapsed = groupCollapsed(group);
   const working = group.rows.filter((r) => r.entry?.state === "working").length;
   const timers = (state.timers ?? []).filter((t) => group.rows.some((r) => r.timerAgent === t.agent)).length;
   const attn = group.rows.filter((r) => attentionKeys.has(r.key)).length;
-  const toggle = () => { if (collapsed) dash.collapsed.delete(group.id); else dash.collapsed.add(group.id); saveCollapsed(); updateDashboard(); };
+  const toggle = () => { if (groupCollapsed(group)) dash.collapsed.delete(group.id); else dash.collapsed.add(group.id); saveCollapsed(); updateDashboard(); };
   // Фильтр или поиск скрыли часть: первым — сколько видно из скольких, а не общее число.
   const countText = visible !== group.rows.length ? t("dash.group.shown_of", { count: visible, total: group.rows.length }) : t("dash.agents_count", { count: group.rows.length });
-  return h("div", { class: `grp${collapsed ? " collapsed" : ""}`, role: "row" },
-    h("button", { class: "tg", type: "button", "aria-expanded": collapsed ? "false" : "true", title: group.workDir ? t("dash.group.workdir_title", { dir: group.workDir }) : null, onclick: toggle },
+  const { rows: _, ...about } = group;
+  return PageParts.part("head", [about, group.rows.length, countText, working, timers, attn], () => h("div", { class: "grp", role: "row" },
+    h("button", { class: "tg", type: "button", title: group.workDir ? t("dash.group.workdir_title", { dir: group.workDir }) : null, onclick: toggle },
       h("span", { class: "pj-ic" }, icon("folder")), h("span", { class: "pj-name" }, group.name), icon("chevron")),
     h("span", { class: "pj-pills meta" },
-      h("span", { class: "pj-pill" }, countText),
+      h("span", { class: "pj-pill", "data-says": true }, countText),
       // Нули не показываются: «0 в работе» и «0 таймеров» — шум.
-      working ? h("span", { class: "pj-pill on" }, t("dash.group.working", { count: working })) : null,
+      working ? h("span", { class: "pj-pill on", "data-says": true }, t("dash.group.working", { count: working })) : null,
       timers ? h("span", { class: "pj-pill opt" }, t("dash.timers_count", { count: timers })) : null,
       attn ? h("span", { class: "pj-pill pj-att" }, t("dash.group.attention", { count: attn })) : null),
     group.note ? h("span", { class: "meta dim" }, group.note) : null,
     group.isolation === "separate-user" ? h("span", { class: "meta" }, `· ${t("project.isolation_separate_short")}`) : null,
-    group.id !== OUTSIDE && group.rows.length === 0 ? h("a", { class: "meta", href: `#/new-agent?project=${group.id}` }, t("dash.group.add_agent")) : null);
+    group.id !== OUTSIDE && group.rows.length === 0 ? h("a", { class: "meta", href: `#/new-agent?project=${group.id}` }, t("dash.group.add_agent")) : null), (head) => {
+    const collapsed = groupCollapsed(group);
+    head.classList.toggle("collapsed", collapsed);
+    head.querySelector(".tg").setAttribute("aria-expanded", String(!collapsed));
+  });
 }
 
 function attentionStrip(items, rows) {
@@ -350,28 +361,32 @@ function supervisorCallout() {
 function countsBar(rows, attentionKeys) {
   const set = (value) => { dash.filter = dash.filter === value ? "" : value; updateDashboard(); };
   const seg = (value, label, count, cls = "") => h("button", { class: `cnt${cls}`, type: "button", "aria-pressed": dash.filter === value ? "true" : "false", onclick: () => set(value) },
-    label, h("b", {}, String(count)));
+    label, h("b", { "data-says": true }, String(count)));
   const counts = new Map();
   for (const row of rows) if (row.entry) counts.set(row.entry.state, (counts.get(row.entry.state) ?? 0) + 1);
-  return h("div", { class: "counts", role: "group", "aria-label": t("dash.filter_state") },
-    seg("", t("dash.filter_all"), rows.length),
-    (fleet?.states ?? []).filter((s) => !s.fix && counts.get(s.code)).map((s) => seg(s.code, s.label, counts.get(s.code))),
-    attentionKeys.size ? seg("attention", t("dash.filter_attention"), attentionKeys.size, " cnt-att") : null);
+  const list = [["", t("dash.filter_all"), rows.length], ...(fleet?.states ?? []).filter((s) => !s.fix && counts.get(s.code)).map((s) => [s.code, s.label, counts.get(s.code)]),
+    ...(attentionKeys.size ? [["attention", t("dash.filter_attention"), attentionKeys.size, " cnt-att"]] : [])];
+  return PageParts.part("counts", [dash.filter, list], () => h("div", { class: "counts", role: "group", "aria-label": t("dash.filter_state") }, list.map((one) => seg(...one))));
 }
 
 /** «Скрыть спящих»: в списке остаются те, у кого есть живая сессия. Число — сколько строк он убирает. Помнится в браузере. */
 function awakeToggle(rows) {
   const asleep = rows.filter((row) => !AgentDash.isAwake(row.entry)).length;
-  return h("button", { class: `awake-toggle${dash.awakeOnly ? " on" : ""}`, type: "button", role: "switch", "aria-checked": dash.awakeOnly ? "true" : "false",
+  return PageParts.part("awake", asleep, () => h("button", { class: "awake-toggle", type: "button", role: "switch",
     title: t("dash.awake_hint"), onclick: () => {
       dash.awakeOnly = !dash.awakeOnly;
       try { localStorage.setItem(AWAKE_KEY, dash.awakeOnly ? "1" : "0"); } catch { /* приватный режим */ }
       updateDashboard();
-    } }, h("span", { class: "knob", "aria-hidden": "true" }), t("dash.awake_only"), asleep ? h("b", {}, String(asleep)) : null);
+    } }, h("span", { class: "knob", "aria-hidden": "true" }), t("dash.awake_only"), asleep ? h("b", {}, String(asleep)) : null), (toggle) => {
+    // На той же кнопке: бегунок переезжает, а не появляется на новом месте.
+    toggle.classList.toggle("on", dash.awakeOnly);
+    toggle.setAttribute("aria-checked", String(dash.awakeOnly));
+  });
 }
 
 /** Каркас обзора строится один раз: поиск и фильтры не теряют фокус при обновлении статуса. */
-function viewDashboard() {
+function viewDashboard() { return [PageParts.part("dash", 0, dashFrame)]; }
+function dashFrame() {
   const search = h("input", { type: "search", placeholder: t("dash.search_placeholder"), "aria-label": t("dash.search"), value: dash.q,
     oninput: (e) => { dash.q = e.target.value; updateDashboard(); } });
   const projectSel = h("select", { class: "sel", id: "dash-project", "data-instant": true, "aria-label": t("dash.col.project"), onchange: (e) => { dash.project = e.target.value; updateDashboard(); } });
@@ -381,7 +396,7 @@ function viewDashboard() {
     for (const g of groups) { if (allCollapsed) dash.collapsed.delete(g.id); else dash.collapsed.add(g.id); }
     saveCollapsed(); updateDashboard();
   } }, t("dash.collapse_all"));
-  return [h("div", { id: "dash", class: "dash" },
+  return h("div", { id: "dash", class: "dash" },
     h("div", { id: "dash-notes" }),
     h("div", { class: "tool", id: "dash-tool" }, h("div", { id: "dash-counts" }), h("div", { id: "dash-mem", class: "mem-total", hidden: true })),
     h("div", { id: "dash-attn" }),
@@ -392,7 +407,7 @@ function viewDashboard() {
         h("div", { class: "row hd", role: "row" }, [t("dash.col.agent"), t("dash.col.status"), [t("dash.col.last_message"), t("dash.col.last_message_short")], t("dash.col.model"), t("dash.col.timers"), t("dash.actions")].map((label, i) =>
           h("div", { role: "columnheader", class: i === 5 ? "acts" : "", title: Array.isArray(label) ? label[0] : null },
             Array.isArray(label) ? [h("span", { class: "lbl-full" }, label[0]), h("span", { class: "lbl-short" }, label[1])] : label))),
-        h("div", { id: "dash-body" })))))];
+        h("div", { id: "dash-body" })))));
 }
 
 function updateDashboard() {
@@ -426,9 +441,10 @@ function updateDashboard() {
   const notesEl = document.getElementById("dash-notes");
   const noteList = notes.filter(Boolean);
   if (noteList.length !== notesEl.children.length || noteList.some((n, i) => notesEl.children[i] !== n)) notesEl.replaceChildren(...noteList);
-  document.getElementById("dash-counts").replaceChildren(countsBar(rows, attentionKeys), awakeToggle(rows));
+  const { part, place } = PageParts;
+  place(document.getElementById("dash-counts"), [countsBar(rows, attentionKeys), awakeToggle(rows)]);
   fillMemoryTotal(document.getElementById("dash-mem"));
-  document.getElementById("dash-attn").replaceChildren(...[attentionStrip(items, rows)].filter(Boolean));
+  place(document.getElementById("dash-attn"), [items.length ? part("attn", [items, dash.attentionOpen, running, window.innerWidth <= 720], () => attentionStrip(items, rows)) : null], { enter: "new" });
 
   const groups = dashGroups(rows);
   const sel = document.getElementById("dash-project");
@@ -449,11 +465,15 @@ function updateDashboard() {
     // Проект — карточка-раздел, его агенты — строки внутри: свёрнутый проект не спутать с агентом.
     const collapsed = groupCollapsed(group);
     const inner = [groupHead(group, visible.length, attentionKeys)];
-    if (!collapsed) for (const row of visible) inner.push(agentRow(row, attentionByKey.get(row.key)), ...chatSubRows(row));
-    body.push(h("section", { class: `pgrp${collapsed ? " collapsed" : ""}`, role: "rowgroup", "aria-label": t("dash.group.aria", { name: group.name }) }, ...inner));
+    if (!collapsed) for (const row of visible) inner.push(rowPart(row, attentionByKey.get(row.key), running), ...chatSubRows(row));
+    body.push(part(`group:${group.id}`, group.name, () => h("section", { class: "pgrp", role: "rowgroup", "aria-label": t("dash.group.aria", { name: group.name }) }), (section) => {
+      // Раскрыли — строки проявляются; сам раздел новый — проявляется он, а не каждая строка.
+      place(section, inner, { enter: section.childElementCount ? "new" : "" });
+      section.classList.toggle("collapsed", collapsed);
+    }));
   }
   if (!body.length && rows.length) body.push(h("div", { class: "empty-row" }, t("dash.no_match")));
-  document.getElementById("dash-body").replaceChildren(...body);
+  place(document.getElementById("dash-body"), body);
   // Карточка выбранного агента — по тому же снимку: состояние, плашка «нужно решение», чаты.
   window.LiverCard?.refresh();
 }

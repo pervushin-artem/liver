@@ -121,13 +121,14 @@ function timerDetails(tm) {
  * Список таймеров. showAgent — строка с именем агента (страница «Таймеры»); compact — вкладка
  * карточки агента (она узкая: список и так карточками); daemonAlive — планировщик работает
  * (иначе «Запустить сейчас» недоступна). Метка состояния — и в заголовке, и в колонке
- * «Состояние»: какую показать, решает ширина (style.css, @container tmr).
+ * «Состояние»: какую показать, решает ширина (style.css, @container tmr). into — показанный список: обновить его
+ * строки на месте.
  */
-function timerList(timers, { showAgent = false, compact = false, daemonAlive = true, redraw } = {}) {
+function timerList(timers, { showAgent = false, compact = false, daemonAlive = true, redraw, into = null } = {}) {
   const now = new Date();
   const head = h("div", { class: "tmr tmr-head", role: "row" },
     [t("timer.col.task"), t("timer.col.when"), t("timer.col.next"), t("timer.col.last"), t("timer.col.status")].map((label) => h("div", { role: "columnheader" }, label)));
-  const items = sortTimers(timers).map((tm) => {
+  const item = (tm) => {
     const badge = timerBadge(tm);
     const { primary, menu } = timerActions(tm);
     const last = lastRunLine(tm.lastRun, now);
@@ -136,8 +137,9 @@ function timerList(timers, { showAgent = false, compact = false, daemonAlive = t
     const chevron = h("button", { type: "button", class: "tmr-toggle", "aria-expanded": "false", "data-act": "details" }, icon("chevron", 14), t("timer.details"));
     const toggle = () => {
       details.hidden = !details.hidden;
+      details.classList.toggle("appear", !details.hidden);
       chevron.setAttribute("aria-expanded", details.hidden ? "false" : "true");
-      item.classList.toggle("open", !details.hidden);
+      box.classList.toggle("open", !details.hidden);
     };
     chevron.addEventListener("click", (e) => { e.stopPropagation(); toggle(); });
     const noDaemon = !daemonAlive && (primary === "fire");
@@ -165,10 +167,15 @@ function timerList(timers, { showAgent = false, compact = false, daemonAlive = t
         hasNext ? h("time", { datetime: tm.nextFireAt, title: exactWhen(tm.nextFireAt) }, relWhen(tm.nextFireAt, now)) : h("span", { class: "dim" }, "—")),
       h("div", { class: `tmr-last l-${last.cls}`, role: "cell", title: tm.lastRun?.at ? exactWhen(tm.lastRun.at) : null }, last.text),
       h("div", { class: "tmr-acts", role: "cell" }, timerBadgeEl(badge), primaryButton, more));
-    const item = h("div", { class: `tmr-item s-${badge}${tm.state === "ended" ? " ended" : ""}`, "data-id": tm.id, "data-state": badge }, row, details);
-    return item;
-  });
-  return h("div", { class: `tmr-list${compact ? " compact" : ""}` }, h("div", { class: "tmr-grid", role: "table", "aria-label": t("nav.timers") }, head, items));
+    const box = h("div", { class: `tmr-item s-${badge}${tm.state === "ended" ? " ended" : ""}`, "data-id": tm.id, "data-state": badge }, row, details);
+    return box;
+  };
+  const grid = h("div", { class: "tmr-grid", role: "table", "aria-label": t("nav.timers") });
+  const list = into ?? h("div", { class: `tmr-list${compact ? " compact" : ""}` }, grid);
+  // Сроки — относительные («через 5 мин»): со временем меняется и строка, у которой данные прежние.
+  PageParts.place(into ? into.querySelector(".tmr-grid") : grid, [head, sortTimers(timers).map((tm) => PageParts.part(tm.id,
+    [tm, daemonAlive, tm.nextFireAt ? relWhen(tm.nextFireAt, now) : "", lastRunLine(tm.lastRun, now).text], () => item(tm)))], { enter: into ? "new" : "" });
+  return list;
 }
 
 /** Кнопка «+ Новый таймер». Агентов нет — кнопка выключена, рядом сказано, что сделать сначала. */
@@ -200,49 +207,50 @@ function agentPicker({ value = "", first = null, name = "agent" } = {}) {
       list.map((a) => h("option", { value: a.id, selected: a.id === value, title: a.id }, a.purpose || a.id)))));
 }
 
-async function viewTimers() {
-  const body = h("div", { class: "tmr-page" });
-  const draw = async () => {
-    let data;
-    try { data = await api("GET", "/api/timers"); } catch (error) { body.replaceChildren(h("div", { class: "callout danger" }, error.message)); return; }
-    if (timerFilter.agent && !state.agents.some((a) => a.id === timerFilter.agent)) timerFilter.agent = "";
-    const own = timerFilter.agent ? data.timers.filter((tm) => tm.agent === timerFilter.agent) : data.timers;
-    const counts = timerCounts(own);
-    if (timerFilter.group !== "all" && !counts[timerFilter.group]) timerFilter.group = "all";
-    const shown = timerFilter.group === "all" ? own : own.filter((tm) => timerGroup(tm) === timerFilter.group);
-    const notes = [];
-    if (state.timersError) notes.push(h("div", { class: "callout danger" }, state.timersError));
-    if (!data.daemon.alive) notes.push(daemonDownNote("timer.daemon_down_page"));
-    if (!data.timers.length) {
-      body.replaceChildren(...notes, h("div", { class: "card empty tmr-empty" }, h("p", {}, t("timer.empty")), newTimerButton(() => openTimerDialog({ onDone: draw }))));
-      return;
-    }
-    const seg = h("div", { class: "seg tmr-filter", role: "group", "aria-label": t("timer.filter.label") },
-      ["all", "active", "paused", "ended", "failed"].filter((g) => g === "all" || counts[g]).map((g) => h("button", {
-        type: "button", "data-group": g, "aria-pressed": timerFilter.group === g ? "true" : "false",
-        onclick: () => { timerFilter.group = g; draw(); },
-      }, t(`timer.filter.${g}`), h("b", {}, String(counts[g])))));
+function viewTimers() {
+  const { part, waiting } = PageParts;
+  const data = known("/api/timers");
+  const top = [part("head", state.agents.length, () => h("div", { class: "page-head tmr-head-row" }, h("h1", {}, t("nav.timers")),
+    newTimerButton(() => openTimerDialog({ agentId: timerFilter.agent, onDone: render })))),
+  h("p", { class: "lead" }, t("timer.page_lead"))];
+  if (!data) return [...top, waiting("list", "", 8, "card tmr-card")];
+  if (timerFilter.agent && !state.agents.some((a) => a.id === timerFilter.agent)) timerFilter.agent = "";
+  const own = timerFilter.agent ? data.timers.filter((tm) => tm.agent === timerFilter.agent) : data.timers;
+  const counts = timerCounts(own);
+  if (timerFilter.group !== "all" && !counts[timerFilter.group]) timerFilter.group = "all";
+  const shown = timerFilter.group === "all" ? own : own.filter((tm) => timerGroup(tm) === timerFilter.group);
+  const redraw = () => drawSection("/timers");
+  const pick = (change) => () => { Object.assign(timerFilter, change); redraw(); };
+  const notes = [
+    state.timersError ? part("error", state.timersError, () => h("div", { class: "callout danger" }, state.timersError)) : null,
+    data.daemon.alive ? null : part("daemon", 0, () => daemonDownNote("timer.daemon_down_page")),
+  ];
+  if (!data.timers.length) {
+    return [...top, ...notes, part("empty", state.agents.length, () => h("div", { class: "card empty tmr-empty" }, h("p", {}, t("timer.empty")), newTimerButton(() => openTimerDialog({ onDone: render }))))];
+  }
+  const bar = part("bar", [counts, timerFilter, state.agents.map((a) => [a.id, a.purpose, a.project]), state.projects.map((p) => [p.id, p.name])], () => {
     const picker = agentPicker({ value: timerFilter.agent, first: t("timer.filter.agent_all"), name: "timer-agent" });
     picker.setAttribute("data-instant", "");
-    picker.addEventListener("change", () => { timerFilter.agent = picker.value; draw(); });
-    const list = shown.length ? h("div", { class: "card tmr-card" }, timerList(shown, { showAgent: true, daemonAlive: data.daemon.alive, redraw: draw }))
-      : h("div", { class: "card empty" }, h("p", {}, t("timer.empty_filtered")),
-        h("button", { type: "button", onclick: () => { timerFilter.group = "all"; timerFilter.agent = ""; draw(); } }, t("timer.show_all")));
-    body.replaceChildren(...notes, h("div", { class: "tmr-bar" }, seg, picker), list);
-  };
-  await draw();
-  return [h("div", { class: "page-head tmr-head-row" }, h("h1", {}, t("nav.timers")),
-    newTimerButton(() => openTimerDialog({ agentId: timerFilter.agent, onDone: draw }))),
-  h("p", { class: "lead" }, t("timer.page_lead")), body];
+    picker.addEventListener("change", () => pick({ agent: picker.value })());
+    return h("div", { class: "tmr-bar" }, h("div", { class: "seg tmr-filter", role: "group", "aria-label": t("timer.filter.label") },
+      ["all", "active", "paused", "ended", "failed"].filter((g) => g === "all" || counts[g]).map((g) => h("button", {
+        type: "button", "data-group": g, "aria-pressed": timerFilter.group === g ? "true" : "false", onclick: pick({ group: g }),
+      }, t(`timer.filter.${g}`), h("b", {}, String(counts[g]))))), picker);
+  });
+  const options = { showAgent: true, daemonAlive: data.daemon.alive, redraw: render };
+  return [...top, ...notes, bar, shown.length
+    ? part("list", "list", () => h("div", { class: "card tmr-card" }, timerList(shown, options)), (card) => timerList(shown, { ...options, into: card.querySelector(".tmr-list") }))
+    : part("none", 0, () => h("div", { class: "card empty" }, h("p", {}, t("timer.empty_filtered")),
+      h("button", { type: "button", onclick: pick({ group: "all", agent: "" }) }, t("timer.show_all"))))];
 }
 
 // --- Блок «Таймеры» на странице агента ------------------------------------------------
-function timersCard(agent) {
+function timersCard(agent, path) {
   const card = h("div", { class: "card", id: "agent-timers" });
-  const draw = async () => {
-    let data;
-    try { data = await api("GET", `/api/agents/${encodeURIComponent(agent.id)}/timers`); }
-    catch (error) { card.replaceChildren(h("h2", {}, t("nav.timers")), h("div", { class: "callout danger" }, error.message)); return; }
+  const draw = async () => { await newest(path).catch(() => { /* прежний список и причина — на виду */ }); paint(); };
+  const paint = () => {
+    const data = known(path);
+    if (!data) { card.replaceChildren(h("h2", {}, t("nav.timers")), h("div", { class: "callout danger" }, askErrors.get(path)?.message ?? "")); return; }
     card.replaceChildren(h("h2", {}, t("nav.timers")), h("p", { class: "hint" }, t("timer.card_hint")));
     if (!data.daemon.alive) card.append(daemonDownNote("timer.daemon_down_card"));
     if (engineCaps(agent.engine)?.timerInbox && agent.alive && !data.listener?.alive && data.timers.length) {
@@ -264,8 +272,7 @@ function timersCard(agent) {
           + (i.detail ? `: ${i.detail}` : "") + (marked.has(i.timerId) ? t("timer.history_origin") : ""))))));
     }
   };
-  card.append(h("h2", {}, t("nav.timers")), h("p", { class: "hint" }, t("timer.loading")));
-  draw();
+  paint();
   return card;
 }
 const RESULT_STATUSES = new Set(["delivered", "queued", "skipped", "failed", "finished"]);
@@ -475,52 +482,56 @@ async function openTimerById(id) {
 // Прошедшие запуски — из истории таймеров (что случилось на деле), предстоящие — из
 // расписания (console-core/timers.mjs, dayRuns, на сутки вперёд). Страница раскладывает их по
 // часам; час — заголовок группы, в строке — точное время. Щелчок по запуску открывает окно таймера.
-async function viewSchedule() {
-  const data = await api("GET", "/api/timers/today");
+function viewSchedule() {
+  const { part, waiting } = PageParts;
+  const data = known("/api/timers/today");
+  const top = [part("head", state.agents.length, () => h("div", { class: "page-head tmr-head-row" }, h("h1", {}, t("nav.schedule")),
+    newTimerButton(() => openTimerDialog({ onDone: () => render() })))),
+  h("p", { class: "lead" }, t("schedule.lead"))];
+  if (!data) return [...top, waiting("sum", "", 1, "sched-sum"), waiting("line", "", 8, "timeline")];
   const now = new Date(data.now);
   const names = new Map(state.agents.map((a) => [a.id, a.purpose]));
   for (const a of fleet?.agents ?? []) { const id = a.key.split(":").slice(1).join(":"); if (!names.has(id)) names.set(id, a.name || id); }
   const s = scheduleSummary(data.runs);
   const hours = scheduleByHour(data.runs, now);
   const dateText = now.toLocaleDateString(uiLocale(), { weekday: "long", day: "numeric", month: "long" });
-  const nowLine = () => h("div", { class: "now" }, t("schedule.now", { time: globalThis.AgentDash.clockOf(now) }));
+  const nowLine = () => part("now", globalThis.AgentDash.clockOf(now), () => h("div", { class: "now" }, t("schedule.now", { time: globalThis.AgentDash.clockOf(now) })));
   const counter = (value, key, cls = "") => (value ? h("div", {}, h("b", { class: cls }, String(value)), h("span", {}, t(key))) : null);
 
-  const out = [h("div", { class: "page-head tmr-head-row" }, h("h1", {}, t("nav.schedule")),
-    newTimerButton(() => openTimerDialog({ onDone: () => render() }))),
-  h("p", { class: "lead" }, t("schedule.lead"))];
-  if (state.timersError) out.push(h("div", { class: "callout danger" }, state.timersError));
+  const out = [...top];
+  if (state.timersError) out.push(part("error", state.timersError, () => h("div", { class: "callout danger" }, state.timersError)));
   if (!data.daemon?.alive) out.push(h("div", { class: "callout danger" }, h("strong", {}, t("schedule.daemon_down_title")), t("schedule.daemon_down_text")));
-  out.push(h("div", { class: "sched-sum" },
+  out.push(part("sum", [s, dateText], () => h("div", { class: "sched-sum" },
     counter(s.done + s.failed + s.skipped, "schedule.sum.past"),
     counter(s.failed, "schedule.sum.failed", "bad"),
     counter(s.upcoming, "schedule.sum.upcoming"),
     counter(s.paused, "schedule.sum.paused"),
-    h("div", { class: "grow" }), h("div", { class: "dim date" }, dateText)));
+    h("div", { class: "grow" }), h("div", { class: "dim date" }, dateText))));
 
   if (!hours.length) {
-    out.push(h("div", { class: "card empty" }, h("p", {}, t("schedule.empty")), newTimerButton(() => openTimerDialog({ onDone: () => render() }))));
+    out.push(part("line", state.agents.length, () => h("div", { class: "card empty" }, h("p", {}, t("schedule.empty")), newTimerButton(() => openTimerDialog({ onDone: () => render() })))));
     return out;
   }
   const tomorrow = new Date(now.getTime() + 86_400_000).toLocaleDateString(uiLocale(), { weekday: "long", day: "numeric", month: "long" });
-  out.push(h("section", { class: "timeline", "aria-label": t("schedule.timeline") }, hours.map((block) => [
+  const runName = (run) => names.get(run.agent) ?? run.agent;
+  const hourParts = (block) => [
     block.nowAbove ? nowLine() : null,
-    block.newDay ? h("div", { class: "day-split" }, h("b", {}, t("schedule.tomorrow")), h("span", { class: "dim" }, tomorrow)) : null,
-    h("div", { class: `hour${block.later ? " later" : ""}` },
-      h("div", { class: "hl mono" }, block.label),
-      h("div", { class: "evs" }, block.runs.map((run) => [
+    block.newDay ? part("day", tomorrow, () => h("div", { class: "day-split" }, h("b", {}, t("schedule.tomorrow")), h("span", { class: "dim" }, tomorrow))) : null,
+    part(`${block.later ? "later " : ""}${block.label}`, block.later, () => h("div", { class: `hour${block.later ? " later" : ""}` },
+      h("div", { class: "hl mono" }, block.label), h("div", { class: "evs" })), (hour) => PageParts.place(hour.querySelector(".evs"), [block.runs.map((run, i) => [
         run.nowBefore ? nowLine() : null,
-        h("button", {
+        part(`${run.timerId} ${run.time} ${i}`, [run, runName(run)], () => h("button", {
           type: "button",
           class: `ev${run.past ? " past" : ""}${run.status === "failed" ? " f" : ""}${run.status === "paused" ? " p" : ""}${run.status === "skipped" ? " s" : ""}`,
-          title: [run.time, names.get(run.agent) ?? run.agent, run.title, RUN_NOTES[run.status], run.manual ? t("schedule.manual") : "", run.detail].filter(Boolean).join(" · "),
+          title: [run.time, runName(run), run.title, RUN_NOTES[run.status], run.manual ? t("schedule.manual") : "", run.detail].filter(Boolean).join(" · "),
           "data-timer": run.timerId, onclick: () => openTimerById(run.timerId),
         },
         h("span", { class: "t mono" }, run.time),
-        h("span", { class: "w" }, h("b", {}, names.get(run.agent) ?? run.agent), h("i", {}, ` · ${run.title}`)),
-        h("span", { class: "x" }, [run.manual ? t("schedule.manual") : "", RUN_NOTES[run.status] ?? run.status].filter(Boolean).join(" · "))),
-      ]), block.nowAfter ? nowLine() : null)),
-  ])));
+        h("span", { class: "w" }, h("b", {}, runName(run)), h("i", {}, ` · ${run.title}`)),
+        h("span", { class: "x" }, [run.manual ? t("schedule.manual") : "", RUN_NOTES[run.status] ?? run.status].filter(Boolean).join(" · ")))),
+      ]), block.nowAfter ? nowLine() : null])),
+  ];
+  out.push(part("line", "line", () => h("section", { class: "timeline", "aria-label": t("schedule.timeline") }), (line) => PageParts.place(line, hours.map(hourParts))));
   for (const cut of data.truncated ?? []) {
     out.push(h("p", { class: "hint" }, t(cut.capped ? "schedule.truncated_capped" : "schedule.truncated", { title: cut.title, agent: names.get(cut.agent) ?? cut.agent, count: cut.more })));
   }

@@ -58,7 +58,7 @@ function replaceLiveBlock(old, next) {
   if (old.outerHTML === next.outerHTML) return false;
   const floor = Math.max(old.offsetHeight, parseFloat(old.style.minHeight) || 0);
   if (floor) next.style.minHeight = `${floor}px`;
-  old.replaceWith(next);
+  PageParts.replace(old, next);
   return true;
 }
 
@@ -367,7 +367,7 @@ function agentHead(agent) {
  * адрес страницы — маршрут (#/agent/<id>), якорь в нём сломал бы его. Раздел без карточки
  * (у движка его нет) в полосу не попадает.
  */
-function agentSectionNav(cards) {
+function agentSectionNav(ids) {
   const labels = {
     "agent-live": t("agent.nav.live"), "agent-mem": t("agent.nav.memory"), "agent-settings": t("agent.nav.main"), "agent-isolation": t("agent.nav.isolation"),
     "agent-chats": t("agent.nav.chats"), "agent-browser": t("agent.nav.browser"), "agent-timers": t("agent.nav.timers"),
@@ -375,8 +375,8 @@ function agentSectionNav(cards) {
     "agent-engine": t("agent.nav.engine"), "agent-danger": t("agent.nav.danger"),
   };
   const nav = h("nav", { class: "sec-nav", "aria-label": t("agent.nav.label") },
-    cards.filter((c) => labels[c.id]).map((c) => h("button", { type: "button", class: "small ghost", "data-to": c.id,
-      onclick: () => document.getElementById(c.id)?.scrollIntoView({ block: "start", behavior: "smooth" }) }, labels[c.id])));
+    ids.filter((id) => labels[id]).map((id) => h("button", { type: "button", class: "small ghost", "data-to": id,
+      onclick: () => document.getElementById(id)?.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }) }, labels[id])));
   // Полоса переносится на вторую и третью строку при любой ширине: её высота — в --sec-nav-h,
   // от неё отступ карточки при прокрутке (scroll-margin-top, style.css). Полоса на странице одна:
   // прежнюю наблюдать незачем.
@@ -469,7 +469,7 @@ function agentPromptCard(agent, prompt) {
  * GET /api/agents/<id>/bot), «Заменить бота». Поле токена — под свёрнутым «Заменить токен»;
  * токена нет — поле на виду и одна кнопка «Подключить бота».
  */
-function agentTokenCard(agent) {
+function agentTokenCard(agent, bot) {
   const input = h("input", { type: "password", name: "token", autocomplete: "off", spellcheck: "false", placeholder: "123456789:AA…" });
   const who = h("p", { class: "bot-who", "data-bot": "" }, agent.tokenSet ? t("agent.token.bot_set") : t("agent.token.missing_hint"));
   const submit = h("button", { class: agent.tokenSet ? "" : "primary" }, agent.tokenSet ? t("agent.token.replace_bot") : t("agent.token.save"));
@@ -484,14 +484,10 @@ function agentTokenCard(agent) {
     form.append(h("details", { class: "extra bot-replace" }, h("summary", {}, t("agent.token.replace_token")),
       h("p", { class: "hint" }, t("agent.token.replace_hint")), ...fields));
     // Имя бота — у самого Telegram; нет связи — остаётся «Бот подключён».
-    api("GET", `/api/agents/${encodeURIComponent(agent.id)}/bot`).then((bot) => {
-      if (bot?.ok && bot.username) {
-        const link = h("a", { href: `https://t.me/${encodeURIComponent(bot.username)}`, target: "_blank", rel: "noopener" }, `@${bot.username}`);
-        who.replaceChildren(...tNodes("agent.token.bot_is", { bot: link }));
-      } else if (bot?.ok === false && bot.error) {
-        who.replaceChildren(h("span", { class: "warn" }, bot.error));
-      }
-    }).catch(() => {});
+    if (bot?.ok && bot.username) {
+      const link = h("a", { href: `https://t.me/${encodeURIComponent(bot.username)}`, target: "_blank", rel: "noopener" }, `@${bot.username}`);
+      who.replaceChildren(...tNodes("agent.token.bot_is", { bot: link }));
+    } else if (bot?.ok === false && bot.error) who.replaceChildren(h("span", { class: "warn" }, bot.error));
   } else form.append(...fields);
   return form;
 }
@@ -508,20 +504,37 @@ function agentDangerCard(agent) {
     } }, t("agent.remove.button"))));
 }
 
-async function viewAgent(id) {
+/** Страница агента как раздел (app.js, SECTIONS): роль — то, без чего её нет, имя бота и таймеры — по готовности. */
+function agentSection(id) {
   const agent = state.agents.find((a) => a.id === id);
-  if (!agent) return [h("p", {}, `${t("agent.not_found")} `), h("a", { href: "#/" }, t("agent.to_overview"))];
-  const { prompt } = await api("GET", `/api/agents/${id}/prompt`);
+  const at = (what) => `/api/agents/${encodeURIComponent(id)}/${what}`;
+  return { view: () => viewAgent(agent, at), drawn: rerenderLive, needs: agent ? [at("prompt")] : [], extra: agent ? [at("timers"), ...(agent.tokenSet ? [at("bot")] : [])] : [] };
+}
+
+function viewAgent(agent, at) {
+  if (!agent) return [h("p", {}, `${t("agent.not_found")} `, h("a", { href: "#/" }, t("agent.to_overview")))];
+  const { part, waiting } = PageParts;
+  const role = known(at("prompt")), timers = known(at("timers")), bot = known(at("bot"));
   const codex = engineCaps(agent.engine)?.harness === "codex";
-  const settings = agentSettingsCard(agent);
-  const extras = [...(codex ? [codexIsolationCard(agent)] : []), ...(engineCaps(agent.engine)?.groups ? [chatsCard(agent)] : []), ...(codex ? [] : [browserCard(agent)])];
+  // Всё общее, что берут карточки: модели и движки, проекты, защита кодом; живое состояние — только чатам и доступу.
+  const { timers: _, computer, agents, ...rest } = state;
+  const shared = settled(rest);
+  const entry = fleetAgent(agent.key);
+  const card = (name, build, ...about) => part(name, [agent, shared, ...about], build);
+  const settings = card("agent-settings", () => agentSettingsCard(agent), fleet?.supervisor.running);
+  const extras = [...(codex ? [card("agent-isolation", () => codexIsolationCard(agent))] : []),
+    ...(engineCaps(agent.engine)?.groups ? [card("agent-chats", () => chatsCard(agent), entry?.chats, fleet?.supervisor.running)] : []), ...(codex ? [] : [card("agent-browser", () => browserCard(agent))])];
+  // «Сейчас» и «Память» обновляют себя сами (rerenderLive, applyMemory).
+  const live = [part("agent-live", agent.key, () => agentLiveBlock(agent.key)), part("agent-mem", agent.key, () => agentMemoryBlock(agent.key))];
   // Изоляция, из-за которой агент не стартует, — первое, что нужно человеку: сразу под «Сейчас».
-  const top = codex && codexIsolationBlocked(agent)
-    ? [agentLiveBlock(agent.key), agentMemoryBlock(agent.key), extras[0], settings, ...extras.slice(1)]
-    : [agentLiveBlock(agent.key), agentMemoryBlock(agent.key), settings, ...extras];
+  const top = codex && codexIsolationBlocked(agent) ? [...live, extras[0], settings, ...extras.slice(1)] : [...live, settings, ...extras];
   // «Кто отвечает»: тот же бот, люди, роль и история чата; разговор начинается заново.
-  const cards = [...top, timersCard(agent), agentPromptCard(agent, prompt), agentTokenCard(agent), accessCard(agent), engineSwitchCard(agent), agentDangerCard(agent)];
-  return [overviewBackLink(), ...agentHead(agent), agentSectionNav(cards), ...cards];
+  const cards = [...top,
+    timers || askErrors.has(at("timers")) ? card("agent-timers", () => timersCard(agent, at("timers")), timers, fleet?.supervisor.running) : waiting("agent-timers", t("nav.timers")),
+    role ? card("agent-prompt", () => agentPromptCard(agent, role.prompt), role) : waiting("agent-prompt", t("agent.prompt.title"), 8),
+    card("agent-token", () => agentTokenCard(agent, bot), bot), card("access", () => accessCard(agent), (entry?.chats ?? []).map((chat) => [chat.key, chat.label])),
+    card("agent-engine", () => engineSwitchCard(agent)), card("agent-danger", () => agentDangerCard(agent))];
+  return [card("back", overviewBackLink), ...agentHead(agent).map((node, i) => card(`head${i}`, () => node)), part("nav", cards.map(({ name }) => name), () => agentSectionNav(cards.map(({ name }) => name))), ...cards];
 }
 
 // --- Таймеры панели -------------------------------------------------------------

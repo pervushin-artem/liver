@@ -75,6 +75,12 @@
         const values = [...edited].filter((field) => container.contains(field)).map((field) => [field, stateOf(field)]);
         return () => { for (const [field, value] of values) settled.set(field, value); };
       },
+      /** Незаконченное внутри узла: изменённое поле или своё состояние карточки. */
+      within(node) {
+        forgetGone();
+        return [...edited].some((field) => node.contains(field) && stateOf(field) !== settled.get(field))
+          || [node, ...node.querySelectorAll("[data-unfinished]")].some((card) => cards.get(card)?.check());
+      },
       /** Что держит страницу: одно слово для журнала окна; "" — ничего. */
       held() {
         if (doc.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return "dialog";

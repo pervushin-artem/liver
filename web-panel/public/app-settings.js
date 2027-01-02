@@ -29,8 +29,8 @@ function projectCard(p) {
     tech);
 }
 
-function viewProjects() {
-  const form = h("form", { class: "card", onsubmit: async (e) => {
+function newProjectCard() {
+  const form = h("form", { class: "card", id: "new-project", onsubmit: async (e) => {
     e.preventDefault();
     const f = new FormData(form);
     try {
@@ -45,12 +45,15 @@ function viewProjects() {
       field(t("project.workdir"), h("input", { name: "workDir", placeholder: t("project.workdir_placeholder") }), t("project.workdir_hint"))),
     field(t("project.isolation"), h("select", { name: "isolation" }, h("option", { value: "shared-user" }, t("project.isolation_shared")), h("option", { value: "separate-user" }, t("project.isolation_separate"))), t("project.isolation_hint"))),
   h("div", { class: "actions" }, h("button", { class: "primary" }, t("project.create"))));
+  return form;
+}
 
+function viewProjects() {
   // Пусто — подсказка, что такое проект; единственная кнопка — «Завести проект» формы ниже.
-  const list = state.projects.length ? state.projects.map(projectCard)
-    : [h("div", { class: "card empty", "data-empty": "projects" }, h("h2", {}, t("project.empty_title")), h("p", { class: "muted" }, t("project.empty_text")),
-      h("div", { class: "actions" }, h("button", { type: "button", class: "primary", onclick: () => form.querySelector('input[name="name"]').focus() }, t("project.new"))))];
-  return [h("h1", {}, t("nav.projects")), h("p", { class: "lead" }, t("project.lead")), ...list, form];
+  const list = state.projects.length ? state.projects.map((p) => PageParts.part(`project:${p.id}`, p, () => projectCard(p)))
+    : [PageParts.part("empty", 0, () => h("div", { class: "card empty", "data-empty": "projects" }, h("h2", {}, t("project.empty_title")), h("p", { class: "muted" }, t("project.empty_text")),
+      h("div", { class: "actions" }, h("button", { type: "button", class: "primary", onclick: () => document.querySelector('#new-project input[name="name"]').focus() }, t("project.new")))))];
+  return [h("h1", {}, t("nav.projects")), h("p", { class: "lead" }, t("project.lead")), ...list, PageParts.part("new", 0, newProjectCard)];
 }
 
 // --- Настройки ------------------------------------------------------------------------
@@ -60,9 +63,10 @@ function viewProjects() {
 // Часть установки панели: ставится само при установке, обновлении и запуске (console-core/
 // voice-runtime.mjs, ensureVoice); кнопка — вернуть убранное или поставить заново. Карточка следит за ходом.
 let voiceTimer = null;
-async function voiceCard() {
+function voiceCard(v) {
   const card = h("div", { class: "card voice-card" });
   const paint = (v) => {
+    if (v) remember("/api/voice", v);
     const job = v?.job;
     const percent = job?.total ? Math.floor((job.done / job.total) * 100) : 0;
     // Что сказать и какую кнопку показать — AgentDash.voiceCardView: «скоро будет готово» и
@@ -104,7 +108,6 @@ async function voiceCard() {
       if (v?.job?.running) follow();
     });
   };
-  const v = await api("GET", "/api/voice").catch(() => null);
   paint(v);
   if (v?.job?.running) follow();
   return card;
@@ -113,7 +116,8 @@ async function voiceCard() {
 // DeepSeek: облачная модель по ключу. Ключ — поле только для записи: страница его не видит и
 // назад не получает; хранит его панель как токен бота, читает — только сервер моделей.
 const money = (usd) => `$${(Number(usd) || 0).toFixed(usd > 0 && usd < 0.01 ? 4 : 2)}`;
-function deepseekCard() {
+/** seen — что ответил сервер, { failed } или null (ещё не ответил). */
+function deepseekCard(seen) {
   const card = h("div", { class: "card ds-card", id: "deepseek", "data-card": "deepseek" });
   let consent = false;
   LiverUnfinished.own(card, "deepseek", () => consent);
@@ -122,6 +126,7 @@ function deepseekCard() {
     try { const v = await withCode(() => api(method, path, body)); paint(v); return v; } catch (error) { toast(error.message, true); if (button) button.disabled = false; return null; }
   };
   const paint = (v) => {
+    if (v && !v.failed) remember("/api/deepseek", v);
     const parts = [h("h2", {}, t("deepseek.title")), h("p", { class: "muted" }, t("deepseek.text"))];
     if (!v) { card.replaceChildren(...parts, h("p", { role: "status" }, t("deepseek.loading"))); return; }
     if (v.failed) { card.replaceChildren(...parts, h("p", { class: "callout danger", role: "alert" }, v.failed)); return; }
@@ -181,8 +186,7 @@ function deepseekCard() {
     if (buttons.length) parts.push(h("div", { class: "actions" }, ...buttons));
     card.replaceChildren(...parts);
   };
-  paint(null);
-  api("GET", "/api/deepseek").then(paint).catch((error) => paint({ failed: error.message }));
+  paint(seen);
   return card;
 }
 
@@ -208,9 +212,7 @@ function serviceCard() {
 
 // Диагностика: новая часть службы считает рядом со старой и ничего не делает — где разошлись.
 // Значения сторон (коды, время) — под «Подробнее». Сверки нет (не Windows) — нет и карточки.
-async function diagnosticsCard() {
-  const { shadow } = await api("GET", "/api/diagnostics").catch(() => ({ shadow: null }));
-  if (!shadow) return null;
+function diagnosticsCard(shadow) {
   const { differences: found, faults } = shadow;
   const failed = faults.reduce((sum, fault) => sum + fault.count, 0);
   const last = faults.map((fault) => fault.lastAt).filter(Boolean).sort().at(-1);
@@ -228,45 +230,59 @@ async function diagnosticsCard() {
     details.length ? techDetails(details, t("common.details"), "settings:diag") : null);
 }
 
-async function viewSettings() {
+/** Что «Настройки» спрашивают у сервера: у каждой карточки — свой ответ, и ждёт его только она. */
+const SETTINGS_DATA = ["/api/elevation", "/api/window", "/api/voice", "/api/local-models", "/api/deepseek", "/api/diagnostics"];
+function viewSettings() {
+  const { part, waiting } = PageParts;
   const sup = fleet?.supervisor;
-  const terminals = await api("GET", "/api/terminals").catch(() => null);
+  const terminals = known("/api/terminals");
+  const windows = state.localModels?.platform === "win32";
+  /** Карточка ответа на path. Не пришёл — место под неё, если она здесь бывает (here); не удался — карточки нет. */
+  const answered = (name, path, title, build, here = true) => {
+    const v = known(path);
+    if (v) return build(v);
+    return here && !askErrors.has(path) ? waiting(name, title) : null;
+  };
+  /** Карточка, которая сама показывает и ожидание, и отказ. */
+  const own = (name, path, build) => {
+    const v = known(path) ?? (askErrors.has(path) ? { failed: askErrors.get(path).message } : null);
+    return part(name, [v, sup?.running], () => build(v));
+  };
   const cards = [h("h1", {}, t("nav.settings"))];
   // Подписки и их расход целиком: шапка обрезает не влезшее, а в узком окне (до 900 px) расхода
   // в ней нет вовсе (style.css).
   const usage = usageBoxes();
-  if (usage.length) cards.push(h("div", { class: "card", id: "settings-usage" }, h("h2", {}, t("settings.usage.title")), h("div", { class: "usage" }, usage)));
+  if (usage.length) cards.push(part("usage", [state.usage, accounts], () => h("div", { class: "card", id: "settings-usage" }, h("h2", {}, t("settings.usage.title")), h("div", { class: "usage" }, usage))));
 
   // Кнопка названа действием («Сменить язык»), а нынешний язык — словами рядом: кнопка с одним
   // «Русский» читалась как надпись, а не как то, что можно нажать.
   const langName = (i18n?.languages ?? []).find((l) => l.id === i18n?.lang)?.name ?? String(i18n?.lang ?? "").toUpperCase();
-  cards.push(h("div", { class: "card set-row", "data-card": "language" },
+  cards.push(part("language", langName, () => h("div", { class: "card set-row", "data-card": "language" },
     h("div", {}, h("h2", {}, t("settings.language")), h("p", { class: "muted" }, t("settings.language_now", { name: langName }))),
     h("button", { type: "button", "data-act": "language", onclick: async () => {
       if (await chooseLanguage()) { await Promise.all([refresh(), refreshFleet()]).catch(() => {}); render(); toast(t("settings.language.saved")); }
-    } }, t("settings.language_change"))));
+    } }, t("settings.language_change")))));
 
-  if (terminals?.platform === "win32") {
+  if (!terminals && windows) cards.push(waiting("consoles", t("settings.consoles.title"), 2));
+  if (terminals && windows) {
     const inLiver = terminals.mode === "liver";
     const pick = (mode) => async (e) => {
       e.currentTarget.disabled = true;
       try { await api("PUT", "/api/consoles-mode", { mode }); toast(t(mode === "liver" ? "terminal.mode_liver_done" : "terminal.mode_terminal_done")); } catch (error) { toast(error.message, true); }
       render();
     };
-    cards.push(h("div", { class: "card", "data-card": "consoles" }, h("h2", {}, t("settings.consoles.title")),
+    cards.push(part("consoles", terminals.mode, () => h("div", { class: "card", "data-card": "consoles" }, h("h2", {}, t("settings.consoles.title")),
       h("div", { class: "seg", role: "group", "aria-label": t("settings.consoles.title") },
         h("button", { type: "button", "aria-pressed": inLiver ? "true" : "false", onclick: inLiver ? null : pick("liver") }, t("settings.consoles.liver")),
         h("button", { type: "button", "aria-pressed": inLiver ? "false" : "true", onclick: inLiver ? pick("terminal") : null }, t("settings.consoles.terminal"))),
-      h("p", { class: "muted" }, t(inLiver ? "terminal.mode_liver_title" : "terminal.mode_terminal_title"))));
+      h("p", { class: "muted" }, t(inLiver ? "terminal.mode_liver_title" : "terminal.mode_terminal_title")))));
   }
 
   // Права администратора — только на Windows (app-elevation.js; на других системах карточки нет).
-  const elevation = await elevationCard();
-  if (elevation) cards.push(elevation);
+  cards.push(answered("elevation", "/api/elevation", t("settings.elevation.title"), (v) => v.supported && part("elevation", v, () => elevationCard(v)), windows));
 
   // Каким окном открывать Liver (app-window.js); для этой системы программы нет — карточки нет.
-  const shell = await windowCard();
-  if (shell) cards.push(shell);
+  cards.push(answered("window", "/api/window", t("settings.window.title"), (v) => v.state !== "unsupported" && part("window", v, () => windowCard(v))));
 
   // Обновления: версия, «Проверить сейчас», автообновление исправлений (по умолчанию выключено).
   {
@@ -285,7 +301,7 @@ async function viewSettings() {
       try { await api("PUT", "/api/update/auto", { auto: on }); await refreshUpdate(); toast(t(on ? "settings.update.auto_on_done" : "settings.update.auto_off_done")); } catch (error) { toast(error.message, true); }
       render();
     };
-    cards.push(h("div", { class: "card" },
+    cards.push(part("update", update, () => h("div", { class: "card" },
       h("div", { class: "set-row" },
         h("div", {}, h("h2", {}, t("settings.update.title")), h("p", { class: "muted" }, t("settings.update.text", { version: update?.current ? ver(update.current) : "?" }))),
         check),
@@ -294,16 +310,15 @@ async function viewSettings() {
         h("div", { class: "seg", role: "group", "aria-label": t("settings.update.auto") },
           h("button", { type: "button", "aria-pressed": autoOn ? "false" : "true", onclick: autoOn ? setAuto(false) : null }, t("settings.update.auto_off")),
           h("button", { type: "button", "aria-pressed": autoOn ? "true" : "false", onclick: autoOn ? null : setAuto(true) }, t("settings.update.auto_on"))),
-        h("p", { class: "muted" }, t("settings.update.auto_text"))])));
+        h("p", { class: "muted" }, t("settings.update.auto_text"))]))));
   }
 
-  cards.push(await voiceCard());
-  cards.push(await localModelsCard());
-  cards.push(deepseekCard());
+  cards.push(answered("voice", "/api/voice", t("voice.title"), (v) => part("voice", v, () => voiceCard(v))) ?? part("voice", null, () => voiceCard(null)));
+  cards.push(own("local-models", "/api/local-models", localModelsCard), own("deepseek", "/api/deepseek", deepseekCard));
 
   if (sup?.running) {
     const sleepOn = fleet.sleepEnabled === true;
-    cards.push(h("div", { class: "card", "data-card": "sleep" }, h("h2", {}, t("settings.sleep.title")),
+    cards.push(part("sleep", sleepOn, () => h("div", { class: "card", "data-card": "sleep" }, h("h2", {}, t("settings.sleep.title")),
       h("p", {}, t("settings.sleep.text")),
       h("p", { "data-sleep": sleepOn ? "on" : "off" }, h("strong", {}, t("settings.now")), " ", t(sleepOn ? "settings.sleep.is_on" : "settings.sleep.is_off")),
       sleepOn ? null : h("div", { class: "callout danger" }, t("settings.sleep.off_warning")),
@@ -313,16 +328,15 @@ async function viewSettings() {
             if (sleepOn && !confirm(t("settings.sleep.confirm_off"))) return;
             await runAction("sleep", null, sleepOn ? "off" : "on", e.currentTarget);
             render();
-          } }, t(sleepOn ? "settings.sleep.turn_off" : "settings.sleep.turn_on")))));
+          } }, t(sleepOn ? "settings.sleep.turn_off" : "settings.sleep.turn_on"))))));
   }
 
-  cards.push(serviceCard());
-  const diagnostics = await diagnosticsCard();
-  if (diagnostics) cards.push(diagnostics);
+  cards.push(part("service", sup, () => serviceCard()));
+  cards.push(answered("diagnostics", "/api/diagnostics", t("settings.diag.title"), ({ shadow }) => shadow && part("diagnostics", shadow, () => diagnosticsCard(shadow)), false));
   // Лицензии — отдельной строкой: к обновлениям они отношения не имеют.
-  cards.push(h("div", { class: "card set-row", "data-card": "notices" },
+  cards.push(part("notices", 0, () => h("div", { class: "card set-row", "data-card": "notices" },
     h("div", {}, h("h2", {}, t("settings.notices_title")), h("p", { class: "muted" }, t("settings.notices_card_text"))),
-    h("button", { type: "button", "data-act": "notices", onclick: () => openNotices() }, t("settings.notices_show"))));
+    h("button", { type: "button", "data-act": "notices", onclick: () => openNotices() }, t("settings.notices_show")))));
   return cards;
 }
 
@@ -378,9 +392,9 @@ function privacyGuardCard() {
 
 function viewPrivacy() {
   return [h("h1", {}, t("nav.access_title")), h("p", { class: "lead" }, t("privacy.lead")),
-    privacyGuardCard(),
-    privacyWhoCard(),
-    h("div", { class: "card", "data-card": "projects" }, h("h2", {}, t("privacy.files.title")),
+    PageParts.part("guard", state.guard, privacyGuardCard),
+    PageParts.part("who", [state.guard?.ownerUserId, state.agents.map((a) => [a.id, a.purpose, a.access])], privacyWhoCard),
+    PageParts.part("projects", 0, () => h("div", { class: "card", "data-card": "projects" }, h("h2", {}, t("privacy.files.title")),
       h("p", {}, t("privacy.files.text")),
       h("div", { class: "actions" }, h("a", { class: "btn", href: "#/projects" }, t("privacy.files.open_projects"))),
       h("div", { class: "callout danger" }, h("strong", {}, t("privacy.limit.title")), t("privacy.limit.text")),
@@ -388,8 +402,8 @@ function viewPrivacy() {
         h("p", {}, t("privacy.inside.text")),
         h("p", {}, t("privacy.between.claude")),
         h("p", {}, t("privacy.between.codex")),
-        h("p", {}, t("privacy.limit.tech")))),
-    h("div", { class: "card", "data-card": "panel" }, h("h2", {}, t("privacy.panel.title")),
+        h("p", {}, t("privacy.limit.tech"))))),
+    PageParts.part("panel", 0, () => h("div", { class: "card", "data-card": "panel" }, h("h2", {}, t("privacy.panel.title")),
       h("p", {}, t("privacy.panel.text")),
-      h("details", { class: "tech" }, h("summary", {}, t("common.details")), h("p", {}, t("privacy.panel.tech"))))];
+      h("details", { class: "tech" }, h("summary", {}, t("common.details")), h("p", {}, t("privacy.panel.tech")))))];
 }

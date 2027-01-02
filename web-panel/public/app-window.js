@@ -24,9 +24,7 @@ function trayNote() {
     } }, t("update.ok"))));
 }
 
-async function windowCard() {
-  const first = await api("GET", "/api/window").catch(() => null); // не ответил — карточки нет
-  if (!first || first.state === "unsupported") return null;
+function windowCard(first) {
   const card = h("div", { class: "card", "data-card": "window" });
 
   /** Выбор действует со следующего открытия. Открываем сразу, если окно можно сменить и на странице нечего терять. */
@@ -55,6 +53,7 @@ async function windowCard() {
   };
 
   const paint = (v) => {
+    remember("/api/window", v);
     const failed = v.state === "failed";
     const option = (on, label) => h("button", { type: "button", "data-window-choice": on ? "new" : "old", "aria-pressed": v.on === on ? "true" : "false",
       disabled: on && failed && !v.on, onclick: v.on === on ? null : choose(on) }, t(label));

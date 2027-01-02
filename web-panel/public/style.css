@@ -35,6 +35,9 @@
   --line-strong: #dadad4;
   --line-hover: #9c9ea3;
   --track: #e4e4df;
+  /* Движение в панели — одной длительности и кривой и только прозрачностью и transform: их рисует видеокарта,
+     соседи не сдвигаются. Короткое и на событие; в покое не движется ничего. */
+  --move: .12s cubic-bezier(.2, 0, 0, 1);
   /* Бегунок полосы прокрутки окна (дорожка у неё прозрачная, см. html ниже). */
   --scrollbar: #c1c2bd;
 
@@ -262,12 +265,11 @@ details summary:hover { color: var(--ink); }
 #dash-counts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .awake-toggle { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 12px 0 8px; border: 1px solid #d6d6d0; border-radius: 8px; background: #fff; color: #1a1a1a; font: inherit; font-size: 14px; cursor: pointer; }
 .awake-toggle b { font-weight: 600; color: #555; }
-.awake-toggle .knob { position: relative; width: 30px; height: 18px; border-radius: 9px; background: #c9c9c3; flex: none; transition: background .15s; }
-.awake-toggle .knob::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: left .15s; }
+.awake-toggle .knob { position: relative; width: 30px; height: 18px; border-radius: 9px; background: #c9c9c3; flex: none; }
+.awake-toggle .knob::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform var(--move); }
 .awake-toggle.on { border-color: #1a1a1a; }
 .awake-toggle.on .knob { background: #1a1a1a; }
-.awake-toggle.on .knob::after { left: 14px; }
-@media (prefers-reduced-motion: reduce) { .awake-toggle .knob, .awake-toggle .knob::after { transition: none; } }
+.awake-toggle.on .knob::after { transform: translateX(12px); }
 .cnt { height: auto; border: 0; background: transparent; border-radius: 6px; padding: 6px 8px; display: flex; gap: 6px; align-items: baseline; color: var(--ink-2); font-weight: 500; font-size: 13px; }
 .cnt:hover { color: var(--ink); background: rgba(255, 255, 255, .5); }
 .cnt b { font-family: var(--font-mono); font-weight: 600; color: var(--ink); font-size: 12px; }
@@ -277,9 +279,9 @@ details summary:hover { color: var(--ink); }
 .btn.ghost { border-color: transparent; color: var(--ink-2); background: transparent; }
 .btn.ghost:hover { background: var(--press); }
 .sw { width: 28px; height: 16px; border-radius: 8px; background: var(--line-strong); position: relative; display: inline-block; flex: none; }
-.sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 6px; background: #fff; transition: left .15s; }
+.sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 6px; background: #fff; transition: transform var(--move); }
 .sw.on { background: var(--ink); }
-.sw.on::after { left: 14px; }
+.sw.on::after { transform: translateX(12px); }
 .sq { width: 10px; height: 10px; border: 1.5px solid currentColor; border-radius: 2px; flex: none; }
 
 /* --- Полоса «Требуют внимания» ---------------------------------------------- */
@@ -382,7 +384,7 @@ details summary:hover { color: var(--ink); }
 .grp { display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 16px 0 8px; border-top: 1px solid var(--line); background: var(--surface-2); white-space: nowrap; overflow: hidden; }
 .grp .tg { height: 28px; border: 0; background: transparent; padding: 0 8px; border-radius: 6px; font-weight: 700; font-size: 13.5px; gap: 8px; }
 .grp .tg:hover { background: var(--line-soft); }
-.grp .tg svg { transition: transform .15s; }
+.grp .tg svg { transition: transform var(--move); }
 .grp.collapsed .tg svg { transform: rotate(-90deg); }
 .grp .meta { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
 .grp .meta b { color: var(--accent); font-weight: 600; }
@@ -638,7 +640,7 @@ button.big, a.btn.big { height: 40px; padding: 0 20px; font-size: 14px; font-wei
 .wz-howto li { margin-bottom: 4px; padding-left: 4px; }
 .wz-howto code { background: var(--surface-2); border: 1px solid var(--line-soft); border-radius: 5px; padding: 1px 5px; }
 .choices { display: grid; gap: 10px; }
-.choice { display: flex; gap: 14px; align-items: flex-start; padding: 14px 16px; border: 1.5px solid var(--line); border-radius: 12px; cursor: pointer; background: var(--surface); transition: border-color .12s; }
+.choice { display: flex; gap: 14px; align-items: flex-start; padding: 14px 16px; border: 1.5px solid var(--line); border-radius: 12px; cursor: pointer; background: var(--surface); }
 .choice:hover { border-color: var(--line-hover); }
 .choice.on { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
 .choice:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
@@ -1122,7 +1124,7 @@ body.sp-open .pj-pill.opt, body.sp-open .pj-pill.on { display: none; }
 .lm-progress > b { display: block; margin-bottom: 8px; }
 .lm-progress .muted { margin: 6px 0 0; }
 .lm-bar { height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; }
-.lm-bar > i { display: block; height: 100%; background: var(--ink); transition: width .3s; }
+.lm-bar > i { display: block; height: 100%; background: var(--ink); transform-origin: left; transition: transform var(--move); }
 .lm-server .dim { color: var(--muted); }
 .lm-server.lm-error b { color: var(--accent); }
 .lm-check, .wz-consent { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 12px; font-size: 13px; line-height: 1.45; cursor: pointer; }
@@ -1136,7 +1138,6 @@ body.sp-open .pj-pill.opt, body.sp-open .pj-pill.on { display: none; }
 .lm-external li button { margin-left: 4px; vertical-align: middle; }
 .lm-external .wz-warn, .lm-installed .wz-warn { margin: 6px 0; }
 .lm-ext-kind[data-kind="own"] { color: var(--accent); font-weight: 600; }
-@media (prefers-reduced-motion: reduce) { .lm-bar > i { transition: none; } }
 /* «Проверка модели» в карточке агента: ответ или ошибка и время вопроса. */
 .ac-probe p { margin: 0 0 8px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
 .ac-probe-ok { color: var(--ink); font-weight: 600; }
@@ -1223,7 +1224,7 @@ body.wide-main main { max-width: 1440px; }
 .tmr-kebab { width: 30px; padding: 0; }
 .tmr-toggle { justify-self: start; height: 24px; margin-top: 2px; padding: 0 2px; border: 0; background: transparent; color: var(--muted); font-size: 12px; gap: 2px; }
 .tmr-toggle:hover { color: var(--ink); }
-.tmr-toggle svg { transition: transform .15s; }
+.tmr-toggle svg { transition: transform var(--move); }
 .tmr-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
 .tmr-more { padding: 0 4px 14px; }
 .tmr-info { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; padding: 10px 12px; font-size: 12.5px; background: var(--surface-2); border: 1px solid var(--line-soft); border-radius: var(--radius-sm); }
@@ -1294,7 +1295,14 @@ body.wide-main main { max-width: 1440px; }
 /* Заголовок страницы с кнопкой справа («Место» — «Пересчитать»). */
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
 .page-head h1 { margin: 0; }
-.page-loading { padding: 24px 0; }
+/* Появилось по делу: раздел открыт, ответ пришёл, строка новая, слово стало другим (page-parts.js). */
+@keyframes appear { from { opacity: 0; transform: translateY(4px); } }
+.appear, .term-dock:not([hidden]), .term-dock:not(.collapsed) > :not(.term-bar), .agent-card:not([hidden]) { animation: appear var(--move); }
+/* Место под ответ, которого ещё нет: строки той же высоты, что у настоящих, неподвижные. */
+.waiting > i { display: block; height: 14px; margin: 12px 0; border-radius: 4px; background: var(--track); }
+.waiting > i:nth-of-type(3n) { width: 62%; }
+.waiting > i:nth-of-type(3n + 1) { width: 84%; }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
 .page-error .actions { margin: 10px 0 4px; }
 /* Проект — карточкой: название, число агентов, «только свои файлы»; техника — под «Подробнее». */
 .pj-card-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }

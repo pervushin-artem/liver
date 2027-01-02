@@ -220,7 +220,7 @@ function statusBadge(entry, { stale = false } = {}) {
   const tone = stale ? "unknown" : known?.tone ?? "unknown";
   const needsHuman = !stale && Boolean(known?.fix);
   const agent = state?.agents.find((a) => a.key === entry.key);
-  return h("span", { class: `status st-${tone}${needsHuman ? " tag" : ""}`, title: stale ? t("status.stale_title") : AgentDash.stateHint(known, agent) }, entry.label);
+  return h("span", { class: `status st-${tone}${needsHuman ? " tag" : ""}`, "data-says": true, title: stale ? t("status.stale_title") : AgentDash.stateHint(known, agent) }, entry.label);
 }
 
 // «с 17:48», «с ~17:48» или «с ?» (AgentDash.sinceView) и подсказка к нему.
@@ -382,7 +382,7 @@ async function connectAccount(kind, redraw) {
 // Части: статус флота, память агентов — здесь, консоли — terminals.js. Начинают консоли, до первых данных: пока
 // человек выбирает язык, страница тоже должна узнать, что сервер требует войти заново (401).
 const liveState = LiverLive.createLive({ polls: LiverPolls, ask: (path, signal) => request("GET", path, undefined, signal),
-  number: nextAsk, shown: (path, asked, answer) => newestAnswers.set(path, { asked, answer }) });
+  number: nextAsk, shown: (path, asked, answer) => remember(path, answer, asked) });
 liveState.part("status", { path: "/api/status", when: () => !stopped && Boolean(state && fleet), onData: (next) => { applyFleet(next); rerenderLive(); } });
 
 // --- Память агентов вживую (подписи — memory.js) --------------

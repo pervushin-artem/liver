@@ -32,16 +32,19 @@ function wizardCtx() {
   return { projects: state.projects, accounts, localNeedsConsent: state.localModels?.platform === "win32" };
 }
 
-function viewNewAgent(params) {
+function viewNewAgent() {
+  const params = new URLSearchParams(location.hash.split("?")[1] ?? "");
   const restart = params.has("fresh") || params.has("project");
   if (!wizard || restart || wizard.created) wizard = newWizard(params);
   // Параметр одноразовый: иначе любая перерисовка (вход в аккаунт, возврат) сбросила бы черновик.
   if (restart) history.replaceState(null, "", "#/new-agent");
-  const root = h("div", { class: "wz" });
-  const draw = () => root.replaceChildren(...wizardScreen(draw));
-  draw();
-  if (!accounts) refreshAccounts().then(() => { if (wizard?.step === "engine") draw(); }).catch(() => {});
-  return [root];
+  return [PageParts.part("wizard", [state.projects, state.localModels, state.deepseek, state.models, state.codex], () => {
+    const root = h("div", { class: "wz" });
+    const draw = () => root.replaceChildren(...wizardScreen(draw));
+    draw();
+    if (!accounts) refreshAccounts().then(() => { if (wizard?.step === "engine") draw(); }).catch(() => {});
+    return root;
+  })];
 }
 
 function wizardScreen(draw) {

@@ -11,7 +11,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { DECLINED, TASK_FOLDER, VIA_TASK_ARG, applyTasks, deleteTask, elevationSupported, encodePlan, legacyAutostartLink, markStarted, parseTask, parseToken, queryTask, readToken, runTask, spawnAsync, startedMarkFile, taskAbsent, taskNames, waitStarted } from "../console-core/platform/elevation.mjs";
-import { elevationFacts, elevationOff, elevationState, launchDecision, refusalText, relaunchTarget, relaunchThroughTask, removeTasks, setAutostartTask, setElevation, tasksPlan } from "../console-core/elevation.mjs";
+import { elevationFacts, elevationFactsSoon, elevationOff, elevationState, launchDecision, refusalText, relaunchTarget, relaunchThroughTask, removeTasks, setAutostartTask, setElevation, tasksPlan } from "../console-core/elevation.mjs";
 import { readRunAsAdmin, translator, writeRunAsAdmin } from "../console-core/i18n.mjs";
 import { taskProgram } from "../console-core/task-program.mjs";
 import { runElevationCommand } from "../install/elevation.mjs";
@@ -381,6 +381,8 @@ test("панели, которая спрашивала, уже нет, а че�
     assert.equal(read().wanted, true);
     assert.equal(readRunAsAdmin(env), true);
     assert.deepEqual(world.calls, [["remove-file", "C:\\x.lnk"]], "прежний ярлык поднял бы панель без прав");
+    const soon = { ...world.deps, ownTokenSoon: async () => world.deps.readToken(), readTask: async (name) => world.deps.queryTask(name) };
+    assert.deepEqual(await elevationFactsSoon({ appDir: APP, env, platform: "win32", deps: soon }), read(), "серверу — то же, не останавливая его");
     assert.equal(existsSync(asked), false);
     writeRunAsAdmin(env, false);
     writeFileSync(asked, JSON.stringify({ name: "\\Liver\\Liver-other", on: true, autostart: true }));
@@ -431,13 +433,13 @@ test("«Настройки»: включить — под кодом 2FA и с �
     elevation: { facts: () => facts, set: (on, { onStep }) => { step = onStep; return new Promise((done) => { finish = done; }); } } }).routes;
   const [get, put] = ["GET", "PUT"].map((method) => slow.find(([m]) => m === method)[2]);
   const pending = put({ on: true }, [], {});
-  assert.equal(get().doing, "tasks");
+  assert.equal((await get()).doing, "tasks");
   step("program");
-  assert.equal(get().doing, "program");
+  assert.equal((await get()).doing, "program");
   await assert.rejects(put({ on: true }, [], {}), (error) => error.status === 409 && error.message === tr("server.elevation.busy"));
   finish({ ok: false, reason: "policy", code: "0x80070005", detail: "tasks: denied" });
   await assert.rejects(pending, (error) => error.status === 400 && error.message === tr("server.elevation.policy", { code: "0x80070005" }));
-  assert.deepEqual([get().doing, logged], [null, [["elevation", "policy: 0x80070005: tasks: denied"]]], "что ответила система — в журнал");
+  assert.deepEqual([(await get()).doing, logged], [null, [["elevation", "policy: 0x80070005: tasks: denied"]]], "что ответила система — в журнал");
   for (const lang of ["ru", "en"]) for (const name of ["tasks", "program", "answer"]) assert.ok(translator(lang).has(`settings.elevation.doing_${name}`), name);
   const failing = createElevation({ env: {}, tr, platform: "win32" }, { elevateIfEnrolled: () => {}, restartOnce: async () => {},
     elevation: { facts: () => ({ ...facts, wanted: false, token: user }), set: async () => ({ ok: false, reason: "declined" }) } }).routes;

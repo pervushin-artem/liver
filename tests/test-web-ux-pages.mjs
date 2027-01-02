@@ -180,8 +180,9 @@ function pagesScenario(lang, width) {
       await shots();
       // «Пересчитать» отвечает сразу; ошибка загрузки — фразой и «Попробовать снова»; пусто — подсказка и «Новый агент».
       btn.click();
-      if (btn.textContent !== T.counting) fail("«Пересчитать» не говорит «" + T.counting + "»: " + btn.textContent);
-      await until(() => !btn.isConnected);
+      const recount = () => document.querySelector('[data-act="disk-refresh"]');
+      if (recount().textContent !== T.counting) fail("«Пересчитать» не говорит «" + T.counting + "»: " + recount().textContent);
+      await until(() => recount().textContent !== T.counting);
       const realApi = api;
       api = async (method, path, body) => { if (path.startsWith("/api/disk")) throw new Error("EACCES test"); return realApi(method, path, body); };
       await render();
@@ -201,16 +202,17 @@ function pagesScenario(lang, width) {
       [...(error?.querySelectorAll("button") ?? [])].find((b) => b.textContent === T.retry)?.click();
       if (!await until(() => document.querySelector('[data-empty="agents"]'))) fail("нет пустого состояния «Места»");
       else if (!document.querySelector('[data-empty="agents"] a.btn')?.textContent.includes(T.newAgent)) fail("в пустом «Месте» нет кнопки «" + T.newAgent + "»");
-      // Медленная страница: через 300 мс — «Загружаю…»; ушли на другую — её ответ ничего не затирает.
+      // Медленная страница: сразу заголовок и место под ответы; ушли на другую — её ответ ничего не затирает.
       // И «Пересчитать», досчитавший после ухода, — тоже.
       let release;
       const gate = new Promise((r) => { release = r; });
       api = async (method, path, body) => { if (path.startsWith("/api/disk")) await gate; return realApi(method, path, body); };
       location.hash = "#/projects";
       await until(() => document.querySelector(".project-card"));
+      newestAnswers.clear();
       location.hash = "#/disk";
-      if (!await until(() => document.querySelector(".page-loading"), 3000) || !document.querySelector(".page-loading").textContent.includes(T.loading)) fail("медленная страница — без «" + T.loading + "»");
-      if (document.body.classList.contains("on-dash")) fail("«Загружаю…» — в виде обзора");
+      if (!await until(() => document.querySelector(".waiting[aria-busy]"), 3000) || !document.querySelector("main h1")?.textContent.trim()) fail("медленная страница — без своего строения");
+      if (document.body.classList.contains("on-dash")) fail("строение «Места» — в виде обзора");
       location.hash = "#/privacy";
       await until(() => document.querySelector('[data-card="who"]'));
       release();

@@ -114,70 +114,137 @@ document.addEventListener("keydown", (e) => {
 });
 
 // --- Маршрутизация ----------------------------------------------------------------
+// Раздел рисуется в том же кадре, что и нажатие: из того, что странице уже известно. Свежие данные
+// спрашиваются тогда же, и, придя, меняют только то, что изменилось (page-parts.js). Ответа ещё не было —
+// на его месте раздел показывает свои пустые части (PageParts.waiting). docs/АРХИТЕКТУРА.md, «Переход между разделами».
 let routePath = null;
-// Номер последней перерисовки: ответ медленной страницы, на которую уже не смотрят, не
-// затирает ту, куда человек перешёл, и её «Загружаю…» — тоже.
+// Номер последней перерисовки: ответ медленного раздела, на который уже не смотрят, не
+// затирает тот, куда человек перешёл.
 let renderSeq = 0;
-function showLoading(path) {
-  setPageClasses(path);
-  $view.replaceChildren(h("p", { class: "muted page-loading", role: "status" }, t("common.loading")));
+/** Из чего собран показанный раздел: прежнее — собирать незачем. */
+let shownFrom = "";
+
+// view() → части раздела; needs — ответы, без которых раздел не показать (нет их — ошибка на весь раздел);
+// extra — остальные: без каждого обойдётся его часть; own — выбор человека в самом разделе. Навели на раздел меню —
+// needs спрашиваются заранее (warm); early — что из них: подсчёт места обходит диск, его начинает только нажатие.
+const SECTIONS = {
+  // Стрелками — то, что загружается после этого файла.
+  "/": { view: viewDashboard, drawn: updateDashboard },
+  "/projects": { view: viewProjects },
+  "/new-agent": { view: viewNewAgent },
+  "/privacy": { view: viewPrivacy },
+  "/disk": { view: viewDisk, needs: ["/api/layout", "/api/disk"], early: [], own: () => diskCounting },
+  "/timers": { view: () => viewTimers(), needs: ["/api/timers"], own: () => timerFilter },
+  // Линия «сейчас» сдвигается и без новых данных.
+  "/schedule": { view: () => viewSchedule(), needs: ["/api/timers/today"], own: () => AgentDash.clockOf(new Date()) },
+  "/settings": { view: viewSettings, needs: ["/api/terminals"], extra: SETTINGS_DATA },
+};
+function sectionOf(path) {
+  if (path.startsWith("/agent/")) return agentSection(decodeURIComponent(path.slice(7)));
+  return SECTIONS[path] ?? SECTIONS["/"];
 }
+// Меняется само по себе, а разделы (кроме обзора, он обновляется сам) этого не показывают.
+const RESTLESS = new Set(["now", "writtenAt", "memoryMb", "usage", "timersDaemon", "lastActivity"]);
+/** Данные раздела одной строкой: одинаковые — показывать нечего нового. */
+function settled(data) { return JSON.stringify(data, (key, value) => (RESTLESS.has(key) ? undefined : value)); }
+function sectionFrom({ needs = [], extra = [], own = () => null }) {
+  return settled([own(), state, fleet, ...[...needs, ...extra].map((path) => known(path) ?? askErrors.get(path)?.message ?? null)]);
+}
+
 /** Вид страницы по её пути: обзор — свой, таймеры и расписание — во всю ширину (пять колонок
- *  таблицы и строки запусков не жмутся). И для «Загружаю…» и ошибки: иначе их рисовал бы вид обзора. */
+ *  таблицы и строки запусков не жмутся). */
 function setPageClasses(path) {
   document.body.classList.toggle("on-dash", path === "/");
   document.body.classList.toggle("wide-main", path === "/timers" || path === "/schedule");
   document.body.classList.remove("nav-open");
 }
 
+/** Собрать раздел из известного. how — как раскладывать (PageParts.place); без него — только изменившееся. */
+function drawSection(path, how) {
+  try {
+    const section = sectionOf(path);
+    const from = sectionFrom(section);
+    if (how || from !== shownFrom) {
+      shownFrom = from;
+      setPageClasses(path);
+      PageParts.place($view, section.view(), how);
+    }
+    section.drawn?.();
+    liveState.wake();
+  } catch (error) { console.error(error); showPageError(path, error); }
+}
+
+/**
+ * Раздел не показать. Человеку — что случилось и что делать. Сервер ответил ошибкой (status) — его фраза
+ * уже на языке панели, она и на виду; не ответил вовсе — «панель не ответила». Текст — под «Подробнее».
+ */
+function showPageError(path, error) {
+  const answered = Boolean(error?.status);
+  const retry = h("button", { type: "button", class: "primary", onclick: () => { retry.disabled = true; retry.textContent = t("common.loading"); render(); } }, t("common.retry"));
+  shownFrom = "";
+  setPageClasses(path);
+  $view.replaceChildren(h("div", { class: "callout danger page-error", role: "alert" },
+    h("strong", {}, t("common.page_failed")), answered ? String(error.message) : t("common.page_failed_text"),
+    h("div", { class: "actions" }, retry),
+    techDetails([[t("common.error"), String(error?.message ?? error)]])));
+}
+
+/** Раздел из адреса: другой — открыть, тот же — взять свежее и построить заново (после сохранения). */
 async function render() {
   const [path, query] = (location.hash.slice(1) || "/").split("?");
-  const params = new URLSearchParams(query || "");
+  const focus = new URLSearchParams(query || "").get("focus");
   for (const a of document.querySelectorAll(".side a[data-nav]")) a.classList.toggle("active", a.dataset.nav === path || (path.startsWith("/agent/") && a.dataset.nav === "/"));
-  // Переход на страницу, которая грузится дольше мгновения (место на диске считается, настройки
-  // спрашивают модели), — «Загружаю…» вместо прежней страницы. Перерисовка той же страницы
-  // (после сохранения) прежнее не стирает: прокрутка и фокус остаются.
-  const seq = ++renderSeq;
-  const slow = routePath !== path ? setTimeout(() => { if (seq === renderSeq) showLoading(path); }, 300) : null;
-  try {
-    let content;
-    if (path === "/projects") content = viewProjects();
-    else if (path === "/new-agent") content = viewNewAgent(params);
-    else if (path === "/privacy") content = viewPrivacy();
-    else if (path === "/disk") content = await viewDisk();
-    else if (path === "/timers") content = await viewTimers();
-    else if (path === "/schedule") content = await viewSchedule();
-    else if (path === "/settings") content = await viewSettings();
-    else if (path.startsWith("/agent/")) content = await viewAgent(decodeURIComponent(path.slice(7)));
-    else content = viewDashboard();
+  const seq = ++renderSeq, moved = routePath !== path;
+  const { needs = [], extra = [] } = sectionOf(path);
+  /** Показать, если на этот раздел ещё смотрят. */
+  const show = (how) => { if (seq === renderSeq) drawSection(path, how); };
+  const asked = [...needs.map((need) => newest(need)), ...extra.map((one) => newest(one).catch(() => { /* скажет сама часть: askErrors */ }))];
+  if (moved) show({ enter: "all" });
+  const failed = (error) => {
     if (seq !== renderSeq) return;
-    $view.replaceChildren(...content.flat().filter(Boolean));
-    setPageClasses(path);
-    if (path === "/") updateDashboard();
-    liveState.wake();
-  } catch (error) {
-    if (seq !== renderSeq) return;
-    // Человеку — что случилось и что делать. Сервер ответил ошибкой (status) — его фраза уже
-    // на языке панели, она и на виду; не ответил вовсе — «панель не ответила». Текст — под
-    // «Подробнее» с копированием.
-    const answered = Boolean(error?.status);
-    const retry = h("button", { type: "button", class: "primary", onclick: () => { retry.disabled = true; retry.textContent = t("common.loading"); render(); } }, t("common.retry"));
-    setPageClasses(path);
-    $view.replaceChildren(h("div", { class: "callout danger page-error", role: "alert" },
-      h("strong", {}, t("common.page_failed")), answered ? String(error.message) : t("common.page_failed_text"),
-      h("div", { class: "actions" }, retry),
-      techDetails([[t("common.error"), String(error?.message ?? error)]])));
-  } finally {
-    clearTimeout(slow);
+    renderSeq += 1;   // ответы, которые ещё в пути, ошибку не закрасят
+    if (moved && needs.every((need) => known(need) !== undefined)) toast(error.status ? error.message : t("common.page_failed_text"), true); // прежнее на виду
+    else showPageError(path, error);
+  };
+  const ready = Promise.all(asked.slice(0, needs.length));
+  if (!moved) {
+    try { await ready; } catch (error) { failed(error); return; }
+    show({ force: true });
   }
-  const moved = routePath !== path;
   routePath = path;
   applySelection();
   // ?focus=<id> — сразу к нужному разделу (из «Первых шагов»: доступ агента). Иначе новая
   // страница — с начала, а обзор по возврату — как был (restoreOverview).
-  if (params.get("focus")) document.getElementById(params.get("focus"))?.scrollIntoView({ block: "start" });
+  const toFocus = () => document.getElementById(focus)?.scrollIntoView({ block: "start" });
+  if (focus) toFocus();
   else if (moved && !(path === "/" && restoreOverview())) window.scrollTo(0, 0);
+  const at = window.scrollY;
+  for (const answer of asked) answer.then(() => show(), () => {});
+  // Данные раздвинули страницу — нужное место снова на виду, если человек сам не прокрутил.
+  ready.then(() => { if (focus && seq === renderSeq && Math.abs(window.scrollY - at) < 2) toFocus(); }, failed);
 }
+
+/**
+ * Окно открылось на прежнем месте (shell/src/bridge.js): прокрутку оно возвращает один раз, как только страница
+ * выросла до прежней высоты, — поэтому раздел рисуется сразу с ответами. Не пришли за PLACE_WAIT_MS — без них.
+ */
+const PLACE_WAIT_MS = 2000;
+function answersSoon(path) {
+  const { needs = [], extra = [] } = sectionOf(path);
+  return Promise.race([Promise.allSettled([...needs, ...extra].map((one) => newest(one))), new Promise((done) => setTimeout(done, PLACE_WAIT_MS))]);
+}
+
+/** Навели на раздел меню: его ответы — заранее, если их нет или им больше WARM_MS. */
+const WARM_MS = 5000;
+const warmedAt = new Map();
+function warm({ target }) {
+  const path = target.closest?.("a[data-nav]")?.dataset.nav;
+  const { needs, early = needs } = SECTIONS[path] ?? {};
+  if (!early?.length || stopped || path === routePath || Date.now() - (warmedAt.get(path) ?? -Infinity) < WARM_MS) return;
+  warmedAt.set(path, Date.now());
+  for (const need of early) newest(need).catch(() => { /* скажет сам раздел */ });
+}
+for (const event of ["pointerover", "focusin"]) document.getElementById("side").addEventListener(event, warm);
 
 // Свернуть меню до значков: выбор человека, запоминается в этом окне.
 const SIDE_MINI_KEY = "liver.side.mini";
@@ -221,13 +288,14 @@ window.addEventListener("hashchange", async (e) => {
   if (routePath === "/" && routePathOf() !== "/") rememberOverview(fromHash);
   // На обзоре сменился только выбор агента — страница не перерисовывается: поиск и прокрутка остаются.
   if (routePathOf() === "/" && routePath === "/") { applySelection(); return; }
-  // Перед перерисовкой — свежие данные; дольше мгновения — «Загружаю…» уже сейчас (render
-  // ставит свой, но только после этих запросов).
-  const seq = renderSeq, to = routePathOf();
-  const slow = setTimeout(() => { if (seq === renderSeq && routePathOf() === to) showLoading(to); }, 300);
-  await Promise.all([refresh(), refreshFleet()]).catch(() => {});
-  clearTimeout(slow);
-  render(); });
+  const moved = routePath !== routePathOf(), to = renderSeq + 1;
+  // Общие снимки — тоже свежие: раздел рисуется, не дожидаясь их; в том же разделе (сменились параметры) и до первых данных — после них.
+  const fresh = Promise.all([refresh(), refreshFleet()]).catch(() => { /* нет связи — то же скажет живое состояние */ });
+  if (!moved || !state || !fleet) { await fresh; render(); return; }
+  render();
+  await fresh;
+  if (to === renderSeq) drawSection(routePath);
+});
 
 /** Сколько страница ждёт до новой попытки, если первые данные не пришли. */
 const START_RETRY_MS = 3000;
@@ -297,6 +365,7 @@ async function rereadWithoutPageLoad() {
     // заново сама; браузер уходит на страницу «нужен вход» сервера.
     if (!csrf) { relogin(); return; }
     await firstData();
+    if (window.LiverPlace) await answersSoon(routePathOf());
     render();
     document.documentElement.dataset.liver = "panel";   // панель открылась (shell/src/bridge.js)
     refreshAccounts().catch(() => {});
@@ -316,8 +385,8 @@ async function rereadWithoutPageLoad() {
         refreshAccounts().catch(() => {});
         const path = location.hash.slice(1) || "/";
         if (path === "/") updateDashboard();
-        // Расписание перерисовывается целиком: линия «сейчас» и прошедшие запуски сдвигаются со временем.
-        else if (path === "/schedule" && !document.querySelector("dialog[open]")) render();
+        // Линия «сейчас» и прошедшие запуски сдвигаются со временем.
+        else if (path === "/schedule" && !document.querySelector("dialog[open]")) { await newest("/api/timers/today"); drawSection(routePath); }
       } catch { /* сессия истекла — подскажет следующее действие */ }
     });
   } catch (error) {
