@@ -10,7 +10,8 @@
 // снимает его, Esc — тоже. На странице агента выбран сам этот агент. Ящик «Работа агента»
 // (terminals.js) только читает выбор — LiverDock.show(); своего выбора у него нет. Карточка
 // агента справа (card.js) читает тот же выбор — LiverCard.show(): первый Esc закрывает её,
-// второй снимает выбор.
+// второй снимает выбор. Щелчок по агенту (openAgent) показывает и карточку, и ящик: закрытое
+// возвращает, открытое не закрывает.
 let selection = { agent: "", chat: "" };
 let pageChat = { agent: "", chat: "" };   // чат на странице агента: адрес страницы его не держит
 let shownSelection = null;
@@ -49,7 +50,13 @@ function clearSelection() {
   history.replaceState(null, "", "#/");
   applySelection();
 }
-function toggleSelection(id) { if (selection.agent === id) clearSelection(); else selectAgent(id); }
+/** Человек щёлкнул по агенту или чату (строка обзора, «Показать» в ящике, имя в таймерах): видны и карточка, и ящик. */
+function openAgent(id, { chat = "" } = {}) {
+  overviewMemory = null;   // просят этого агента открытым, а не обзор, каким его оставили
+  window.LiverCard?.reopen();
+  selectAgent(id, { chat });
+  window.LiverDock?.reveal();
+}
 /** Кто ждёт владельца — для свёрнутой строки ящика без выбора: { id, name, hint }. */
 function drawerAttention() {
   if (!state || !fleet) return [];
@@ -65,7 +72,7 @@ function openAgentWork(id) {
   selectAgent(id);
   window.LiverDock?.expand("activity");
 }
-window.LiverSelection = { get: () => ({ ...selection }), select: selectAgent, clear: clearSelection, attention: drawerAttention };
+window.LiverSelection = { get: () => ({ ...selection }), select: selectAgent, open: openAgent, clear: clearSelection, attention: drawerAttention };
 
 // --- Возврат на обзор -------------------------------------------------------------
 // Уходя с обзора (карточка «Настройки», кнопка настроек строки, меню), окно запоминает, что

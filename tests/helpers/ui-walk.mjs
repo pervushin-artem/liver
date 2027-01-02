@@ -120,7 +120,6 @@ export function walkTest(lang) {
     await withBrowser(async (newPage) => {
       const page = await newPage({ width: 800, height: 600, scale: 1, own: true });
       const kinds = async (html) => {
-        await page.open("about:blank");
         await page.run(`document.body.innerHTML = ${JSON.stringify(html)}`);
         return (await page.run(`(${auditPage.toString()})(["settings"])`)).map((entry) => entry.kind);
       };

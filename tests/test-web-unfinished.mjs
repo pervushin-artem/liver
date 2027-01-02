@@ -161,7 +161,7 @@ const FREE = {
   "terminals.js": Object.fromEntries([["wanted", "консоль входа, которую покажет ближайший ответ со списком: дальше её держит special"],
     ...["open", "size", "view", "sel", "routerShown", "hostShown", "follow"].map((name) => [name, VIEW]),
     ...["list", "typing", "ready", "feed", "feedKey"].map((name) => [name, SERVER]),
-    ...["term", "fit", "stream", "streamFor", "host", "lastHuman", "sizeTimer", "lastSize", "asked", "dragging", "moved", "resumeFor", "pinFrame", "pinned", "document.*", "cardShown", "barSig", "footSig"].map((name) => [name, WORKINGS])]),
+    ...["term", "fit", "stream", "streamFor", "host", "lastHuman", "sizeTimer", "lastSize", "asked", "dragging", "moved", "resumeFor", "pinFrame", "pinned", "document.*", "barSig", "footSig"].map((name) => [name, WORKINGS])]),
 };
 /** Свойства узлов страницы — не состояние. */
 const NODE_PROPERTY = /\.(disabled|textContent|hidden|value|checked|type|onclick|scrollTop|scrollLeft|className|title|dataset\.\w+)$/;

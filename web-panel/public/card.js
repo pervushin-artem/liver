@@ -84,8 +84,9 @@
     if (!visible) return;
     dismissed = sel.agent;
     paint();
-    // Фокус — обратно на строку агента.
-    document.querySelector(`.agent-row[data-id="${CSS.escape(sel.agent)}"]`)?.focus({ preventScroll: true });
+    // Фокус — обратно на строку агента или выбранного чата: Enter на ней вернёт карточку.
+    const row = `[data-id="${CSS.escape(sel.agent)}"]`;
+    (document.querySelector(`.chat-row${row}[data-chat="${CSS.escape(sel.chat)}"]`) ?? document.querySelector(`.agent-row${row}`))?.focus({ preventScroll: true });
   }
   /**
    * Открыть закрытую карточку снова (кнопка «Журнал» строки, «→ в Переписке»). work — человек

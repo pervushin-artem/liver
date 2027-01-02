@@ -835,7 +835,7 @@ button.linkish:hover { color: var(--accent); }
 body { --card-w: clamp(360px, calc(100vw - var(--side-w) - 400px), 460px); }
 /* Колонка действий строки агента: четыре значка и кнопка «что сделать» («Сменить модель») целиком. */
 :root { --acts-w: 250px; }
-.agent-card { position: fixed; top: var(--top-h); right: 0; bottom: var(--term-dock, 0px); z-index: 35; width: var(--card-w); display: flex; flex-direction: column;
+.agent-card { position: fixed; top: var(--top-h); right: 0; bottom: var(--term-dock, 0px); z-index: 35; width: var(--card-w); display: flex; flex-direction: column; overflow-y: auto;
   background: var(--surface); border-left: 1px solid var(--line); box-shadow: -10px 0 28px -18px rgba(20, 21, 24, .28); }
 .agent-card[hidden] { display: none; }
 .agent-card:focus { outline: none; }
@@ -859,7 +859,8 @@ body.sp-wide { --card-w: max(460px, calc(100vw - var(--side-w) - 300px)); }
 .ac-tabs [role="tab"]:hover { color: var(--ink); }
 .ac-tabs [role="tab"][aria-selected="true"] { color: var(--ink); font-weight: 650; border-bottom-color: var(--ink); }
 .ac-tabs [role="tab"]:focus-visible { outline-offset: -3px; }
-.ac-panel { flex: 1; min-height: 0; overflow: auto; padding: 14px 20px 18px; }
+/* Над высоким ящиком карточке тесно: вкладка не сжимается в ничто, а прокручивается вся карточка. */
+.ac-panel { flex: 1 0 0; min-height: 180px; overflow: auto; padding: 14px 20px 18px; }
 .ac-panel:focus-visible { outline-offset: -3px; }
 .ac-panel[hidden] { display: none; }
 .ac-now { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }

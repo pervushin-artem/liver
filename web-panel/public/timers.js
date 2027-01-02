@@ -158,7 +158,7 @@ function timerList(timers, { showAgent = false, compact = false, daemonAlive = t
         h("div", { class: "tmr-title" }, h("strong", { title: tm.title }, tm.title),
           String(tm.createdBy ?? "").startsWith("agent:") ? h("span", { class: "tmr-tag" }, t("timer.tag_agent")) : null,
           timerBadgeEl(badge)),
-        showAgent ? h("a", { class: "tmr-agent", href: `#/?agent=${encodeURIComponent(tm.agent)}`, title: tm.agent }, tm.agentName || tm.agent) : null,
+        showAgent ? h("a", { class: "tmr-agent", href: `#/?agent=${encodeURIComponent(tm.agent)}`, title: tm.agent, onclick: (e) => { e.preventDefault(); window.LiverSelection.open(tm.agent); } }, tm.agentName || tm.agent) : null,
         timerOriginLine(tm, redraw), chevron),
       h("div", { class: "tmr-when", role: "cell" }, h("div", { title: tm.scheduleRaw || null }, tm.scheduleText), timerWhenNotes(tm)),
       h("div", { class: "tmr-next", role: "cell" }, h("span", { class: "tmr-lbl" }, t("timer.next_prefix")),

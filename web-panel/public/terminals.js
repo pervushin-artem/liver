@@ -14,8 +14,8 @@
 // Где ящик есть: на обзоре и странице агента (адрес — routePathOf, app.js); на остальных
 // страницах агента не выбирают, и полоса там только закрывала бы страницу. Консоль входа
 // (special) — на любой странице. Без выбранного агента ящик не разворачивается. По умолчанию
-// развёрнутый — «Пониже»; рядом с открытой карточкой агента — не выше «Пониже»: карточке
-// остаётся больше половины окна.
+// развёрнутый — «Пониже»; высота одна и та же с карточкой агента и без неё, а выше всего — так,
+// чтобы под шапкой осталась полоса страницы (PAGE_STRIP): за неё ящик возвращают обратно.
 // Окно до 720 px (раскладка sheet в AgentDash.cardLayout): ящик — последняя вкладка «Работа»
 // открытой карточки агента. Карточка переносит его туда (LiverDock.embed(панель)) и обратно
 // (embed(null)); перенесённый ящик всегда развёрнут, без высот и «Свернуть». Отдельной полосы
@@ -32,6 +32,7 @@
   const SIZE_KEY = "liver.drawer.size";   // low | half | full | высота в px (ручка)
   const VIEW_KEY = "liver.drawer.view";   // activity | console
   const MIN_HEIGHT = 160;
+  const PAGE_STRIP = 72;         // имя и крестик карточки агента видны и над самым высоким ящиком
   const COLLAPSED_HEIGHT = 40;   // .term-dock.collapsed в style.css
   const SIZES = ["low", "half", "full"];
 
@@ -68,8 +69,6 @@
   const phoneOverview = () => phone() && routePathOf() === "/";
   /** Страница, где ящик есть: обзор и страница агента. */
   const dockRoute = () => { const path = routePathOf(); return path === "/" || path.startsWith("/agent/"); };
-  /** Карточка агента открыта и окно шире 720 px: ящик не выше «Пониже». */
-  const capped = () => !host && !phone() && document.body.classList.contains("sp-open");
 
   // Элементы создаются при загрузке скрипта, когда словаря ещё нет: без подписей.
   const handle = h("div", { class: "term-resize", role: "separator", "aria-orientation": "horizontal" });
@@ -413,16 +412,14 @@
   // --- высота: «Пониже», «Половина», «Весь экран» или своя — ручкой ---------------------
   const topHeight = () => document.querySelector(".top")?.offsetHeight || 52;
   function sizePx(value) {
-    const max = Math.max(MIN_HEIGHT, window.innerHeight - topHeight());
+    const max = Math.max(MIN_HEIGHT, window.innerHeight - topHeight() - PAGE_STRIP);
     if (value === "low") return Math.min(max, Math.max(MIN_HEIGHT, Math.round(window.innerHeight * 0.3)));
     if (value === "half") return Math.min(max, Math.max(MIN_HEIGHT, Math.round(window.innerHeight * 0.5)));
     if (value === "full") return max;
     return Math.min(max, Math.max(MIN_HEIGHT, Number(value) || 300));
   }
-  /** Высота развёрнутого ящика. Рядом с карточкой — не выше «Пониже»; выбор человека не теряется. */
-  const heightPx = () => (capped() ? Math.min(sizePx(size), sizePx("low")) : sizePx(size));
-  /** Какая кнопка высоты нажата: рядом с карточкой «Половина» и «Весь экран» стоят как «Пониже». */
-  const shownSize = () => (capped() && sizePx(size) > sizePx("low") ? "low" : size);
+  /** Высота развёрнутого ящика: в низком окне поджата, а выбор человека (size) остаётся. */
+  const heightPx = () => sizePx(size);
   function applyLayout() {
     dock.classList.toggle("collapsed", !isOpen());
     dock.classList.toggle("embedded", Boolean(host));
@@ -434,24 +431,15 @@
   // Ширина и страница решают, есть ли полоса внизу (окно до 720 px, обзор): перерисовать.
   window.addEventListener("resize", () => paint());
   window.addEventListener("hashchange", () => paint());
-  // Карточка агента открылась или закрылась (body.sp-open, card.js): высота ящика — заново.
-  let cardShown = document.body.classList.contains("sp-open");
-  new MutationObserver(() => {
-    const now = document.body.classList.contains("sp-open");
-    if (now === cardShown) return;
-    cardShown = now;
-    paint();
-    applyLayout();
-  }).observe(document.body, { attributes: true, attributeFilter: ["class"] });
   handle.addEventListener("pointerdown", (e) => {
     if (!isOpen()) return;
     e.preventDefault();
     handle.setPointerCapture(e.pointerId);
     dragging = true;
-    // Щелчок без сдвига высоту не трогает: рядом с карточкой иначе запомнилась бы урезанная.
+    // Щелчок без сдвига высоту не трогает: в низком окне иначе запомнилась бы поджатая.
     let moved = false;
     const startY = e.clientY, startH = heightPx();
-    const move = (ev) => { moved = true; size = String(Math.round(startH + startY - ev.clientY)); applyLayout(); paintBar(); };
+    const move = (ev) => { if (!moved && ev.clientY === startY) return; moved = true; size = String(Math.round(startH + startY - ev.clientY)); applyLayout(); paintBar(); };
     const up = () => {
       handle.removeEventListener("pointermove", move);
       dragging = false;
@@ -567,7 +555,7 @@
     if (s.tone === "attention") {
       const text = `${t("drawer.waiting", { count: s.count })}: ${s.first.name}${s.first.hint ? ` — ${s.first.hint}` : ""}`;
       return h("span", { class: "term-sum alert", title: text }, h("span", { class: "term-sum-text" }, text),
-        h("button", { type: "button", class: "small", "data-act": "show", onclick: () => { window.LiverSelection?.select(s.first.id); setOpen(true); } }, t("drawer.show")));
+        h("button", { type: "button", class: "small", "data-act": "show", onclick: () => { window.LiverSelection?.open(s.first.id); } }, t("drawer.show")));
     }
     return null;
   }
@@ -586,7 +574,7 @@
     const chat = c.info && sel.chat ? chats.find((x) => x.key === sel.chat) : null;
     const summary = isOpen() ? null : summaryEl(c);
     // Перерисовка — только когда изменилось видимое: открытый выбор чата не захлопывается.
-    const sig = JSON.stringify([isOpen(), Boolean(host), v, shownSize(), capped(), c.special?.id, c.info?.id, c.info?.name, c.con?.id, c.con?.reason, routerShown, sel.chat, chats.map((x) => x.key + chatName(x)), summary?.textContent ?? "", typing]);
+    const sig = JSON.stringify([isOpen(), Boolean(host), v, size, c.special?.id, c.info?.id, c.info?.name, c.con?.id, c.con?.reason, routerShown, sel.chat, chats.map((x) => x.key + chatName(x)), summary?.textContent ?? "", typing]);
     if (sig === barSig) return;
     barSig = sig;
     const title = c.special
@@ -599,14 +587,8 @@
       h("button", { type: "button", class: "small", "data-view": "activity", "aria-pressed": pressed(v === "activity"), onclick: () => setView("activity") }, t("drawer.view_activity")),
       h("button", { type: "button", class: "small", "data-view": "console", "aria-pressed": pressed(v === "console"), disabled: !c.con.id,
         title: c.con.id ? null : reasonText(c.con), onclick: () => setView("console") }, t("drawer.view_console"))) : null;
-    // Рядом с открытой карточкой выше «Пониже» нельзя: кнопки выше — недоступны, с подсказкой.
-    const cap = capped();
     const sizes = opened && !host ? h("span", { class: "seg term-sizes", role: "group", "aria-label": t("drawer.height") },
-      SIZES.map((value) => {
-        const blocked = cap && value !== "low";
-        return h("button", { type: "button", class: "small", "data-size": value, "aria-pressed": pressed(shownSize() === value), disabled: blocked,
-          title: blocked ? t("drawer.size_card") : null, onclick: () => setSize(value) }, t(`drawer.size_${value}`));
-      })) : null;
+      SIZES.map((value) => h("button", { type: "button", class: "small", "data-size": value, "aria-pressed": pressed(size === value), onclick: () => setSize(value) }, t(`drawer.size_${value}`)))) : null;
     // Без выбранного агента разворачивать нечего: кнопки нет.
     const toggle = host || !(c.info || c.special) ? null : h("button", { type: "button", class: "small term-toggle", "data-act": "toggle", "aria-expanded": pressed(opened), "aria-label": t(opened ? "drawer.collapse" : "drawer.expand"), onclick: () => setOpen(!opened) },
       icon("chevron", 14), h("span", { class: "term-toggle-label" }, t(opened ? "drawer.collapse" : "drawer.expand")));
@@ -706,13 +688,15 @@
     paint();
   }
 
-  /** Единственный вход выбора: агент (и чат) из app.js. Ящик от выбора не разворачивается. */
+  /** Единственный вход выбора: агент (и чат) из app.js. Разворачивает его не выбор, а щелчок (reveal). */
   function show(agentId, { chat = "" } = {}) {
     const agent = String(agentId ?? "");
     if (agent && agent !== sel.agent) { special = ""; routerShown = false; }
     sel = { agent, chat: agent ? String(chat ?? "") : "" };
     paint();
   }
+  /** Человек щёлкнул по агенту (openAgent, app.js): ящик развёрнут на том виде, что был, и на агенте, а не на консоли входа. */
+  function reveal() { special = ""; setOpen(true); }
   /** Развернуть ящик на виде view (activity | console): «ход виден внизу ↓» и «Журнал» строки. */
   function expand(value = "activity") {
     if (value === "console" || value === "activity") { view = value; localStorage.setItem(VIEW_KEY, view); }
@@ -747,7 +731,7 @@
     paint();
     if (view === "console") sendSize();
   }
-  window.LiverDock = { show, expand, embed, activity, snapshot, restore };
+  window.LiverDock = { show, reveal, expand, embed, activity, snapshot, restore };
 
   applyLayout();
   // Страница просит показать консоль без агента (вход в Claude на Linux и macOS): ящик

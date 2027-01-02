@@ -255,12 +255,12 @@ for (const lang of ["ru", "en"]) for (const width of [1440, 1200, 1000, 940, 760
 
 // Ящик «Работа агента» — только там, где выбирают агента: обзор и страница агента. На других
 // страницах его нет совсем, даже если человек оставил его развёрнутым; без выбора он не
-// разворачивается; по умолчанию — «Пониже»; рядом с открытой карточкой — не выше «Пониже»; в
+// разворачивается; по умолчанию — «Пониже»; высота с открытой карточкой та же, что без неё; в
 // самом узком окне (≤720 px) ни одну страницу не закрывает (работа агента — во вкладке «Работа» карточки).
 const DOCK_ROUTES = ["/", "/?agent=planner", "/agent/planner", "/timers", "/schedule", "/projects", "/disk", "/privacy", "/settings", "/new-agent"];
 function dockScenario(lang, width) {
   const tr = translator(lang);
-  const T = { pick: tr("drawer.pick"), title: tr("drawer.title"), capped: tr("drawer.size_card") };
+  const T = { pick: tr("drawer.pick"), title: tr("drawer.title") };
   const sheet = width <= 720;
   return `(async () => {
     const T = ${JSON.stringify(T)};
@@ -269,7 +269,6 @@ function dockScenario(lang, width) {
     const until = async (check, ms = 8000) => { const end = Date.now() + ms; while (Date.now() < end) { if (check()) return true; await pause(120); } return false; };
     const dock = () => document.getElementById("term-dock");
     const reserved = () => getComputedStyle(document.body).getPropertyValue("--term-dock").trim();
-    const low = () => Math.min(window.innerHeight - (document.querySelector(".top")?.offsetHeight || 52), Math.max(160, Math.round(window.innerHeight * 0.3)));
     const path = location.hash.slice(1).split("?")[0] || "/";
     const selected = /[?&]agent=/.test(location.hash);
     await pause(400);
@@ -296,25 +295,21 @@ function dockScenario(lang, width) {
         if (reserved() !== "0px") fail("место под полосу внизу: " + reserved());
         return;
       }
-      // Развёрнут на «Весь экран», но рядом с карточкой — не выше «Пониже».
+      // «Весь экран» — и рядом с карточкой: над ящиком остаётся полоса страницы, карточка кончается над ним.
       window.LiverDock.restore({ open: true, size: "full" });
       if (!await until(() => !dock().classList.contains("collapsed"))) { fail("ящик не развернулся"); return; }
       await pause(300);
-      const d = dock().getBoundingClientRect(), c = ac.getBoundingClientRect();
-      if (d.height > low() + 1) fail("рядом с карточкой ящик выше «Пониже»: " + Math.round(d.height) + " > " + low());
+      const d = dock().getBoundingClientRect(), c = ac.getBoundingClientRect(), tall = d.height;
+      if (tall < window.innerHeight * 0.7) fail("рядом с карточкой ящик ниже выбранного: " + Math.round(tall));
       if (c.bottom > d.top + 1) fail("карточка заходит на ящик");
-      if (c.height < window.innerHeight * 0.6 - 1) fail("карточке меньше 60 % высоты: " + Math.round(c.height));
+      if (c.height < 60) fail("над ящиком не видно карточки: " + Math.round(c.height));
       const pressed = [...dock().querySelectorAll('[data-size][aria-pressed="true"]')].map((b) => b.dataset.size).join();
-      if (pressed !== "low") fail("нажата высота " + pressed + " вместо «Пониже»");
-      for (const size of ["half", "full"]) {
-        const b = dock().querySelector('[data-size="' + size + '"]');
-        if (!b?.disabled || b.title !== T.capped) fail("«" + size + "» рядом с карточкой: " + (b ? b.disabled + " " + b.title : "нет"));
-      }
+      if (pressed !== "full") fail("нажата высота " + pressed + " вместо «Весь экран»");
       console.log("__e2e_shot:dock-${lang}-${width}-card");
       await pause(${shotMs(1200)});
-      // Карточку закрыли — выбор человека («Весь экран») вернулся.
       window.LiverCard.close();
-      if (!await until(() => dock().getBoundingClientRect().height > low() + 50)) fail("без карточки высота не вернулась: " + Math.round(dock().getBoundingClientRect().height));
+      await pause(300);
+      if (Math.abs(dock().getBoundingClientRect().height - tall) > 1) fail("без карточки высота другая: " + Math.round(dock().getBoundingClientRect().height));
       if (window.LiverDock.snapshot().size !== "full") fail("выбор высоты потерян: " + window.LiverDock.snapshot().size);
       window.LiverDock.restore({ open: false, size: "low" });
       await pause(300);
@@ -334,7 +329,7 @@ function dockScenario(lang, width) {
   })()`;
 }
 for (const lang of ["ru", "en"]) for (const width of [1440, 760, 700]) {
-  test(`${lang}, ${width} px: ящик «Работа агента» — только на обзоре и странице агента, без выбора не разворачивается, «Пониже» по умолчанию и рядом с карточкой, в самом узком окне не закрывает`, { skip, timeout: 180_000 }, async () => {
+  test(`${lang}, ${width} px: ящик «Работа агента» — только на обзоре и странице агента, без выбора не разворачивается, «Пониже» по умолчанию, высота с карточкой и без неё одна, в самом узком окне не закрывает`, { skip, timeout: 180_000 }, async () => {
     const pages = await inApp(DOCK_ROUTES, { lang, width, height: width > 720 ? 900 : 844, afterRoute: dockScenario(lang, width), shot: `dock-${lang}-${width}` });
     assert.deepEqual(problems(pages), [], "ошибки на странице");
     for (const page of pages.slice(3)) assert.equal(page.dock, "", `${page.route}: ящика нет`);

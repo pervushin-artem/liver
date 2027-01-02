@@ -269,7 +269,7 @@ for (const width of [1070, 760]) test(`узкое окно ${width} px: спис
   assert.deepEqual(problems(pages), [], "ошибки на странице");
 });
 
-test("выбор агента: щелчок по строке — черта, адрес, карточка и ящик; ящик не разворачивается; Esc — сначала карточка, потом выбор; «Журнал» — карточка и ящик; «назад» снимает выбор", { skip, timeout: 180_000 }, async () => {
+test("выбор агента: щелчок по строке — черта, адрес, карточка и развёрнутый ящик; Esc — сначала карточка, потом выбор; «Журнал» — карточка и ящик; «назад» снимает выбор", { skip, timeout: 180_000 }, async () => {
   const agents = [["home-a", "home", "Повар"], ["work-a", "work", "Бухгалтер"]];
   const terminals = fakeTerminals(agents.map(([id, , name]) => ({ id: `claude-${id}`, kind: "claude", agentId: id, title: name })));
   const prepare = (env) => prepareAgents(env, agents, [["home", "Дом"], ["work", "Работа"]]);
@@ -285,7 +285,7 @@ test("выбор агента: щелчок по строке — черта, а
     if (!row().classList.contains("selected")) fail("строка не отмечена");
     if (document.querySelectorAll(".agent-row.selected").length !== 1) fail("отмечено не одно");
     if (!/Работа агента: Бухгалтер/.test(dock.innerText)) fail("ящик: " + dock.innerText.slice(0, 80));
-    if (!dock.classList.contains("collapsed")) fail("ящик развернулся от выбора");
+    if (dock.classList.contains("collapsed")) fail("ящик не развернулся");
     if (dock.querySelector('[role="tab"], [role="tablist"]')) fail("у ящика вкладки");
     if (card.hidden || !/Бухгалтер/.test(card.querySelector("h2")?.textContent ?? "")) fail("карточка не открылась");
     if (!document.body.classList.contains("sp-open")) fail("таблица не знает о карточке");
@@ -311,9 +311,8 @@ test("выбор агента: щелчок по строке — черта, а
     dock.querySelector('[data-act="toggle"]').click();
     await soon(() => dock.classList.contains("collapsed"));
     row().click();
-    await pause(300);
-    row().click();
-    await pause(300);
+    await soon(() => !dock.classList.contains("collapsed"));
+    if (dock.classList.contains("collapsed") || card.hidden || !chosen()) fail("щелчок по выбранному агенту не вернул свёрнутый ящик");
     document.querySelector('.agent-row[data-id="home-a"]').click();
     await soon(() => /agent=home-a/.test(location.hash) && document.querySelector('.agent-row[data-id="home-a"]')?.classList.contains("selected"));
     if (!/agent=home-a/.test(location.hash)) fail("второй выбор: " + location.hash);

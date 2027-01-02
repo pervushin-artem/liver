@@ -105,9 +105,9 @@ function agentRow(row, item) {
   const running = Boolean(fleet?.supervisor.running);
   const alive = isAlive(entry);
   // Щелчок по строке выбирает агента: справа — его карточка, внизу — его работа в ящике;
-  // повторный щелчок снимает выбор. Страница агента — кнопкой настроек и в меню «⋯».
+  // закрытое щелчок возвращает, открытое не закрывает (openAgent, app.js). Страница агента — кнопкой настроек и в меню «⋯».
   // Без реестра — журнал. «Журнал» агента реестра — карточка и ящик на «Что происходит».
-  const open = row.registry ? () => toggleSelection(row.id) : () => openLog(row.key, row.name);
+  const open = row.registry ? () => openAgent(row.id) : () => openLog(row.key, row.name);
   const showLog = row.registry ? () => openAgentWork(row.id) : () => openLog(row.key, row.name);
   const settings = row.registry
     ? h("button", { class: "ib", type: "button", title: t("dash.agent_settings"), "aria-label": t("dash.agent_settings"), onclick: (e) => { e.stopPropagation(); navigate(`/agent/${row.id}`); } }, icon("settings"))
@@ -185,11 +185,12 @@ function chatSubRows(row) {
   if (!Array.isArray(all) || !all.length) return [];
   // «Только не спящие»: спящие чаты под агентом тоже прячутся.
   const chats = dash.awakeOnly ? all.filter((chat) => AgentDash.isChatAwake(chat)) : all;
-  // Щелчок по строке чата выбирает агента и этот чат: ящик внизу покажет работу чата.
-  const pick = (chat) => (row.registry ? () => selectAgent(row.id, { chat: chat.key }) : null);
+  // Щелчок по строке чата — то же, что по строке агента, и на этом чате.
+  const pick = (chat) => (row.registry ? () => openAgent(row.id, { chat: chat.key }) : null);
+  const byKey = (chat) => (row.registry ? (e) => { if (e.key === "Enter" && e.target === e.currentTarget) openAgent(row.id, { chat: chat.key }); } : null);
   const on = (chat) => row.registry && selection.agent === row.id && selection.chat === chat.key;
   return chats.map((chat) => h("div", { class: `row chat-row${row.registry ? " pickable" : ""}${on(chat) ? " selected" : ""}`, role: "row", "data-key": `${row.key}/${chat.key}`,
-    "data-id": row.registry ? row.id : null, "data-chat": chat.key, onclick: pick(chat) },
+    "data-id": row.registry ? row.id : null, "data-chat": chat.key, tabindex: row.registry ? "0" : null, onclick: pick(chat), onkeydown: byKey(chat) },
     h("div", { class: "nm", role: "cell", title: [chatTitle(chat), chat.blocked].filter(Boolean).join("\n") }, h("span", { class: "chat-mark", "aria-hidden": "true" }), h("b", {}, chatTitle(chat)),
       h("span", { class: "id mono" }, chat.profile === "full" ? t("chat.profile_full") : t("chat.profile_limited_short"))),
     h("div", { class: "st-cell", role: "cell" }, statusBadge({ state: chat.state, label: chat.stateLabel })),

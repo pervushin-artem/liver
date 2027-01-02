@@ -412,7 +412,7 @@ test("выбор агента — один, в адресе обзора; ящи
   for (const s of [{ agent: "a-1" }, { agent: "a-1", chat: "dm-5" }]) assert.deepEqual(sel(dash.selectionHash(s)), { chat: "", ...s }, "туда и обратно");
 
   const terminals = read("web-panel/public/terminals.js").replace(/\/\/.*$/gm, "");
-  assert.match(terminals, /window\.LiverDock = \{ show, expand, embed, activity, snapshot, restore \};/, "у ящика один вход выбора — show; expand только разворачивает, embed — место в окне до 720 px, activity — «сейчас» для карточки, snapshot/restore — возврат на обзор как был");
+  assert.match(terminals, /window\.LiverDock = \{ show, reveal, expand, embed, activity, snapshot, restore \};/, "у ящика один вход выбора — show; reveal и expand только разворачивают, embed — место в окне до 720 px, activity — «сейчас» для карточки, snapshot/restore — возврат на обзор как был");
   assert.doesNotMatch(/function expand\([^)]*\) \{([\s\S]*?)\n  \}/.exec(terminals)?.[1] ?? "x", /sel\b|LiverSelection/, "expand не меняет выбор");
   assert.doesNotMatch(/function embed\([^)]*\) \{([\s\S]*?)\n  \}/.exec(terminals)?.[1] ?? "x", /sel\b|LiverSelection/, "embed не меняет выбор");
   assert.match(terminals, /function show\(agentId, \{ chat = "" \} = \{\}\)/);
@@ -422,7 +422,7 @@ test("выбор агента — один, в адресе обзора; ящи
   const app = appCode().replace(/\/\/.*$/gm, "");
   assert.equal((app.match(/LiverDock\.show\(/g) ?? []).length, 1, "код страницы зовёт ящик в одном месте");
   assert.match(app, /function applySelection\(\) \{[\s\S]*?window\.LiverDock\.show\(selection\.agent, \{ chat: selection\.chat \}\);/);
-  assert.match(app, /const open = row\.registry \? \(\) => toggleSelection\(row\.id\)/, "щелчок по строке выбирает агента");
+  assert.match(app, /const open = row\.registry \? \(\) => openAgent\(row\.id\)/, "щелчок по строке показывает агента");
   assert.match(app, /e\.key !== "Escape"[\s\S]{0,500}escapeStep\([\s\S]{0,300}LiverCard\.close\(\);\s*else if \(step === "clear"\) clearSelection\(\);/, "Esc: сначала карточка, потом выбор");
   assert.equal((app.match(/LiverCard\?\.show\(/g) ?? []).length, 1, "карточку выбор открывает в одном месте");
   assert.match(app, /function applySelection\(\) \{\s*selection = readSelection\(\);\s*[^\n]*\n\s*window\.LiverCard\?\.show\(routePathOf\(\) === "\/" \? selection : \{ agent: "", chat: "" \}\);/,
@@ -628,14 +628,11 @@ test("карточка агента: вкладки с «Историей» у �
   assert.match(media("(min-width: 901px)"), /body\.sp-wide \.row:not\(\.hd\) > :not\(\.nm\)/, "«Шире» — одни имена");
   assert.match(media("(max-width: 900px)"), /\.agent-card \{ left: var\(--side-w\); width: auto;/, "≤900 px — поверх списка");
   assert.match(media("(max-width: 720px)"), /\.agent-card \{ top: 0; left: 0; z-index: 50; \}/, "≤720 px — лист во весь экран");
-  // Карточка кончается над ящиком и его строку не закрывает; рядом с ней ящик не выше «Пониже».
+  // Карточка кончается над ящиком и его строку не закрывает; высота ящика от неё не зависит (test-web-open-close.mjs).
   const card = cssRule(css, ".agent-card");
   assert.match(card, /bottom: var\(--term-dock, 0px\)/);
   assert.ok(Number(/z-index: (\d+)/.exec(card)[1]) < Number(/z-index:\s*(\d+)/.exec(cssRule(css, ".term-dock"))[1]), "строка ящика — поверх карточки");
   const term = read("web-panel/public/terminals.js");
-  assert.doesNotMatch(css + term, /dock-full/, "«Весь экран» карточку не прячет: рядом с ней ящик не выше «Пониже»");
-  assert.match(term, /const capped = \(\) => !host && !phone\(\) && document\.body\.classList\.contains\("sp-open"\);/);
-  assert.match(term, /const heightPx = \(\) => \(capped\(\) \? Math\.min\(sizePx\(size\), sizePx\("low"\)\) : sizePx\(size\)\);/);
   assert.match(term, /let size = localStorage\.getItem\(SIZE_KEY\) \|\| "low";/, "по умолчанию — «Пониже»");
 });
 

@@ -1,5 +1,5 @@
 // Браузер без окна для снимков документации (tools/readme-screenshots.mjs) и осмотра страниц панели
-// (tests/test-ui-walk.mjs): Chrome или Edge этой машины, управление — по протоколу DevTools. Снимок — в
+// (tests/test-ui-walk-*.mjs, tests/test-web-open-close.mjs): Chrome или Edge этой машины, управление — по протоколу DevTools. Снимок — в
 // двойной плотности: на обычном экране картинка чёткая, на плотном — тоже.
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -73,6 +73,18 @@ async function openPage({ send, listen }, { width, height, scale = 2, dark = fal
     resize,
     /** Ошибки страницы с прошлого вопроса. */
     takeErrors: () => errors.splice(0),
+    /** Настоящая мышь по точкам окна [x, y]: нажать в первой, провести через остальные, отпустить в последней. */
+    async mouse(...points) {
+      const event = (type, [x, y], buttons) => call("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons, clickCount: 1 });
+      await event("mousePressed", points[0], 1);
+      for (const point of points.slice(1)) await event("mouseMoved", point, 1);
+      await event("mouseReleased", points.at(-1), 0);
+    },
+    /** Настоящая клавиша: имя и код (Enter — 13, Escape — 27). */
+    async key(key, code) {
+      const text = key === "Enter" ? "\r" : undefined;
+      for (const type of ["keyDown", "keyUp"]) await call("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: code, text: type === "keyDown" ? text : undefined });
+    },
     /** Код, который страница исполнит раньше своего при каждой загрузке; ответ — как его убрать. */
     async before(source) {
       const { identifier } = await call("Page.addScriptToEvaluateOnNewDocument", { source });
