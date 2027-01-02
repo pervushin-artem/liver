@@ -64,9 +64,6 @@ import { createStartBarriers } from "./start-barriers.mjs";
 import { createSupervise } from "./supervise.mjs";
 import "../platform/exec-search.mjs"; // не искать программы в текущей папке
 
-// Настоящие процессы и таймеры живут в real.mjs; проверки берут их отсюда, как прежде.
-export { realProcesses, realTimers } from "./real.mjs";
-
 const TICK_MS = 1000;
 const PUBLISH_MS = 5000;
 const STOP_MS = 30_000;

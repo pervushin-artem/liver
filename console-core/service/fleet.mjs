@@ -49,7 +49,7 @@ export const pathEngineOf = (agent) => knownEngine(agent?.kind)?.id;
 // прежний список (как у Windows); файла не было с запуска службы — агентов реестра нет.
 // Разбирается тот же текст, что сравнивается: второе чтение могло бы застать другой файл.
 const registries = new Map(); // путь реестра -> { raw, config, error }
-export function readRegistry(env = process.env) {
+function readRegistry(env = process.env) {
   const path = configPath(env);
   const known = registries.get(path);
   let raw;

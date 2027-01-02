@@ -20,7 +20,8 @@ import { deliverResumeMessage, pauseAutoEnd, pauseDismiss, pauseOff, pauseOn, pa
 import { runPauseCommand } from "../console-core/pause-cli.mjs";
 import { killAgent } from "../console-core/platform/agent-stop.mjs";
 import { ScheduleStore } from "../console-core/schedule-store.mjs";
-import { createService, realTimers } from "../console-core/service/service.mjs";
+import { realTimers } from "../console-core/service/real.mjs";
+import { createService } from "../console-core/service/service.mjs";
 import { pauseRowOf } from "../console-core/service/pause.mjs";
 import { addTimer, loadTimers, readInbox, tick } from "../console-core/timers.mjs";
 

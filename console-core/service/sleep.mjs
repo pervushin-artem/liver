@@ -45,7 +45,7 @@ export async function pendingUpdates(token, { base, fetchImpl = globalThis.fetch
   return count > 0 && await onlyQuiet(tg) ? 0 : count;
 }
 
-export const QUIET_UPDATES = ["edited_message", "message_reaction"];
+const QUIET_UPDATES = ["edited_message", "message_reaction"];
 const PEEK_LIMIT = 100;
 
 async function onlyQuiet(tg) {
@@ -72,7 +72,7 @@ export function createSleepWatch({ now = Date.now, probe, log = () => {} }) {
      * Простаивает ли агент достаточно долго. Зовётся на каждом тике живого агента. facts —
      * последний ход (lastActivity) и запуск процесса (startedAt): простой начинается с хода, но
      * не раньше запуска (idleStartOf, console-core/state-since.mjs), и перезапуск службы его не
-     * обнуляет (29.12.2026). Не известно одно из двух — с этого тика. Прошлое берётся один раз на
+     * обнуляет. Не известно одно из двух — с этого тика. Прошлое берётся один раз на
      * процесс: отсчёт, начатый заново (сон отложен, мягкая остановка ещё идёт), — с этого тика.
      */
     idleLongEnough(key, idle, limitMs = IDLE_MS, facts = {}) {

@@ -859,9 +859,6 @@ test("экспорт без потребителей в продукте — у�
 // Сверяются имена, как и выше: совпало с чужим — пропускается, нужное лишним не назовут. Старые —
 // числом на файл, только уменьшаются.
 const EXTRA_EXPORTS = new Map(Object.entries({
-  "console-core/service/fleet.mjs": 1,
-  "console-core/service/service.mjs": 2,
-  "console-core/service/sleep.mjs": 1,
   "desktop/tray-menu.mjs": 2,
   "shell/answers.mjs": 1,
 }));
@@ -924,13 +921,9 @@ const DIARY_DATES = new Map(Object.entries({
   "tests/test-usage-limit.mjs": 1,
   "tests/test-web-dash.mjs": 1,
   // Старые.
-  "console-core/service/restart-policy.mjs": 1,
-  "console-core/service/service.mjs": 1,
-  "console-core/service/sleep.mjs": 1,
   "desktop/main.mjs": 3,
   "desktop/server-watch.mjs": 1,
   "desktop/tray-menu.mjs": 3,
-  "panel/wake-agent.ps1": 2,
 }));
 
 /** Комментарии файла одним текстом. В JS — разбором: «//» в строке или шаблоне — не комментарий. */

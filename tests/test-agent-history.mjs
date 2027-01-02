@@ -20,7 +20,8 @@ import { AGENT_STATES, enqueueCommand, readCommandResult } from "../console-core
 import { knownEngine } from "../console-core/engines.mjs";
 import { loadMessages, panelTranslator, translator } from "../console-core/i18n.mjs";
 import { addTimer, deleteTimer, updateTimer } from "../console-core/timers.mjs";
-import { createService, realTimers } from "../console-core/service/service.mjs";
+import { realTimers } from "../console-core/service/real.mjs";
+import { createService } from "../console-core/service/service.mjs";
 import { createPermissionRelay } from "../claude-router/permission-relay.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { killAgent } from "../console-core/platform/agent-stop.mjs";

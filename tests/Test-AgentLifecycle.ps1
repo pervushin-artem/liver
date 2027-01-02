@@ -732,7 +732,7 @@ try {
     Assert-True 'на паузе — только таймеры: подъёмы они задерживают сами' ($called -eq 'таймеры:второй') $called
     $script:sleepBreaks = $true; $script:dutyRaised = $true
     $called = Invoke-DutyTick
-    Assert-True 'сбой одного дела другим не мешает и назван' ($called -eq 'сон:второй работа:второй доставка:второй' -and $script:dutyAnswer.Notice -like '*сон сломан*' -and $script:dutyAnswer.Refresh) "$called / $($script:dutyAnswer.Notice)"
+    Assert-True 'сбой одного дела другим не мешает и назван; отложенное паузой — сразу после неё' ($called -eq 'сон:второй работа:второй расписание:второй модели: доставка:второй' -and $script:dutyAnswer.Notice -like '*сон сломан*' -and $script:dutyAnswer.Refresh) "$called / $($script:dutyAnswer.Notice)"
     $script:latestRows = @()
 
     Write-Host 'Цикл супервизора не держит процессор:' -ForegroundColor Cyan
