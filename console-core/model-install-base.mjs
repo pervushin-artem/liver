@@ -250,7 +250,7 @@ export async function disableModelServer({ env = process.env, server = defaultSe
     try { await server.reload(env); } catch { /* ответит при следующей проверке */ }
     return was;
   }
-  try { await server.stop(env); } catch { /* не работал */ }
+  try { await server.stop(env); } catch { /* не остановился — причина в его журнале (stopModelServer) */ }
   return was;
 }
 

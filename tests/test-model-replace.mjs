@@ -161,6 +161,7 @@ test("чужой процесс с номером демона не трогае
   const killed = [];
   await assert.rejects(stopModelServer(s.env, { timeoutMs: 300, identify: () => null, kill: (pid) => killed.push(pid) }), { kind: "not_stopped" }, "не узнали, чей процесс, — не «остановлен»");
   assert.deepEqual(killed, []);
+  assert.match(readFileSync(logFile(s.env), "utf8"), new RegExp(`"event":"stop_failed","kind":"not_stopped","pid":${stranger.pid}`), "причина в журнале, даже если вызвавший её никому не скажет");
   rmSync(stateFile(s.env)); // иначе уборка ждала бы, пока он выйдет
 });
 

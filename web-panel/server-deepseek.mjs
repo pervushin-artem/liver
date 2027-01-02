@@ -35,7 +35,7 @@ export function createDeepseek({ env, tr, platform, loadOrEmpty }, { deepseekRou
   }
   async function deepseekApply() {
     // Демон нужен — поднять; работает — перечитать настройку (и ключ); не нужен — остановить.
-    if (!modelServerWanted(env)) { try { await deepseek.stop(env); } catch { /* не работал */ } return; }
+    if (!modelServerWanted(env)) { try { await deepseek.stop(env); } catch { /* не остановился — причина в его журнале (stopModelServer), в ответе — running */ } return; }
     if (deepseek.alive(env)) { try { await deepseek.reload(env); } catch { /* перечитает при следующем пульсе */ } }
     else deepseek.ensure(env);
   }

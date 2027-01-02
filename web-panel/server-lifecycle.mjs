@@ -72,7 +72,9 @@ export function createLifecycle({ env, tr, failed }, { runtime, terminals, killP
       try { if (await stopModelServer(env)) steps.push({ action: "models", ok: true }); } catch (error) { steps.push({ action: "models", ok: false, message: messageOf(error, panelTranslator(env)) }); }
       for (const holder of await terminals.list()) {
         if (!holder.pid) continue;   // tmux: сессии закрывают лаунчеры агентов при остановке
-        try { killProcess(holder.pid); steps.push({ action: "console", ok: true, message: holder.id }); } catch { /* уже вышел */ }
+        try { killProcess(holder.pid); steps.push({ action: "console", ok: true, message: holder.id }); } catch (error) {
+          if (error.code !== "ESRCH") { steps.push({ action: "console", ok: false, message: tr("server.shutdown_console_left", { name: holder.id, reason: error.message }) }); continue; }
+        }
         // Убитый держатель свой файл не уберёт, а его pid достанется другому процессу.
         try { rmSync(holder.statusFile, { force: true }); } catch { /* нет — и хорошо */ }
       }

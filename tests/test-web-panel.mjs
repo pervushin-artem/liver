@@ -1785,7 +1785,7 @@ test("консоли при 2FA: смотреть можно, печатать �
 
 test("«Остановить → Всё» без службы: консоли, которые остались, закрываются; без «агентов» — не трогаются", async () => {
   const killed = [];
-  let exits = 0;
+  let exits = 0, refused = false;
   const terminals = holderTerminals();
   await withPanel(async ({ port, env }) => {
     await terminals.use(env);
@@ -1794,15 +1794,19 @@ test("«Остановить → Всё» без службы: консоли, �
       const s = await login(port);
       await s.send("POST", "/api/shutdown", { agents: false });
       assert.deepEqual(killed, [], "только панель — консоли агентов живут");
+      refused = true;
+      const left = (await s.send("POST", "/api/shutdown", { agents: true })).json.steps.find((x) => x.action === "console");
+      assert.deepEqual([left.ok, /kill EPERM/.test(left.message)], [false, true], "закрыть не дали — так и сказано");
+      refused = false;
       const all = await s.send("POST", "/api/shutdown", { agents: true });
       assert.deepEqual(killed, [process.pid], "держатель консоли (в тесте — этот процесс) закрыт");
       assert.deepEqual(all.json.steps.map((x) => x.action), ["console", "agents"]);
       // Службы не было — агентов остановить некому: страница не скажет «всё остановлено».
       assert.equal(all.json.agentsStopped, false);
       assert.match(all.json.steps.at(-1).message, /служба не работала|service was not running/);
-      assert.equal(exits, 2);
+      assert.equal(exits, 3);
     } finally { h.holder.close(); }
-  }, { killProcess: (pid) => killed.push(pid), exitProcess: () => { exits++; }, terminals });
+  }, { killProcess: (pid) => { if (refused) throw Object.assign(new Error("kill EPERM"), { code: "EPERM" }); killed.push(pid); }, exitProcess: () => { exits++; }, terminals });
 });
 
 test("лицензии: /api/notices отдаёт хотя бы лицензию панели", async () => {

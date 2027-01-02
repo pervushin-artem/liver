@@ -548,7 +548,8 @@ async function leave(env, state, { quietMs = null, timeoutMs = 20_000, kill = (i
 /**
  * Остановить демона и отменить преемника, который ждёт его выхода: иначе он поднял бы модель сразу после остановки.
  * Отмена и чтение места — под замком захвата: преемник либо ещё увидит отмену, либо уже виден как демон и
- * останавливается следующим кругом. → был ли кто остановлен; не остановился — исключение not_stopped.
+ * останавливается следующим кругом. → был ли кто остановлен; не остановился — исключение not_stopped и строка
+ * stop_failed в журнале демона: причина там, даже если вызвавшему сказать её некому.
  */
 export async function stopModelServer(env = process.env, options = {}) {
   if (!existsSync(modelServerDir(env))) return false;
@@ -557,7 +558,10 @@ export async function stopModelServer(env = process.env, options = {}) {
     const state = withLock(env, () => { rmSync(successorFile(env), { force: true }); return readModelServer(env); });
     if (!state.alive || state.pid === last) return stopped;
     last = state.pid;
-    stopped = await leave(env, state, options) || stopped;
+    try { stopped = await leave(env, state, options) || stopped; } catch (error) {
+      appendDaemonLog(env, { event: "stop_failed", kind: error.kind ?? error.code ?? error.name, pid: state.pid });
+      throw error;
+    }
   }
 }
 
