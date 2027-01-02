@@ -1,7 +1,7 @@
 // Опрос Telegram моста Codex (codex-bridge/telegram-poll.mjs) с настоящим разбором обновлений
 // (telegram-dispatch.mjs) и замком (bridge-shutdown.mjs, runLifecycleTransition): команды владельца — сразу,
 // и за зависшим сообщением; сообщения — по порядку; Telegram подтверждается только принятое на диск;
-// номера обновлений начались заново (другой бот) — с начала.
+// другой бот или номера обновлений начались заново — с начала.
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -11,6 +11,7 @@ import { createTelegramDispatch } from "../codex-bridge/telegram-dispatch.mjs";
 import { createTelegramPoll } from "../codex-bridge/telegram-poll.mjs";
 import { until } from "./helpers/codex-bridge.mjs";
 
+const TOKEN = "123456:TEST_TOKEN_NOT_REAL_000000";
 const message = (id, text) => ({ update_id: id, message: { message_id: id, date: 1, chat: { id: 7, type: "private" }, from: { id: 7 }, text } });
 const button = (id) => ({ update_id: id, callback_query: { id: `q${id}`, data: "lvr-restart:yes:x", from: { id: 7 } } });
 
@@ -39,7 +40,7 @@ function bridgeOn(t, server, disk = { text: "{}" }, { handle = async () => {}, c
   const runtime = { stopping: false, botUsername: "bot" };
   let failures = 0;
   const bridge = {
-    state, runtime, perChat: false, stateDir: "", slots: { get: () => null, active: () => [] }, restart: {}, telegram: server.telegram,
+    state, runtime, token: TOKEN, perChat: false, stateDir: "", slots: { get: () => null, active: () => [] }, restart: {}, telegram: server.telegram,
     accessGate: { allows: () => true, listsGroup: () => true, gate: () => (allowed ? "deliver" : "drop") },
     chatLog: { received: () => null }, computerTools: {}, busyNotice: { received() {} },
     panelCommands: {
@@ -88,13 +89,43 @@ test("справка отвечает и за зависшим сообщени�
   assert.deepEqual([stranger.sent, stranger.done], [[], []]);
 });
 
-test("боту сменили токен: смещение прежнего больше номеров нового — принимаем с начала, каждое один раз", async (t) => {
+// Номера нового бота — 51…54; смещение прежнего — с разных сторон от них.
+for (const [what, updateOffset] of [["чуть больше", 56], ["намного больше", 900_000], ["меньше", 11]]) {
+  test(`боту сменили токен, смещение прежнего ${what} номеров нового: принято всё, каждое один раз, номера команд — с нуля`, async (t) => {
+    const server = telegramOf([message(51, "первое"), message(52, "/restart")]);
+    const bridge = bridgeOn(t, server, { text: JSON.stringify({ updateOffset, updateBotId: "777", commandUpdateIds: [52], pendingCommandUpdateIds: [52], pendingDispatchUpdateIds: [51] }) });
+    await until(() => bridge.state.updateOffset === 53 && bridge.done.length === 2, { what: () => String(bridge.done) });
+    assert.equal(server.offsets[0], 0, "смещение прежнего бота новому не послано: Telegram подтвердил бы им сообщения");
+    server.updates.push(message(53, "второе"));
+    await until(() => bridge.state.updateOffset === 54 && bridge.done.length === 3, { what: () => String(bridge.done) });
+    await bridge.stop();
+    assert.deepEqual([...bridge.done].sort(), ["второе", "команда 52", "первое"]);
+    const saved = JSON.parse(bridge.disk.text);
+    assert.deepEqual([saved.updateBotId, saved.commandUpdateIds, saved.pendingCommandUpdateIds, saved.pendingDispatchUpdateIds], ["123456", [], [], []]);
+    assert.ok(!bridge.disk.text.includes(TOKEN.split(":")[1]), "токена на диске нет");
+  });
+}
+
+test("тот же бот и запись без id бота: смещение и номера команд остаются, id — на диске до первого сообщения", async (t) => {
+  for (const updateBotId of ["123456", undefined]) {
+    const server = telegramOf([]);
+    const bridge = bridgeOn(t, server, { text: JSON.stringify({ updateOffset: 3, updateBotId, commandUpdateIds: [4] }) });
+    await until(() => server.offsets.length > 0 && JSON.parse(bridge.disk.text).updateBotId === "123456", { what: "id бота на диске" });
+    assert.equal(server.offsets[0], 3);
+    server.updates.push(message(2, "старое"), message(3, "новое"), message(4, "/restart"));
+    await until(() => bridge.state.updateOffset === 5, { what: () => String(bridge.done) });
+    await bridge.stop();
+    assert.deepEqual(bridge.done, ["новое"], "принятое и исполненная команда не повторены");
+  }
+});
+
+test("бот тот же, а номера начались заново: принимаем с начала, каждое один раз", async (t) => {
   const server = telegramOf([message(1, "первое"), message(2, "/restart")]);
-  const bridge = bridgeOn(t, server, { text: JSON.stringify({ updateOffset: 900_000, commandUpdateIds: [2, 899_999] }) });
+  const bridge = bridgeOn(t, server, { text: JSON.stringify({ updateOffset: 900_000, updateBotId: "123456", commandUpdateIds: [2, 899_999] }) });
   await until(() => bridge.state.updateOffset === 3 && bridge.done.length === 2, { what: () => String(bridge.done) });
   server.updates.push(message(3, "второе"));
   await until(() => bridge.state.updateOffset === 4 && bridge.done.length === 3, { what: () => String(bridge.done) });
-  assert.deepEqual([...bridge.done].sort(), ["второе", "команда 2", "первое"], "номер команды прежнего бота новой не мешает");
+  assert.deepEqual([...bridge.done].sort(), ["второе", "команда 2", "первое"], "номер команды из прежней нумерации новой не мешает");
   assert.deepEqual(JSON.parse(bridge.disk.text).commandUpdateIds, []);
 });
 

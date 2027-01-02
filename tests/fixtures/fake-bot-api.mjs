@@ -120,7 +120,9 @@ export async function startFakeBotApi({ username = "agent_one_bot", me = {} } = 
       const w = waiters; waiters = []; for (const f of w) f();
       return u;
     },
-    /** Смещение — от другого бота: его номера больше всех здешних, и очередь отдаётся с начала. */
+    /** Номер следующего обновления: у каждого бота они свои. */
+    numberFrom(id) { nextUpdate = id; },
+    /** Номера начались заново: смещение больше всех здешних — очередь отдаётся с начала. */
     renumbered() { fromHead = true; },
     rejectAlbums(on = true) { rejectAlbums = on; },
     /**

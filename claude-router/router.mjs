@@ -104,7 +104,7 @@ export async function runRouter(spec, { env = process.env, fetchImpl = globalThi
   // Управление компьютером: состояние ворот по чату (router-computer.mjs).
   const computerStates = new Map();
   const router = {
-    spec, env, agentId, stateDir, consoleHome, workDir, chatRouting, computerTestEnv, store, log, runtime, chats, computerStates,
+    spec, env, agentId, stateDir, consoleHome, workDir, chatRouting, computerTestEnv, store, log, token, runtime, chats, computerStates,
     labels: new Map(), bySecret: new Map(),
     // Сбой одного чата (файл очереди, запуск сессии) остаётся в этом чате: он ждёт и
     // пробует снова (router-queue.mjs); тот же срок — у отложенных сообщений (router-inbound.mjs).

@@ -141,19 +141,48 @@ test("записать некуда вовсе: Telegram не получает �
   assert.equal(t.turns("дождись места").length, 1);
 }));
 
-test("боту сменили токен: смещение прежнего больше номеров нового — роутер принимает с начала, каждое сообщение один раз", () => withRouter(async (t) => {
-  t.api.renumbered();
-  t.dm(OTHER, "первое новому боту");
-  await waitFor(() => t.turns("первое новому боту").length, "сообщение новому боту");
-  const { update_id: id } = t.dm(OTHER, "второе новому боту");
-  await waitFor(() => t.turns("второе новому боту").length && t.router.offset === id + 1, "смещение — по новым номерам");
-  await new Promise((r) => setTimeout(r, 300));
-  assert.equal(t.turns("первое новому боту").length, 1);
-  assert.equal(t.turns("второе новому боту").length, 1);
-}, {}, (at) => {
+const withOffset = (record) => (at) => {
   mkdirSync(at("state", "router"), { recursive: true });
-  writeFileSync(at("state", "router", "offset.json"), JSON.stringify({ offset: 900_000 }));
-}));
+  writeFileSync(at("state", "router", "offset.json"), JSON.stringify(record));
+};
+
+// Номера нового бота — с 51; смещение прежнего — с разных сторон от них.
+for (const [what, offset] of [["чуть больше", 56], ["намного больше", 900_000], ["меньше", 11]]) {
+  test(`боту сменили токен, смещение прежнего ${what} номеров нового: роутер принимает всё, каждое сообщение один раз`, () => withRouter(async (t) => {
+    t.api.numberFrom(51);
+    for (const text of ["первое новому боту", "второе новому боту"]) {
+      const { update_id: id } = t.dm(OTHER, text);
+      await waitFor(() => t.turns(text).length && t.router.offset === id + 1, text);
+    }
+    await new Promise((r) => setTimeout(r, 300));
+    assert.deepEqual(["первое новому боту", "второе новому боту"].map((text) => t.turns(text).length), [1, 1]);
+    assert.equal(t.api.calls.find((c) => c.method === "getUpdates").body.offset, 0, "смещение прежнего бота новому не послано");
+    assert.deepEqual(JSON.parse(readFileSync(t.at("state", "router", "offset.json"), "utf8")), { offset: 53, botId: "123456" }, "только id бота, не токен");
+  }, {}, withOffset({ offset, botId: "777" })));
+}
+
+test("тот же бот и запись без id бота: смещение остаётся, id записан до первого сообщения", async () => {
+  for (const botId of ["123456", undefined]) {
+    await withRouter(async (t) => {
+      const saved = () => JSON.parse(readFileSync(t.at("state", "router", "offset.json"), "utf8"));
+      assert.deepEqual(saved(), { offset: 3, botId: "123456" });
+      for (const text of ["принятое раньше", "и это", "новое"]) t.dm(OTHER, text);
+      await waitFor(() => t.turns("новое").length, "новое сообщение");
+      assert.deepEqual([t.turns("принятое раньше").length, t.turns("и это").length], [0, 0]);
+    }, {}, withOffset({ offset: 3, botId }));
+  }
+});
+
+test("бот тот же, а номера начались заново: роутер принимает с начала, каждое сообщение один раз", () => withRouter(async (t) => {
+  t.api.renumbered();
+  t.dm(OTHER, "первое");
+  await waitFor(() => t.turns("первое").length, "сообщение");
+  const { update_id: id } = t.dm(OTHER, "второе");
+  await waitFor(() => t.turns("второе").length && t.router.offset === id + 1, "смещение — по новым номерам");
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(t.turns("первое").length, 1);
+  assert.equal(t.turns("второе").length, 1);
+}, {}, withOffset({ offset: 900_000, botId: "123456" })));
 
 test("мягкая остановка: начатый ход доводится, новое сообщение остаётся у Telegram, старая просьба не действует", () => withRouter(async (t) => {
   const request = t.at("state", "router", "stop.request");

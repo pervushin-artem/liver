@@ -7,6 +7,7 @@ import { chatKeyOf, dmCommandGate, gateMessage } from "../console-core/telegram-
 import { describeMessage } from "../console-core/telegram-content.mjs";
 import { noteSeenGroup } from "../console-core/seen-groups.mjs";
 import { CHAT_UPDATES } from "../console-core/chat-log.mjs";
+import { numberingRestarted, offsetForBot } from "../console-core/telegram-offset.mjs";
 import { late } from "../console-core/wiring.mjs";
 import { writeJson } from "./chat-store.mjs";
 
@@ -15,7 +16,7 @@ class NotStored extends Error {}
 
 /** Зависимости — из объекта роутера: значения сразу, функции других модулей — при вызове (late). */
 export function createInbound(router) {
-  const { spec, stateDir, store, log, tg, chatLog, relay, addressing, busy, labels, botUsername, ownerId, chatRouting, loadAccess, saveAccess, panelCommands, retryMs: RETRY_MS } = router;
+  const { spec, stateDir, store, log, token, tg, chatLog, relay, addressing, busy, labels, botUsername, ownerId, chatRouting, loadAccess, saveAccess, panelCommands, retryMs: RETRY_MS } = router;
   const { dispatch, sendService } = late(router, "роутер чатов");
 
   const COMMAND_RE = /^\/(start|help|status)(?:@([A-Za-z0-9_]+))?(?:\s|$)/;
@@ -149,14 +150,20 @@ export function createInbound(router) {
   }
 
   // offset живёт рядом со статусом. Сдвигается ТОЛЬКО после того, как все обновления
-  // пачки разобраны и сообщения лежат в очередях на диске.
+  // пачки разобраны и сообщения лежат в очередях на диске. Рядом с ним — id бота: токен сменили на
+  // другого бота — его номера с нуля (console-core/telegram-offset.mjs).
   const offsetFile = join(store.routerDir, "offset.json");
-  let offset = Number(readJsonOrDefault(offsetFile, {})?.offset) || 0;
+  const savedOffset = readJsonOrDefault(offsetFile, {});
+  const { botId, otherBot, offset: startOffset } = offsetForBot(savedOffset, token);
+  let offset = startOffset;
+  const saveOffset = () => writeJson(offsetFile, { offset, botId });
+  if (otherBot) log.warn(`токен — другого бота (прежний ждал с ${savedOffset.offset}) — принимаю с начала`);
+  if (savedOffset?.botId !== botId) {
+    try { saveOffset(); } catch (error) { log.error(`смещение опроса не записано: ${error.message} — запишется с первым сообщением`); }
+  }
   async function pollOnce(signal) {
     const updates = await tg.call("getUpdates", { offset, timeout: Number(spec.pollTimeoutSeconds ?? 25), allowed_updates: [...CHAT_UPDATES, "callback_query"] }, { signal, timeoutMs: 60_000 });
-    // Номера обновлений — у каждого бота свои. Меньше запрошенного Telegram отдаёт, только когда такого номера
-    // у бота ещё не было: токен сменили или нумерация началась заново после долгого простоя.
-    if (updates.length && updates.every((update) => Number(update.update_id) < offset)) {
+    if (numberingRestarted(updates, offset)) {
       log.warn(`номера обновлений Telegram начались заново (ждали с ${offset}) — принимаю с начала`);
       offset = 0;
     }
@@ -166,14 +173,14 @@ export function createInbound(router) {
         if (e instanceof NotStored) {
           // Записать некуда (например, кончилось место): это и следующие обновления не
           // подтверждаем, Telegram отдаст их снова. Разобранные до него — подтверждаем.
-          try { writeJson(offsetFile, { offset }); } catch (error) { log.error(`смещение опроса не записано: ${error.message} — после перезапуска Telegram повторит уже разобранное`); }
+          try { saveOffset(); } catch (error) { log.error(`смещение опроса не записано: ${error.message} — после перезапуска Telegram повторит уже разобранное`); }
           throw e;
         }
         log.error(`обновление ${update.update_id} не разобрано: ${e.message}`);
       }
       offset = Math.max(offset, Number(update.update_id) + 1);
     }
-    if (updates.length) writeJson(offsetFile, { offset });
+    if (updates.length) saveOffset();
     if (updates.length) void dispatch();
   }
 

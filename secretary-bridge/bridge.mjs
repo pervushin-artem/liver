@@ -25,6 +25,7 @@ import { APPROVED_ACCESS, readApproved } from "../console-core/approved-access.m
 import { FALLBACK, readLanguage, translator } from "../console-core/i18n.mjs";
 import { securePrivateRoots } from "../console-core/private-dirs.mjs";
 import { createTelegramApi } from "../console-core/telegram-api.mjs";
+import { botIdOf, numberingRestarted } from "../console-core/telegram-offset.mjs";
 import { TELEGRAM_TEXT_LIMIT, chunkText } from "../console-core/telegram-text.mjs";
 import { hasPosixModes } from "../console-core/platform/files.mjs";
 import { prepareTree } from "../console-core/platform/process-tree.mjs";
@@ -274,7 +275,7 @@ export class Secretary extends SecretaryOperatorSide {
     const sender = String(message.from?.id ?? "");
     const role = message.sender_business_bot || (sender && sender === servedAccountId(this.config)) ? "us" : "them";
     // Отправленное этим же ботом уже записано в send().
-    if (message.sender_business_bot && String(message.sender_business_bot.id) === this.config.token.split(":")[0]) return;
+    if (message.sender_business_bot && String(message.sender_business_bot.id) === botIdOf(this.config.token)) return;
     const incoming = readIncoming(message);
     if (!incoming) return; // служебное событие, не реплика
     const { text, answerable } = incoming;
@@ -510,6 +511,8 @@ export class Secretary extends SecretaryOperatorSide {
       // воспользоваться.
       allowed_updates: ["business_connection", "business_message", "message"],
     });
+    // Смещение — только в памяти, с запуска: бот всегда тот же, заново начаться может лишь нумерация.
+    if (numberingRestarted(updates, this.offset)) this.offset = 0;
     for (const update of updates) {
       this.offset = Math.max(this.offset, Number(update.update_id) + 1);
       try {

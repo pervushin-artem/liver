@@ -8,8 +8,10 @@
 // pendingCommandUpdateIds: о них он скажет владельцу (reportInterruptedCommands). За один ответ Telegram отдаёт до 100
 // обновлений: команда за сотней ждущих видна, когда очередь сдвинется.
 //
-// Номера обновлений — у каждого бота свои: боту сменили токен — смещение прежнего к ним не подходит.
+// Номера обновлений — у каждого бота свои: рядом со смещением в state.json — id бота (updateBotId); боту
+// сменили токен на другого бота — приём с начала (console-core/telegram-offset.mjs).
 import { CHAT_UPDATES } from "../console-core/chat-log.mjs";
+import { numberingRestarted, offsetForBot } from "../console-core/telegram-offset.mjs";
 import { late } from "../console-core/wiring.mjs";
 import { delay, formatError } from "./bridge-util.mjs";
 
@@ -20,7 +22,7 @@ const RETRY_MS = 2000;
 
 /** Зависимости — из объекта моста (bridge.mjs): значения сразу, функции других модулей — при вызове (late). */
 export function createTelegramPoll(bridge) {
-  const { runtime, state } = bridge;
+  const { runtime, state, token } = bridge;
   const { dispatchTelegramUpdate, immediateCommandOf, runLifecycleTransition, saveState, stateNotSaved, telegram } = late(bridge, "мост Codex");
 
   const waiting = []; // { id, update } — получены, но ещё не приняты на диск; по порядку
@@ -30,14 +32,14 @@ export function createTelegramPoll(bridge) {
   let commands = Promise.resolve(); // команды — по одной
 
   async function pollTelegram() {
+    await adoptBot();
     while (!runtime.stopping) {
       try {
         const offset = confirmed;
         const { result } = await telegram("getUpdates", { offset, timeout: 25, allowed_updates: [...CHAT_UPDATES, "callback_query"] });
         if (runtime.stopping) return;
-        // Меньше запрошенного Telegram отдаёт, только когда такого номера у бота ещё не было. Ждущих нет:
-        // их он отдал бы вместе с остальными.
-        if (result.length && !waiting.length && result.every((update) => Number(update?.update_id) < offset)) startNumberingOver(offset);
+        // Ждущие есть — нумерация прежняя: их Telegram отдал бы вместе с остальными.
+        if (!waiting.length && numberingRestarted(result, offset)) startNumberingOver("номера обновлений Telegram начались заново");
         for (const update of result) receive(update);
         void work();
         if (result.length && (waiting.length || confirmed === offset)) await pause();
@@ -48,8 +50,24 @@ export function createTelegramPoll(bridge) {
     }
   }
 
-  function startNumberingOver(offset) {
-    console.warn(`[poll] номера обновлений Telegram начались заново (ждали с ${offset}): другой бот или долгий простой — принимаю с начала`);
+  /**
+   * Чьё смещение в state.json. Другой бот — его номера с нуля, начатое при прежнем тоже: владельцу о нём уже
+   * сказано (bridge.mjs, отчёты до опроса). id — на диск сразу: сменят токен до первого сообщения — будет видно.
+   */
+  async function adoptBot() {
+    const { botId, otherBot } = offsetForBot({ offset: state.updateOffset, botId: state.updateBotId }, token);
+    if (botId === state.updateBotId) return;
+    if (otherBot) {
+      startNumberingOver("токен — другого бота");
+      state.pendingDispatchUpdateIds = [];
+      state.pendingCommandUpdateIds = [];
+    }
+    state.updateBotId = botId;
+    await saveState().catch(stateNotSaved);
+  }
+
+  function startNumberingOver(why) {
+    console.warn(`[poll] ${why} (ждали с ${confirmed}) — принимаю с начала`);
     confirmed = 0;
     state.updateOffset = 0;
     state.commandUpdateIds = [];

@@ -24,6 +24,7 @@ export function parseBridgeState(parsed) {
   const source = plainObject(parsed);
   return {
     updateOffset: Number(source.updateOffset) || 0,
+    updateBotId: text(source.updateBotId) ?? "", // чьё смещение (console-core/telegram-offset.mjs)
     threadId: text(source.threadId),
     initialized: Boolean(source.initialized),
     activeTurnId: text(source.activeTurnId),

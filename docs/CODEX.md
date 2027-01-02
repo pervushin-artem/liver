@@ -35,7 +35,7 @@ Telegram. Модуль получает этот объект: значения 
 | `turn-console.mjs` | ход в консоли моста: потоковый вывод и строки об элементах |
 | `helper-threads.mjs` | помощники агента (подчинённые потоки): пока они работают, агент не свободен |
 | `turn-finalization.mjs` | доставка финального ответа и файлов под отметкой в `state.json` |
-| `telegram-poll.mjs` | опрос Telegram: сообщения — по порядку, команды владельца с кнопками и справка (`/status`, `/help`) — сразу, и за зависшим ходом; номера начались заново (боту сменили токен) — с начала |
+| `telegram-poll.mjs` | опрос Telegram: сообщения — по порядку, команды владельца с кнопками и справка (`/status`, `/help`) — сразу, и за зависшим ходом; токен другого бота или номера начались заново — с начала (`console-core/telegram-offset.mjs`) |
 | `telegram-dispatch.mjs` | входящее: отметка обновления в `state.json`, доступ, кому сообщение — личке, группе; команды мимо очереди; об оборванных — владельцу |
 | `private-inbound.mjs` | личка: справка (`/status`, `/help`), `/new` или ввод агенту |
 | `group-inbound.mjs` | группа: кому адресовано — ход агента или контекст к следующему; режим приватности бота |
@@ -106,7 +106,7 @@ Telegram. Модуль получает этот объект: значения 
 |---|---|
 | `token.dpapi` | токен бота, зашифрован DPAPI учётной записи Windows. Задаётся в веб-панели или один раз спрашивается в окне агента при первом запуске |
 | `access.json` | кто может писать: личка — только список допущенных (`allowlist` или `disabled`), группы — как у плагина Claude (`groups`, [ЧАТЫ.md](ЧАТЫ.md), «Группы у агентов под мостом Codex»). Без хотя бы одного допущенного в личку лаунчер агента не поднимает |
-| `state\` | состояние моста: `state.json` (поток, `activeTurnId`, признаки `authFailure`, `usageLimit` и `isolation`; у групп — `groupContext`, `ownedMessages`, `groupLoops`, `botPrivacy`; в «сессии на чат» — отложенный общий поток `shared` и `retiredThreadIds`), `seen-groups.json` (группы, где бот есть, но не разрешены, [ЧАТЫ.md](ЧАТЫ.md)), `chat-log\` (архив переписки), `schedule.json` и `schedule-locks\`, квитанции доставки, `inbox\`, `outbox\`, `usage\` (копия снимка расхода подписки для команды агента), `bridge.pid`, `stop.request`; в «сессии на чат» — `chats\<ключ>\` (поток чата `thread.json`, команды панели `control\`, у ограниченного чата — свои `inbox\`, `outbox\`, `images\`) и `router\status.json` |
+| `state\` | состояние моста: `state.json` (поток, `activeTurnId`, смещение Telegram `updateOffset` и чьё оно — `updateBotId`, признаки `authFailure`, `usageLimit` и `isolation`; у групп — `groupContext`, `ownedMessages`, `groupLoops`, `botPrivacy`; в «сессии на чат» — отложенный общий поток `shared` и `retiredThreadIds`), `seen-groups.json` (группы, где бот есть, но не разрешены, [ЧАТЫ.md](ЧАТЫ.md)), `chat-log\` (архив переписки), `schedule.json` и `schedule-locks\`, квитанции доставки, `inbox\`, `outbox\`, `usage\` (копия снимка расхода подписки для команды агента), `bridge.pid`, `stop.request`; в «сессии на чат» — `chats\<ключ>\` (поток чата `thread.json`, команды панели `control\`, у ограниченного чата — свои `inbox\`, `outbox\`, `images\`) и `router\status.json` |
 | `launch.log` | ошибки моста и причины отказа лаунчера |
 
 ### Файлы состояния
