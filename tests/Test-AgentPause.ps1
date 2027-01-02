@@ -37,6 +37,7 @@ $script:started = @()
 $script:intents = @()
 $script:lastPublishAt = Get-Date
 $script:latestRows = @()
+$script:supervisorProblems = @{}
 function Write-SupervisorLog([string]$Text) { }
 function New-PanelActionResult([bool]$Ok, [string]$Message, [int]$RefreshMs = 700) { return [pscustomobject]@{ Ok = $Ok; Message = $Message } }
 function Find-RowByKey([object[]]$Rows, [string]$Key) { return ($Rows | Where-Object { [string]$_.Key -eq $Key } | Select-Object -First 1) }
