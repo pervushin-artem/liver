@@ -225,7 +225,7 @@ jobs:
           npm ci --prefix desktop
           cd desktop && node node_modules/electron/install.js
       - name: Real window
-        run: tools/with-screen.sh node --import ./tests/helpers/sandbox.mjs --test --test-concurrency=1 --test-timeout=400000 tests/test-shell-window.mjs tests/test-shell-page.mjs tests/test-shell-tasks.mjs tests/test-shell-folder.mjs tests/test-shortcuts-window.mjs
+        run: tools/with-screen.sh node --import ./tests/helpers/sandbox.mjs --test --test-concurrency=1 --test-timeout=400000 tests/test-shell-window.mjs tests/test-shell-page.mjs tests/test-shell-tasks.mjs tests/test-shell-folder.mjs tests/test-shell-released.mjs tests/test-shortcuts-window.mjs
       # Тот же замер, что у Electron в release.yml. Только отчёт: числа сборку не валят.
       # Оба окна — на экране и одним и тем же путём: открыто, в трее, снова открыто.
       - name: Measure window (Electron and shell)

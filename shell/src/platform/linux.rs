@@ -1,5 +1,6 @@
 //! Linux: GTK 3 и WebKitGTK.
 
+use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Command;
 use std::{fs, process};
@@ -26,6 +27,8 @@ const NO_SANDBOX: &str = "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS";
 const SANDBOX_TOOLS: [&str; 2] = ["/usr/bin/bwrap", "/usr/bin/xdg-dbus-proxy"];
 /// С этих слов начинается причина, по которой песочницы нет: их ждёт console-core/window-shell.mjs.
 const UNGUARDED: &str = "no page sandbox";
+/// Сколько раз перечитать список детей, если потоки завершаются на ходу.
+const REREADS: usize = 5;
 
 /// Панель — текст и кнопки: рисовать их видеокартой незачем, а её библиотеки стоят в WebKitGTK
 /// больше памяти, чем сама страница. Настройкой страницы это поздно: окно уже их загрузило.
@@ -78,14 +81,30 @@ pub fn page_is_guarded() -> Result<(), String> {
     Ok(())
 }
 
-/// Дети этой программы: каждого помнит поток, который его запустил.
+/// Дети этой программы: каждого помнит поток, который его запустил. Поток завершился, пока список читали, — его детей
+/// помнит уже другой, возможно прочитанный: список читается снова, но не без конца.
 fn children() -> std::io::Result<Vec<String>> {
     let mut found = Vec::new();
-    for thread in fs::read_dir(format!("/proc/{}/task", process::id()))? {
-        let list = fs::read_to_string(thread?.path().join("children"))?;
-        found.extend(list.split_whitespace().map(str::to_owned));
+    for _ in 0..REREADS {
+        found.clear();
+        let mut whole = true;
+        for thread in fs::read_dir(format!("/proc/{}/task", process::id()))? {
+            match fs::read_to_string(thread?.path().join("children")) {
+                Ok(list) => found.extend(list.split_whitespace().map(str::to_owned)),
+                Err(error) if is_gone(&error) => whole = false,
+                Err(error) => return Err(error),
+            }
+        }
+        if whole {
+            break;
+        }
     }
     Ok(found)
+}
+
+/// Потока уже нет: файла нет или он открылся раньше, чем поток завершился (ESRCH).
+fn is_gone(error: &std::io::Error) -> bool {
+    error.kind() == ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
 }
 
 /// Невидимое окно здесь и так ничего не показывает.
@@ -191,4 +210,25 @@ pub fn confirm(title: &str, detail: &str, [ok, cancel]: [&str; 2]) -> bool {
     let answer = dialog.run();
     dialog.close();
     answer == gtk::ResponseType::Ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn children_are_found_while_threads_come_and_go() {
+        let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+        let busy = std::thread::spawn(|| {
+            for _ in 0..3000 {
+                std::thread::spawn(|| {}).join().unwrap();
+            }
+        });
+        while !busy.is_finished() {
+            assert!(children().unwrap().contains(&child.id().to_string()));
+        }
+        busy.join().unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
 }

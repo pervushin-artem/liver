@@ -167,8 +167,11 @@ test("установка: без сети не начинается, в конц
   const iss = read("install/package/windows.iss");
   const prepare = iss.slice(iss.indexOf("function PrepareToInstall"), iss.indexOf("procedure CurStepChanged"));
   assert.ok(prepare.indexOf("check-online.ps1") >= 0 && prepare.indexOf("check-online.ps1") < prepare.indexOf("--make-folder"), "сеть — до создания папки и раскладки");
+  // Отказ человека в окне UAC и всё остальное — разные слова; код — в журнале установки.
+  assert.match(prepare, /Log\('Liver\.exe --make-folder: ' \+ IntToStr\(Code\)/);
+  assert.match(prepare, /if Code = 1223 then Result := FmtMessage\(CustomMessage\('NoFolder'\), \[Dir\]\)\s+else Result := FmtMessage\(CustomMessage\('FolderFailed'\), \[Dir, IntToStr\(Code\)\]\);/);
   assert.match(prepare, /Result := CustomMessage\('NeedInternet'\);\s*exit;/);
-  for (const lang of ["en", "ru"]) assert.match(iss, new RegExp(`^${lang}\\.(NeedInternet|Updating|FinishLater)=`, "m"));
+  for (const lang of ["en", "ru"]) assert.match(iss, new RegExp(`^${lang}\\.(NeedInternet|NoFolder|FolderFailed|Updating|FinishLater)=`, "m"));
   const post = iss.slice(iss.indexOf("procedure CurStepChanged"));
   assert.ok(post.indexOf("'install.mjs'") < post.indexOf("'finish-install.mjs'"), "до последней правки — после install.mjs");
   // Сеть проверяет тот же git, что потом обновляет, с прокси системы (git его сам не берёт).

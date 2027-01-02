@@ -84,9 +84,13 @@ test("меню: значок, правая кнопка в четырёх вид
   assert.deepEqual(roles, [["selectAll"], ["copy", "-", "selectAll"], ["cut off", "copy off", "paste", "-", "selectAll"], ["cut", "copy", "paste", "-", "selectAll"]]);
   assert.ok(ui.appMenu[0].items.some((item) => item.id === "uninstall"));
   assert.ok(!shellUi({ t, uninstall: false, platform: "darwin" }).appMenu[0].items.some((item) => item.id === "uninstall"));
-  assert.deepEqual(ui.appMenu.at(-1), { label: "Window", items: [{ kind: "role", role: "minimize", label: "Minimize", enabled: true }, { kind: "role", role: "close", label: "Close Window", enabled: true }] });
-  for (const platform of ["win32", "linux"]) assert.equal(shellUi({ t, uninstall: false, platform }).appMenu, null);
-  const labels = [...ui.tray, ...ui.context.flat(), ...ui.appMenu.flatMap((column) => [column, ...column.items])].filter((item) => item.kind !== "separator").map((item) => item.label);
+  // Открытое окно 0.1.2 переживает обновление панели, а его список ролей закрытый: новые пункты — только отдельным полем.
+  const known = ["about", "hide", "hideOthers", "unhide", "quit", "undo", "redo", "cut", "copy", "paste", "selectAll"];
+  const sent = [ui.tray, ...ui.context, ...ui.appMenu.map((column) => column.items)].flat();
+  assert.deepEqual(sent.filter((item) => item.kind === "role" && !known.includes(item.role)), []);
+  assert.deepEqual(ui.windowMenu, { label: "Window", items: [{ kind: "role", role: "minimize", label: "Minimize", enabled: true }, { kind: "role", role: "close", label: "Close Window", enabled: true }] });
+  for (const platform of ["win32", "linux"]) { const { appMenu, windowMenu } = shellUi({ t, uninstall: false, platform }); assert.deepEqual([appMenu, windowMenu], [null, null]); }
+  const labels = [...ui.tray, ...ui.context.flat(), ...[...ui.appMenu, ui.windowMenu].flatMap((column) => [column, ...column.items])].filter((item) => item.kind !== "separator").map((item) => item.label);
   for (const label of labels) assert.ok(label && !label.startsWith("desktop."), `нет текста: ${label}`);
 });
 

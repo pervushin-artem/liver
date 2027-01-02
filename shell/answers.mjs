@@ -60,13 +60,15 @@ const menuItems = (template) => template.map((item) => (item.type === "separator
   : item.role ? { kind: "role", role: item.role, label: item.label, enabled: item.enabled !== false }
     : { kind: "action", id: item.click, label: item.label }));
 
+const menuRole = (t, role, label) => ({ kind: "role", role, label: t(`desktop.menu.${label}`), enabled: true });
+
 /**
  * Строка меню macOS. Electron подписывает роли сам; у своей оболочки подписи — из словаря.
  * null — у системы нет строки меню программы.
  */
 function appMenu(t, uninstall, platform) {
   if (!appMenuTemplate(platform, { t })) return null;
-  const role = (name, label) => ({ kind: "role", role: name, label: t(`desktop.menu.${label}`), enabled: true });
+  const role = (name, label) => menuRole(t, name, label);
   const separator = { kind: "separator" };
   return [
     { label: "Liver", items: [role("about", "about"), separator,
@@ -74,8 +76,13 @@ function appMenu(t, uninstall, platform) {
       role("hide", "hide"), role("hideOthers", "hide_others"), role("unhide", "show_all"), separator, role("quit", "quit")] },
     { label: t("desktop.menu.edit"), items: [role("undo", "undo"), role("redo", "redo"), separator,
       role("cut", "cut"), role("copy", "copy"), role("paste", "paste"), role("selectAll", "select_all")] },
-    { label: t("desktop.menu.window"), items: [role("minimize", "minimize"), role("close", "close")] },
   ];
+}
+
+/** Последний столбец той же строки. Не в appMenu: программа 0.1.2 этих ролей не знает и не приняла бы весь ответ. */
+function windowMenu(t, platform) {
+  if (!appMenuTemplate(platform, { t })) return null;
+  return { label: t("desktop.menu.window"), items: [menuRole(t, "minimize", "minimize"), menuRole(t, "close", "close")] };
 }
 
 const uninstallCommand = () => macUninstallCommand({ program, node: bundledNode(), exists: existsSync });
@@ -87,6 +94,7 @@ export function shellUi({ t = panelTranslator(), uninstall = Boolean(uninstallCo
     tooltip: t("desktop.tray.tooltip"),
     tray: menuItems(trayTemplate({ open: "open", reload: "reload", pause: "pause", quit: "quit" }, t)),
     appMenu: appMenu(t, uninstall, platform),
+    windowMenu: windowMenu(t, platform),
     context: [[false, false], [false, true], [true, false], [true, true]]
       .map(([isEditable, selected]) => menuItems(contextTemplate({ isEditable, selectionText: selected ? "x" : "" }, t))),
     dialog: { ok: t("desktop.dialog.ok"), cancel: t("desktop.dialog.cancel") },

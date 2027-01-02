@@ -32,11 +32,11 @@ const UNFINISHED = readFileSync(join(ROOT, "web-panel", "public", "unfinished.js
 const served = [];
 const note = (server) => server.prependListener("request", ({ method, url }) => served.push({ time: Date.now(), method, path: url.split("?")[0] }));
 
-/** Окно с папкой решений folder; events() — его отчёт, send — команда вторым запуском. */
-export function openWindow(folder, env, args = []) {
+/** Окно программы program с папкой решений folder; events() — его отчёт, send — команда вторым запуском. */
+export function openWindow(folder, env, args = [], program = SHELL) {
   const report = env.LIVER_TEST_REPORT;
   const run = (more = {}) => {
-    const child = spawn(SHELL, [folder, ...args], { env: { ...env, ...more }, windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(program, [folder, ...args], { env: { ...env, ...more }, windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
     child.stderr.on("data", (chunk) => process.stderr.write(`[shell] ${chunk}`));
     const exited = new Promise((done) => child.once("exit", (code, signal) => done(code ?? signal)));
     return { child, exited };

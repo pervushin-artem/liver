@@ -1,8 +1,11 @@
-//! Ответы Node (`host.mjs`) на вопросы оболочки. Непонятный ответ — ошибка разбора, а не догадка.
+//! Ответы Node (`host.mjs`) на вопросы оболочки. Непонятный ответ — ошибка разбора, а не догадка. Кроме пунктов меню:
+//! панель обновляется раньше программы, и из-за пункта, которого эта программа не знает, вход не отменяется.
 
+use std::ops::Deref;
 use std::path::PathBuf;
 
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::platform;
 
@@ -90,11 +93,13 @@ pub struct WatchPace {
 pub struct Ui {
     pub title: String,
     pub tooltip: String,
-    pub tray: Vec<Item>,
+    pub tray: Items,
     /// Строка меню; `None` — у системы её нет.
     pub app_menu: Option<Vec<MenuColumn>>,
+    /// Последний её столбец, «Окно». Отдельно: программа 0.1.2 его ролей не знает, а незнакомое поле пропускает.
+    pub window_menu: Option<MenuColumn>,
     /// Меню правой кнопки: номер — «правится» × 2 + «выделено» × 1.
-    pub context: [Vec<Item>; 4],
+    pub context: [Items; 4],
     pub dialog: DialogLabels,
     pub uninstall: Question,
     /// «Обновить окно», когда на странице есть незаконченное.
@@ -104,7 +109,31 @@ pub struct Ui {
 #[derive(Debug, Clone, Deserialize)]
 pub struct MenuColumn {
     pub label: String,
-    pub items: Vec<Item>,
+    pub items: Items,
+}
+
+/// Пункты меню; незнакомые этой программе пропущены.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(from = "Vec<Value>")]
+pub struct Items(Vec<Item>);
+
+impl From<Vec<Value>> for Items {
+    fn from(given: Vec<Value>) -> Self {
+        Self(
+            given
+                .into_iter()
+                .filter_map(|item| serde_json::from_value(item).ok())
+                .collect(),
+        )
+    }
+}
+
+impl Deref for Items {
+    type Target = [Item];
+
+    fn deref(&self) -> &[Item] {
+        &self.0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -178,7 +207,7 @@ mod tests {
 
     #[test]
     fn menu_items() {
-        let items: Vec<Item> =
+        let items: Items =
             serde_json::from_str(r#"[{"kind":"separator"},{"kind":"action","id":"open","label":"Open"},{"kind":"role","role":"selectAll","label":"All","enabled":true}]"#).unwrap();
         assert_eq!(items[0], Item::Separator);
         assert!(matches!(
@@ -189,5 +218,16 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn unknown_menu_items_are_skipped() {
+        let items: Items =
+            serde_json::from_str(r#"[{"kind":"role","role":"fly","label":"Fly","enabled":true},{"kind":"slider","label":"x"},7,{"kind":"action","id":"open","label":"Open"}]"#).unwrap();
+        let open = Item::Action {
+            id: "open".into(),
+            label: "Open".into(),
+        };
+        assert_eq!(*items, [open]);
     }
 }
