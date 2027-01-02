@@ -38,7 +38,7 @@ import { uptime } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { loadConfig } from "../console-core/config.mjs";
+import { loadConfig, registryOrNull } from "../console-core/config.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs"; // и не искать программы в текущей папке
 import { pidAlive, processInfoFromPs } from "../console-core/platform/processes.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
@@ -379,11 +379,13 @@ export async function stopEverything(env, log, saved, options = {}) {
  * не просил. Возвращает функцию, которая снимает появившиеся с этих пор, — каталоги ещё на прежнем месте.
  */
 async function rememberStopMarks(env, log) {
-  const { registryOrNull } = await import("../console-core/move-progress.mjs");
   const { clearStopped, stoppedAt } = await import("../console-core/operator-stop.mjs");
-  let agents = [];
-  try { agents = (registryOrNull(env)?.agents ?? []).map((agent) => ({ id: agent.id, stateDir: stateDirOrProblem(agent, env).stateDir })).filter((agent) => agent.stateDir && stoppedAt(agent) === null); }
-  catch (error) { log(`отметки «остановлен» не прочитаны: ${error.message}`); } // остановке это не помеха
+  const unmarked = (agent) => {
+    try { return stoppedAt(agent) === null; }
+    catch (error) { log(`${agent.id}: отметка «остановлен» не прочитана: ${error.message}`); return false; } // остановке это не помеха
+  };
+  const agents = (registryOrNull(env)?.agents ?? []).map((agent) => ({ id: agent.id, stateDir: stateDirOrProblem(agent, env).stateDir }))
+    .filter((agent) => agent.stateDir && unmarked(agent));
   return () => {
     for (const agent of agents) {
       try { clearStopped(agent); } catch (error) { log(`${agent.id}: отметка «остановлен» не снята: ${error.message}`); }
@@ -402,7 +404,6 @@ async function stopServiceAndPanel(env, log, saved, { stopPanel = true, progress
   saved.stoppedSecretaries = existsSync(legacy.secretary) ? readdirSync(legacy.secretary).filter((n) => existsSync(join(legacy.secretary, n, "operator-stop.json"))) : [];
   const status = readFleetStatus(env);
   const { agentTitle } = await import("../console-core/move-progress.mjs");
-  const { registryOrNull } = await import("../console-core/config.mjs");
   const title = agentTitle(registryOrNull(env));
   saved.before = status.agents.map(({ key, name, pid, state }) => ({ key, name: title(name), pid, state }));
   if (status.reason === "unreadable") throw new MoveError("service-unknown", {}, "снимок службы не читается: работает ли она — неизвестно");
