@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "id": "p",
+      "workDir": "{{root}}"
+    }
+  ],
+  "agents": [
+    {
+      "id": "rp",
+      "engine": "claude",
+      "project": "p",
+      "purpose": "parity",
+      "chatRouting": {
+        "mode": "per-chat"
+      }
+    },
+    {
+      "id": "ok",
+      "engine": "claude",
+      "project": "p",
+      "purpose": "parity",
+      "chatRouting": {
+        "mode": "per-chat"
+      }
+    },
+    {
+      "id": "cx",
+      "engine": "codex",
+      "project": "p",
+      "purpose": "parity",
+      "allowNoIsolation": true
+    }
+  ]
+}

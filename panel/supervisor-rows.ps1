@@ -244,8 +244,8 @@ function Get-CodexStatusRow($Bot, [int]$AgentIndex, $MemorySnapshot, $ChildIndex
     }
 }
 
-# Секретарь по своей лестнице; $Settings — его secretary.json или $null.
-function Get-SecretaryOwnLook($Bot, $Settings, [bool]$OperatorStopped) {
+# Секретарь по своей лестнице; $NoToken — в его secretary.json нет токена.
+function Get-SecretaryOwnLook($Bot, [bool]$NoToken, [bool]$OperatorStopped) {
     $process = Get-SecretaryProcess $bot.Dir
     # Все копии службы на этот каталог: две — дубль, а «Остановить» снимает обе.
     $copies = @(Find-SecretaryBridgeProcesses (Get-ProcessSnapshot).ById $bot.Dir)
@@ -254,17 +254,17 @@ function Get-SecretaryOwnLook($Bot, $Settings, [bool]$OperatorStopped) {
     # нет. Статус «на связи» намеренно не входит в список усыпляемых —
     # уснувший секретарь не услышит собеседника, а стоит он мало.
     if ($process) { $script:launchRequestedAt.Remove($bot.Dir) }
-    $launched = $script:launchRequestedAt[$bot.Dir]
-    # Неживой секретарь без отметки «в резерве» (operator-stop.json) — упал: он не спит
+    # В резерве (operator-stop.json) остаётся и без токена: запускать его никто не собирается — как rowState в
+    # ядре. Неживой секретарь без этой отметки — упал: он не спит
     # никогда. Такого поднимает сторож (Invoke-SecretaryWatch), а сдавшийся сторож
     # даёт «ПАДАЕТ». «Закрыт» у секретаря не бывает: упавший не должен выглядеть штатным.
     $state = $(if ($copies.Count -gt 1) { 'duplicate' }
         elseif ($process) { 'online' }
         elseif ($script:accessBlocked[('secretary:{0}' -f (Split-Path $bot.Dir -Leaf))]) { 'access-blocked' }
-        elseif (-not ([string]$settings.token).Trim()) { 'need-token' }   # служба без токена не встанет: поднимать нечего
-        elseif ($launched -and ((Get-Date) - $launched).TotalSeconds -lt $launchGraceSeconds) { 'starting' }
         elseif ($operatorStopped) { 'reserve' }
-        elseif (Test-SecretaryWatchGaveUp $script:secretaryWatch $bot.Dir) { 'crash-loop' }
+        elseif ($noToken) { 'need-token' }   # служба без токена не встанет: поднимать нечего
+        elseif (Test-AgentRising $bot.Dir) { 'starting' }
+        elseif (Test-RaiseGaveUp $script:secretaryWatch $bot.Dir) { 'crash-loop' }
         else { 'crashed' })
     return New-AgentLook @{
         State = $state; Args = @(if ($state -eq 'duplicate') { $copies.Count }); Process = $process; Channel = [bool]$process
@@ -275,12 +275,14 @@ function Get-SecretaryOwnLook($Bot, $Settings, [bool]$OperatorStopped) {
 # Строка секретаря.
 function Get-SecretaryStatusRow($Bot, [int]$AgentIndex) {
     $key = 'secretary:{0}' -f (Split-Path $bot.Dir -Leaf)
-    $operatorStopped = Test-SecretaryOperatorStop $bot.Dir
+    $operatorStopped = Test-AgentOperatorStop $bot.Dir
     $settings = $null
-    try { $settings = Get-Content -LiteralPath (Join-Path $bot.Dir 'secretary.json') -Raw -Encoding UTF8 | ConvertFrom-Json }
-    catch { $settings = $null }   # не читается — ни токена, ни режима: «нужен токен», как hasToken в ядре
+    $settingsPath = Join-Path $bot.Dir 'secretary.json'
+    try { $settings = Get-Content -LiteralPath $settingsPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json }
+    catch { $settings = $null }   # занят или пишется прямо сейчас — это не «токена нет», как hasToken в ядре
+    $noToken = $(if ($settings) { -not ([string]$settings.token).Trim() } else { -not (Test-Path -LiteralPath $settingsPath) })
     $look = Get-NodeLook $key 'secretary' $bot.Dir
-    if (-not $look) { $look = Get-SecretaryOwnLook $Bot $settings $operatorStopped }
+    if (-not $look) { $look = Get-SecretaryOwnLook $Bot $noToken $operatorStopped }
     $process = $look.Process
     $state = $look.State
     $status = Get-AgentStateLabel $state $look.Args

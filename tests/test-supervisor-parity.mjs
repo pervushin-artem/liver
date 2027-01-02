@@ -36,12 +36,13 @@ import { readJsonRequired } from "../console-core/fsutil.mjs";
 import { sharedStatus, statusFile } from "../console-core/launch-claude-shared.mjs";
 import { BACKOFF_MINUTES, MAX_RESTARTS, WINDOW_MINUTES } from "../console-core/service/restart-policy.mjs";
 import { createService, realTimers } from "../console-core/service/service.mjs";
-import { activityOf, claimedPid, isolationBlocked, isolationSelfCheckFailed, listFleet, pathEngineOf, pendingWork } from "../console-core/service/fleet.mjs";
+import { activityOf, claimedPid, isolationBlocked, isolationSelfCheckFailed, listFleet, pathEngineOf } from "../console-core/service/fleet.mjs";
+import { wakingWork } from "../console-core/service/agent-work.mjs";
 import { CONFIRM_MS } from "../console-core/service/lock-watch.mjs";
 import { createAgentProcesses } from "../console-core/service/agent-process.mjs";
 import { createDecisions } from "../console-core/service/decisions.mjs";
 import { planRestarts, planStartup, rowState } from "../console-core/service/supervise-plan.mjs";
-import { pendingWorkAnswers } from "../console-core/service/pending-work.mjs";
+import { workAnswers } from "../console-core/service/pending-work.mjs";
 import { HELPER_QUIET_MS } from "../console-core/session-helpers.mjs";
 import { FAIL_GRACE_MS, FLOOD_MS, IDLE_MS, MAX_PROBES, PROBE_MS, PROBE_TIMEOUT_MS } from "../console-core/service/sleep.mjs";
 import { SUPERVISOR_POLICY } from "../console-core/supervisor-policy.mjs";
@@ -80,7 +81,7 @@ function copyTree(from, to, context, take, base = "") {
  * каталог консоли: служба после неё должна застать набор как есть и опознать агента сама.
  */
 function ladderRows({ env, now, fleet, facts, processes }) {
-  const { readDecisions, isWanted } = createDecisions({ wantedFile: join(env.AGENT_CONSOLE_HOME, "service.json"), now: () => now, watch: null });
+  const { readDecisions, isWanted } = createDecisions({ wantedFile: join(env.AGENT_CONSOLE_HOME, "service.json"), now: () => now, watch: null, log: () => {} });
   const own = { ...env, AGENT_CONSOLE_HOME: join(dirname(env.AGENT_CONSOLE_HOME), "ladder-home") };
   const { pidOf } = createAgentProcesses({ env: own, processes, claimed: claimedPid, log: () => {}, now: () => now, stopMs: 0, pause: async () => {}, reap: () => null });
   const agents = fleet();
@@ -93,7 +94,7 @@ function ladderRows({ env, now, fleet, facts, processes }) {
       kind: agent.kind, enabled: agent.enabled, unsupported: agent.unsupported,
       accessBlocked: facts(agent).accessBlocked === true, isolationBlocked: isolationBlocked(agent, { env }) || isolationSelfCheckFailed(agent),
       tokenReady: facts(agent).token === true, wanted: isWanted(agent, decisions.wanted), busy: false, paused: false,
-      sleeping: decisions.sleeping.has(agent.key), sleepEnabled: decisions.sleepEnabled, pendingWork: pendingWork(agent, { env, now }), probe: "sleep", quitting: false,
+      sleeping: decisions.sleeping.has(agent.key), sleepEnabled: decisions.sleepEnabled, pendingWork: ["work", "due"].includes(wakingWork(agent, { env, now })), probe: "sleep", quitting: false,
     });
     return { agent, pid, state };
   });
@@ -132,16 +133,19 @@ test("числа служб — из console-core/supervisor-policy.json", () =>
 });
 
 // Супервизор Windows спрашивает принятую работу этой командой (Get-AgentsPendingWork).
-test("pending-work.mjs: без аргументов — «работа есть», пустой каталог — нет, об агентах сразу — ответ каждому", () => {
-  assert.deepEqual(pendingWorkAnswers([]), [true], "лучше не усыпить");
+test("pending-work.mjs: без агентов — «не прочиталось» (не усыплять и не будить), пустой каталог — нет, об агентах сразу — ответ каждому", () => {
+  assert.deepEqual([workAnswers("sleep"), workAnswers("wake")], [[true], ["unknown"]]);
+  assert.throws(() => workAnswers("claude", ["a", "b"]), "вопрос не назван");
   const dir = mkdtempSync(join(tmpdir(), "pending-"));
   try {
     const env = { AGENT_CONSOLE_HOME: join(dir, "home") };
-    assert.deepEqual(pendingWorkAnswers(["claude", "a", join(dir, "a")], env), [false]);
+    const a = ["claude", "a", join(dir, "a")];
+    assert.deepEqual([workAnswers("sleep", a, env), workAnswers("wake", a, env)], [[false], ["none"]]);
     mkdirSync(join(dir, "a", "chats", "dm-1", "queue"), { recursive: true });
     writeFileSync(join(dir, "a", "chats", "dm-1", "queue", "20261229120000.json"), "{}");
-    assert.deepEqual(pendingWorkAnswers(["claude", "a", join(dir, "a")], env), [true], "сообщение в очереди чата");
-    assert.deepEqual(pendingWorkAnswers(["claude", "b", join(dir, "b"), "claude", "a", join(dir, "a"), "codex", "c"], env), [false, true, true], "по порядку; неполная тройка — «есть»");
+    assert.deepEqual([workAnswers("sleep", a, env), workAnswers("wake", a, env)], [[true], ["work"]], "сообщение в очереди чата");
+    const three = ["claude", "b", join(dir, "b"), ...a, "codex", "c"];
+    assert.deepEqual([workAnswers("sleep", three, env), workAnswers("wake", three, env)], [[false, true, true], ["none", "work", "unknown"]], "по порядку; неполная тройка — «не прочиталось»");
   } finally { removeTestDir(dir); }
 });
 

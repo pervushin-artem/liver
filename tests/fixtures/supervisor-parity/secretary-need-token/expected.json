@@ -7,7 +7,7 @@
     },
     {
       "key": "secretary:spare",
-      "state": "need-token",
+      "state": "reserve",
       "pid": 0
     }
   ]

@@ -31,6 +31,8 @@ test("rowState: ступени лестницы по порядку", () => {
     [down({ tokenReady: false, wanted: false }), "need-token"],
     [down({ wanted: false }), "closed"],
     [down({ wanted: false, kind: "secretary" }), "reserve"],
+    [down({ wanted: false, kind: "secretary", tokenReady: false }), "reserve"],
+    [down({ kind: "secretary", tokenReady: false }), "need-token"],
     [down({ unsupported: true }), "closed"],
     [down({ busy: true, sleeping: true }), "starting"],
     [down({ paused: true, sleeping: true }), "sleeping"],

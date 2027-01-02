@@ -71,7 +71,7 @@ function Stop-PauseResumeOf([object[]]$Rows) {
     foreach ($row in $held) {
         if (@($answer.dismissed) -notcontains [string]$row.Key) { continue }
         $names += [string]$row.Бот
-        Set-SecretaryOperatorIntent $row $true   # порция отметку сняла: без неё его поднял бы сторож
+        Set-AgentOperatorIntent $row $true   # порция отметку сняла: без неё его поднял бы сторож
         if ($starting -contains [string]$row.Key -and -not ((Test-RowOccupied $row) -and @(Get-RowStopTargets $row).Count -gt 0)) { $script:pauseLateStops[[string]$row.Key] = (Get-Date).AddMinutes(2) }
     }
     if ($names.Count -gt 0) { Write-SupervisorLog ('пауза агентов: подъём отменён владельцем: {0}' -f ($names -join ', ')) }
@@ -168,7 +168,7 @@ function Invoke-AgentPause([string]$Value, [object[]]$Rows) {
     Write-SupervisorLog ('пауза агентов: останавливаю {0}' -f $alive.Count)
     $failed = @()
     if ($alive.Count -gt 0) {
-        $result = Stop-AgentRowsBounded $alive -OnProgress {
+        $result = Stop-AgentRowsBounded $alive -ByPause -OnProgress {
             param($Done, $Total, $Waiting)
             if (((Get-Date) - $script:lastPublishAt).TotalSeconds -lt 2) { return }
             Publish-PanelStatus $script:latestRows (Get-PanelText 'pause.notice.stopping' @{ done = $Done; total = $Total })
@@ -241,7 +241,7 @@ function Invoke-AgentPauseTick([object[]]$Rows) {
             $late = @($Rows | Where-Object { -not $_.Problem -and (Test-RowOccupied $_) -and ($early -or $listed -contains [string]$_.Key) })
             if ($late.Count -gt 0) {
                 Write-SupervisorLog ('пауза агентов: поднялись во время остановки, останавливаю: {0}' -f (@($late | ForEach-Object { $_.Бот }) -join ', '))
-                $null = Stop-AgentRowsBounded $late
+                $null = Stop-AgentRowsBounded $late -ByPause
             }
         }
         # Отметить остановленных: им в чат уйдёт «на паузе». Остановленный только что ($late)
@@ -275,7 +275,7 @@ function Invoke-AgentPauseTick([object[]]$Rows) {
         $row = Find-RowByKey $Rows ([string]$item.key)
         if (-not $row) { $null = Invoke-PauseCli 'failed' @{ key = [string]$item.key }; continue }
         try {
-            Set-SecretaryOperatorIntent $row $false
+            Set-AgentOperatorIntent $row $false
             if (-not (Test-RowAlive $row)) { Start-AgentFromRow $row -Unattended }
             $started += [string]$row.Бот
         }

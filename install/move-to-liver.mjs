@@ -367,8 +367,31 @@ export function refuseLiveUnderTest(env, what) {
  * progress({ done, total, waiting }) — пока служба останавливает агентов: сколько
  * остановилось и кого ещё ждём (по именам). Сбой — MoveError с кодом.
  */
-export async function stopEverything(env, log, saved, { stopPanel = true, progress = () => {}, quitWaitMs = QUIT_WAIT_MS, exitWaitMs = SUPERVISOR_EXIT_WAIT_MS, isAlive = pidAlive, stepMs = 500, settleMs = 3000 } = {}) {
+export async function stopEverything(env, log, saved, options = {}) {
   refuseLiveUnderTest(env, "остановка службы");
+  const restoreMarks = await rememberStopMarks(env, log);
+  // Сбой остановки — тоже: часть агентов служба уже успела отметить.
+  try { await stopServiceAndPanel(env, log, saved, options); } finally { restoreMarks(); }
+}
+
+/**
+ * Отметки «остановлен человеком» у агентов Claude и Codex: остановку для переезда или удаления человек о них
+ * не просил. Возвращает функцию, которая снимает появившиеся с этих пор, — каталоги ещё на прежнем месте.
+ */
+async function rememberStopMarks(env, log) {
+  const { listFleet } = await import("../console-core/service/fleet.mjs");
+  const { clearStopped, stoppedAt } = await import("../console-core/service/operator-stop.mjs");
+  let agents = [];
+  try { agents = listFleet({ env, consoles: () => true }).filter((agent) => agent.kind !== "secretary" && !agent.problem && stoppedAt(agent) === null); }
+  catch (error) { log(`отметки «остановлен» не прочитаны: ${error.message}`); } // остановке это не помеха
+  return () => {
+    for (const agent of agents) {
+      try { clearStopped(agent); } catch (error) { log(`${agent.key}: отметка «остановлен» не снята: ${error.message}`); }
+    }
+  };
+}
+
+async function stopServiceAndPanel(env, log, saved, { stopPanel = true, progress = () => {}, quitWaitMs = QUIT_WAIT_MS, exitWaitMs = SUPERVISOR_EXIT_WAIT_MS, isAlive = pidAlive, stepMs = 500, settleMs = 3000 }) {
   const { commandsDir, enqueueCommand, readCommandResult, readFleetStatus } = await import("../console-core/agent-status.mjs");
   const { stopDaemon } = await import("../console-core/timers.mjs");
   // Нынешние места (до переезда данных — прежние, после — Liver).

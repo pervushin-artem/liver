@@ -39,6 +39,25 @@ function Start-ScrubbedProcess([string]$FileName, [string]$Arguments, [switch]$N
     return [Diagnostics.Process]::Start($startInfo)
 }
 
+# Короткий вопрос ядру: строки вывода node. Ничего — не запустился, вышел с ошибкой или не уложился в срок (тогда
+# снят): цикл супервизора не ждёт зависшего. Что значит «не ответило», решает вызывающий.
+function Invoke-NodeLines([string[]]$Arguments, [int]$TimeoutSeconds = 10) {
+    $node = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $node) { return }
+    $process = $null
+    try {
+        $process = Start-ScrubbedProcess $node.Source (@($Arguments | ForEach-Object { ConvertTo-CommandLineArgument $_ }) -join ' ') -NoWindow -Piped
+        $process.StandardInput.Close()
+        $output = $process.StandardOutput.ReadToEndAsync()
+        $null = $process.StandardError.ReadToEndAsync()   # не читать — вопрос встал бы на полном канале
+        if (-not $process.WaitForExit($TimeoutSeconds * 1000)) { $process.Kill(); return }
+        if ($process.ExitCode -ne 0 -or -not $output.Wait(2000)) { return }
+        return @($output.Result -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    }
+    catch { return }   # не запустился или вышел, пока его снимали
+    finally { if ($process) { $process.Dispose() } }
+}
+
 # Аргумент для командной строки Windows (правила CommandLineToArgvW): в кавычках обратные
 # косые перед кавычкой и в конце удваиваются — иначе `"C:\x y\"` съел бы закрывающую кавычку
 # и склеился со следующим аргументом.
@@ -306,7 +325,14 @@ function Wait-AgentLockFree($Row, [switch]$Unattended) {
     return $(if (Test-AgentInstanceLockHeld $dir) { $locked } else { '' })
 }
 
-# -Unattended — запускает не человек, а сон, расписание, таймер, сторож или подъём после паузы.
+# Запуск уже отдан и ещё идёт: процесса не видно, но второй лаунчер был бы лишним. Отметку снимает проход
+# строк, увидевший процесс.
+function Test-AgentRising([string]$Dir, [datetime]$Now = (Get-Date)) {
+    $launched = $script:launchRequestedAt[$Dir]
+    return [bool]($launched -and ($Now - $launched).TotalSeconds -lt $launchGraceSeconds)
+}
+
+# -Unattended — запускает не человек, а сон, принятая работа, расписание, таймер, сторож или подъём после паузы.
 function Start-AgentFromRow($Row, [switch]$Unattended) {
     if ($Row.Problem) { throw ([string]$Row.Problem) }
     if ($Row.Disabled) { throw (Get-PanelText 'ps.start.disabled' @{ bot = $Row.Бот }) }
@@ -319,12 +345,16 @@ function Start-AgentFromRow($Row, [switch]$Unattended) {
     if (-not (Test-Path -LiteralPath $Row.Launcher)) {
         throw (Get-PanelText 'ps.start.no_launcher' @{ path = $Row.Launcher })
     }
+    # Поводы у автоматов разные (сообщение, таймер, расписание, работа на диске), а строка у них — прошлого
+    # прохода: второй повод, пришедший, пока лаунчер ещё не взял замок, открыл бы второй.
+    if ($Unattended -and (Test-AgentRising ([string]$Row.Dir))) { throw (New-AgentLockedError (Get-PanelText 'ps.start.rising' @{ bot = $Row.Бот })) }
     # Новое решение запустить отменяет прежнее «остановить, если встанет» (agent-pause.ps1).
     if ($script:pauseLateStops) { $script:pauseLateStops.Remove([string]$Row.Key) }
     # Замок держит лаунчер живого экземпляра — кто бы его ни поднял. Лаунчер и
     # сам откажется от второго, но вкладка-пустышка оператору ни к чему.
     $refusal = Wait-AgentLockFree $Row -Unattended:$Unattended
     if ($refusal) { throw (New-AgentLockedError $refusal) }
+    Clear-AgentOperatorStop ([string]$Row.Dir)   # любой подъём отменяет «остановлен человеком» (operator-stop.ps1)
     $script:launchRequestedAt[[string]$Row.Dir] = Get-Date
     if ($Row.Kind -eq 'secretary') { Start-SecretaryHidden ([string]$Row.Dir); return }
     Start-AgentTabs -Tabs @([pscustomobject]@{

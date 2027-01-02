@@ -35,7 +35,8 @@ function Clear-SupervisorProblem { }
 $script:calls = @()
 $script:exitOnRequest = @{}
 $script:stubborn = @{}
-function Set-SecretaryOperatorIntent($Row, [bool]$Stopped) { }
+$script:intents = @()
+function Set-AgentOperatorIntent($Row, [bool]$Stopped) { $script:intents += [string]$Row.Бот }
 function Stop-AgentFromRow($Row, [switch]$Drain, [switch]$NoWait, [switch]$Kill) {
     $script:calls += ('{0}:{1}' -f $Row.Бот, $(if ($Kill) { 'kill' } elseif ($NoWait) { 'ask' } else { 'stop' }))
     if ($script:stubborn[$Row.Бот]) { return }
@@ -70,6 +71,11 @@ try {
     $text = Format-StopRowsResult $result
     Assert-True 'текст ответа: кто остановлен, кто нет и почему' ($text -match 'Остановлены: Один, Два' -and $text -match 'Не остановились: Упрямый \(процесс \d+ не завершился\)') $text
     Assert-True 'все остановлены — «Остановил N.»' ((Format-StopRowsResult ([pscustomobject]@{ Stopped = @('a', 'b'); Failed = @() })) -eq 'Остановил 2.')
+
+    Assert-True 'остановка человеком отмечена у каждого' (($script:intents -join ',') -eq 'Один,Два,Три,Четыре,Пять,Разработчик,Упрямый') ($script:intents -join ',')
+    $script:intents = @()
+    $null = Stop-AgentRowsBounded @($rows[0], $rows[2], $rows[4]) -GraceSeconds 1 -VerifySeconds 1 -ByPause
+    Assert-True 'паузой — только у секретаря: остальных она поднимет сама' (($script:intents -join ',') -eq 'Три') ($script:intents -join ',')
 
     Write-Host 'Метка переезда (та же, что у console-core/panel-stop-mark.mjs):' -ForegroundColor Cyan
     $home2 = Join-Path ([IO.Path]::GetTempPath()) ('agent-quit-' + [guid]::NewGuid().ToString('N'))

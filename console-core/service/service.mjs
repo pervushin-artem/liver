@@ -13,8 +13,8 @@
 //   поднимают только правила перезапуска: иначе таймер обходил бы «падает раз за разом».
 // - Сон (sleep.mjs): простаивающего агента служба мягко останавливает, а поднимает на
 //   сообщение, к сроку задания и по команде. Кто спит, хранится на диске: сон переживает
-//   перезапуск службы. Остановленный кнопкой агент Claude или Codex тоже спит (как на
-//   Windows): проснётся на новое сообщение. При выключенном сне спящий — «закрыт».
+//   перезапуск службы. Остановленный кнопкой агент Claude или Codex тоже спит, а принятая
+//   до остановки работа его не поднимает (operator-stop.mjs). При выключенном сне спящий — «закрыт».
 // - Будильник при сбое API будит агента общего режима в его лаунчере; служба показывает
 //   «СБОЙ API 2/3» и сообщает владельцу о каждой попытке.
 // - Долговечное расписание (durable-schedule.mjs): задания, которые агент Claude поставил
@@ -49,10 +49,11 @@ import { apiBaseFromEnv } from "../telegram-api.mjs";
 import { assertWired } from "../wiring.mjs";
 import { createAgentActions } from "./agent-actions.mjs";
 import { createAgentProcesses } from "./agent-process.mjs";
+import { pendingWork, wakingWork } from "./agent-work.mjs";
 import { createCommands } from "./commands.mjs";
 import { createDecisions } from "./decisions.mjs";
 import { createDueWork } from "./due-work.mjs";
-import { activityOf, botToken, claimedPid, hasToken, isolationSelfCheckFailed, listFleet, pendingWork, registryProblem } from "./fleet.mjs";
+import { activityOf, botToken, claimedPid, hasToken, isolationSelfCheckFailed, listFleet, registryProblem } from "./fleet.mjs";
 import { createLockWatch } from "./lock-watch.mjs";
 import { createNoticeLine } from "./notice.mjs";
 import { createServicePause } from "./pause.mjs";
@@ -75,6 +76,7 @@ export function createService({
   tokenReady = (agent) => hasToken(agent, { env }), barriers = createStartBarriers({ env }), blocked = barriers.access, unisolated = barriers.isolation, selfCheckFailed = (agent) => isolationSelfCheckFailed(agent), claimed = (agent) => claimedPid(agent),
   typeInto = (name, text) => createConsoles().type(name, text), stopMs = STOP_MS, stopLimitMs = stopMs + 15_000, timers = realTimers, models = realModels,
   activity = (agent, pid) => activityOf(agent, pid, { now: now() }), pending = (agent) => pendingWork(agent, { env, now: now() }),
+  waking = (agent) => wakingWork(agent, { env, now: now() }),
   memory = processMemoryMb, background = hasBackgroundWork, probe = (token) => pendingUpdates(token, { base: apiBaseFromEnv(env) }), token = (agent) => botToken(agent, { env }),
   pause = (ms) => new Promise((done) => setTimeout(done, ms)),
   transcriptOf = (agent) => sharedTranscriptPath(agent.stateDir, claudeProjectsRoot(env)), scheduleTimeZone,
@@ -109,15 +111,15 @@ export function createService({
   // Модуль берёт из service значения сразу, функции других модулей — при вызове (wiring.mjs).
   const service = {
     env, processes, fleet, now, log, tokenReady, blocked, unisolated, selfCheckFailed, typeInto, stopLimitMs, timers, models,
-    activity, pending, memory, background, token, transcriptOf, scheduleTimeZone, codeChanged, registry,
+    activity, pending, waking, memory, background, token, transcriptOf, scheduleTimeZone, codeChanged, registry,
     run, restarts, busy, watch, exclusive, noticeLine, notify, logText, problems, locks,
-    ...createDecisions({ wantedFile: join(consoleHome(env), "service.json"), now, watch }),
+    ...createDecisions({ wantedFile: join(consoleHome(env), "service.json"), now, watch, log }),
     ...createAgentProcesses({ env, processes, claimed, log, now, stopMs, pause, reap }),
   };
   const { pidOf } = service;
   const { stopAll, raiseForPause } = Object.assign(service, createAgentActions(service));
   // Пауза агентов (pause.mjs): останавливает как «Остановить всех», поднимает как «Запустить».
-  const servicePause = service.servicePause = createServicePause({ env, now, log, notify, stopAll: (keys) => stopAll(fleet().filter((a) => !a.problem && (!keys || keys.has(a.key)))),
+  const servicePause = service.servicePause = createServicePause({ env, now, log, notify, stopAll: (keys) => stopAll(fleet().filter((a) => !a.problem && (!keys || keys.has(a.key))), [], { byOwner: false }),
     start: (agent, due) => exclusive(agent, () => (due() ? raiseForPause(agent) : null)), release: (agent) => { if (agent.kind === "secretary") service.setWanted(agent, true); }, agentOf: (key) => fleet().find((a) => a.key === key && !a.problem), ...pauseDeps });
   for (const create of [createSupervise, createDueWork, createCommands, createSnapshot]) Object.assign(service, create(service));
   assertWired(service, "служба");

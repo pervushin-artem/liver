@@ -48,7 +48,7 @@ function Get-BackgroundWorkProcesses([int]$ProcessId, [hashtable]$Table) {
     if ($ProcessId -eq 202) { return @([pscustomobject]@{ Name = 'python.exe'; CommandLine = 'python render.py' }) }
     return @()
 }
-function Stop-AgentRowsBounded([object[]]$Rows, [scriptblock]$OnProgress) {
+function Stop-AgentRowsBounded([object[]]$Rows, [scriptblock]$OnProgress, [switch]$ByPause) {
     foreach ($row in $Rows) { $script:stopped += [string]$row.Key; $script:alive.Remove([string]$row.Key) }
     return [pscustomobject]@{ Stopped = @($Rows | ForEach-Object { $_.Бот }); Failed = @() }
 }
@@ -63,7 +63,7 @@ function Start-AgentFromRow($Row) {
 }
 # Лаунчер, державший замок, ушёл сразу после отказа: второй взгляд на замок сказал бы «свободен».
 function Test-AgentInstanceLockHeld([string]$StateDir) { return $false }
-function Set-SecretaryOperatorIntent($Row, [bool]$Stopped) { if ($Row.Kind -eq 'secretary') { $script:intents += ('{0}:{1}' -f $Row.Key, $Stopped) } }
+function Set-AgentOperatorIntent($Row, [bool]$Stopped) { if ($Row.Kind -eq 'secretary') { $script:intents += ('{0}:{1}' -f $Row.Key, $Stopped) } }
 function Publish-PanelStatus { }
 $script:deafSince = @{}
 function Get-AgentStatusRows {
@@ -246,17 +246,13 @@ try {
     Assert-True 'клавиша консоли без значения — включить' ((Invoke-AgentPause '' @()).Ok -and (Test-FleetPaused))
     Assert-True 'та же клавиша снова — снять' ((Invoke-AgentPause '' @()).Ok -and -not (Test-FleetPaused))
 
-    Write-Host 'Супервизор: на паузе не будит ни одна подсистема:' -ForegroundColor Cyan
+    Write-Host 'Супервизор: на паузе не будит ни одна подсистема (дела тика — Test-AgentLifecycle.ps1):' -ForegroundColor Cyan
     $text = Get-SupervisorText (Split-Path $panelDir -Parent)
     foreach ($guard in @(
-            @('сон', 'if (-not (Test-FleetPaused)) { $sleepNotice = Update-AgentSleep (Select-RowsNotHeldByPause $activeRows)'),
             @('будильник сбоя API', "if (Test-FleetPaused) { '' } else { Invoke-AgentAutoWake"),
             @('сторож секретарей', "if (Test-FleetPaused) { '' } else { Invoke-SecretaryWatch (Select-RowsNotHeldByPause `$newRows)"),
             @('просьбы таймеров', "Where-Object { `$_.Kind -ne 'start' -or -not (Test-PauseHoldsAgent ([string]`$_.Row.Key) -OrStarting) }"),
-            @('сбор расписания', '$script:scheduleNextSweep -and -not (Test-FleetPaused)'),
-            @('доставка расписания', 'if (-not (Test-FleetPaused)) { $deliveryNotice = Invoke-ScheduleDelivery'),
             @('доставка расписания посреди подъёма', 'if (Test-PauseHoldsAgent ([string]$row.Key) -OrStarting) { continue }'),
-            @('сервер моделей', '$script:modelServerNextEnsure -and -not (Test-FleetPaused)'),
             @('старт супервизора', '$startupCandidates | Where-Object { -not (Test-PauseHoldsAgent $_.Key) }'),
             @('«Остановить»', '$lifted = @(Stop-PauseResumeOf @($Row))'),
             @('«Остановить всех»', '$lifted = @(Stop-PauseResumeOf $Rows)'),

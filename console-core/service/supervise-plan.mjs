@@ -25,8 +25,8 @@ const clock = (ms) => new Date(ms).toTimeString().slice(0, 5);
  *   lockHeld (процесса не нашли, а замок экземпляра держат — lock-watch.mjs),
  *   kind, enabled, unsupported, accessBlocked, isolationBlocked (нет изоляции или самопроверка
  *   моста не прошла), tokenReady, wanted (решено держать запущенным), busy (идёт команда или
- *   подъём), paused (его держит пауза агентов), sleeping, sleepEnabled, pendingWork (принятая работа на
- *   диске), probe (проба Telegram спящего: "wake" | "sleep" | "failed"), quitting (служба выходит).
+ *   подъём), paused (его держит пауза агентов), sleeping, sleepEnabled, pendingWork (его ждёт работа
+ *   на диске, ради которой поднимают, — agent-work.mjs), probe (проба Telegram спящего: "wake" | "sleep" | "failed"), quitting (служба выходит).
  * Поля читаются по порядку ступеней и только нужные: служба передаёт их геттерами, чтобы диск
  * и Telegram спрашивались ровно там, где ступень до них дошла.
  * @returns {{state: string, wake?: "work"|"message"}} state "down" — лежит и должен работать:
@@ -44,8 +44,10 @@ export function rowState(facts) {
   // не прошла — подъёмы по кругу ничего не дадут; «запустить» человеком её повторит.
   if (facts.accessBlocked) return { state: "access-blocked" };
   if (facts.isolationBlocked) return { state: "isolation-blocked" };
+  // Секретарь в резерве остаётся в резерве и без токена: запускать его никто не собирается.
+  if (facts.kind === "secretary" && !facts.wanted) return { state: "reserve" };
   if (!facts.tokenReady) return { state: "need-token" };
-  if (!facts.wanted || facts.unsupported) return { state: facts.kind === "secretary" ? "reserve" : "closed" };
+  if (!facts.wanted || facts.unsupported) return { state: "closed" };
   if (facts.busy) return { state: "starting" };
   // Пауза агентов: лежащих не будит ни сообщение, ни правила перезапуска.
   if (facts.paused) return { state: facts.sleeping && facts.sleepEnabled ? "sleeping" : "closed" };

@@ -41,7 +41,8 @@ function Stop-SupervisorShadow {
     Invoke-ShadowSafely 'stop' { Stop-ShadowPart '' (Get-Date); Save-ShadowReport (Get-Date) -Force }
 }
 
-# Супервизор усыпил ('sleep') или поднял упавшего ('restart').
+# Супервизор усыпил ('sleep'), поднял упавшего или лежащего с работой ('restart'); человек решил, и счёт подъёмов
+# начат заново ('reset').
 function Add-ShadowDone($What, $Key, $At) {
     Invoke-ShadowSafely 'done' {
         if (-not $script:shadow.Process) { return }
@@ -243,8 +244,7 @@ function Get-ShadowFacts([object[]]$Rows, [datetime]$Now, [switch]$Ahead) {
     foreach ($row in $Rows) {
         if (([int]$row.ProcessId -gt 0 -and -not $Ahead) -or $row.Problem) { continue }
         $fact = [ordered]@{}
-        $launched = $script:launchRequestedAt[[string]$row.Dir]
-        if ($launched -and ($Now - $launched).TotalSeconds -lt $launchGraceSeconds) { $fact.launching = $true }
+        if (Test-AgentRising ([string]$row.Dir) $Now) { $fact.launching = $true }
         if ($script:probeFailed[[string]$row.Dir]) { $fact.probeFailed = $true }
         if ([string]$row.StateCode -eq 'manual') { $fact.manual = $true }
         if ($paused -and (Test-PauseHoldsAgent ([string]$row.Key))) { $fact.paused = $true }
@@ -252,6 +252,12 @@ function Get-ShadowFacts([object[]]$Rows, [datetime]$Now, [switch]$Ahead) {
         if ($fact.Count) { $facts[[string]$row.Key] = $fact }
     }
     return $facts
+}
+
+# Память подъёмов агента: у секретаря — сторожа, у остальных — подъёма ради принятой работы.
+function Get-ShadowRaises($Row) {
+    if ($Row.Kind -eq 'secretary') { return $script:secretaryWatch[[string]$Row.Dir] }
+    return $(if ($script:pendingWake) { $script:pendingWake.Tried[[string]$Row.Dir] })
 }
 
 # Память отсчётов — новому решателю: иначе после его перезапуска сроки разошлись бы сами собой.
@@ -263,7 +269,7 @@ function Get-ShadowMemory([object[]]$Rows) {
         $known = [ordered]@{}
         if ($script:sleepState.IdleSince[$dir]) { $known.idleSince = ConvertTo-ShadowMs $script:sleepState.IdleSince[$dir]; $known.startedAt = ConvertTo-ShadowMs $row.ProcessStartedAt }
         if ($script:channelLostAt[$dir]) { $known.lostSince = ConvertTo-ShadowMs $script:channelLostAt[$dir] }
-        $entry = $(if ($row.Kind -eq 'secretary') { $script:secretaryWatch[$dir] })
+        $entry = Get-ShadowRaises $row
         if ($entry) {
             $known.restart = [ordered]@{ downSince = (ConvertTo-ShadowMs $entry.DownSince); attempts = @($entry.Restarts | ForEach-Object { ConvertTo-ShadowMs $_ }); awaitingUp = [bool]$entry.AwaitingUp; gaveUp = [bool]$entry.GaveUp }
         }
@@ -394,6 +400,7 @@ function Get-ShadowHold([string]$Mine, [string]$Theirs) {
     $pair = @($Mine, $Theirs)
     if ($pair -contains 'access-blocked') { return 150 }
     if ($pair -contains 'trust-prompt' -or $pair -contains 'no-channel') { return 45 }
+    if ($pair -contains 'crashed' -or $pair -contains 'crash-loop') { return 90 }   # о лежащих с работой спрашивает раз в минуту
     return 0
 }
 
@@ -409,7 +416,7 @@ function Get-ShadowSleepAt($Row, [datetime]$Now) {
 }
 
 function Get-ShadowRestartAt($Row) {
-    $entry = $script:secretaryWatch[[string]$Row.Dir]
+    $entry = Get-ShadowRaises $Row
     if (-not $entry -or -not $entry.DownSince -or $entry.GaveUp) { return $null }
     $backoff = @((Get-SupervisorPolicy).restart.backoffMinutes)
     return ConvertTo-ShadowMs ([datetime]$entry.DownSince).AddMinutes([int]$backoff[[Math]::Min(@($entry.Restarts).Count, $backoff.Count - 1)])
@@ -446,7 +453,8 @@ function Compare-ShadowRows([hashtable]$Theirs, [datetime]$Now) {
         if (-not $alive) {
             # Работа ждёт на диске, а агент лежит: супервизор поднимает такого раз в минуту (Invoke-PendingWorkWake).
             Test-ShadowPair 'wake' $key ([string]$row.StateCode) $(if ($their.wake) { [string]$their.wake } else { [string]$row.StateCode }) $Now 90
-            if ([string]$row.StateCode -in @('crashed', 'crash-loop') -and [string]$their.state -ceq [string]$row.StateCode) { Test-ShadowPair 'restart' $key (Get-ShadowRestartAt $row) $their.restartAt $Now 0 15000 }
+            $slow = $(if ($row.Kind -eq 'secretary') { 0 } else { 90 })   # падение лежащего с работой супервизор замечает раз в минуту
+            if ([string]$row.StateCode -in @('crashed', 'crash-loop') -and [string]$their.state -ceq [string]$row.StateCode) { Test-ShadowPair 'restart' $key (Get-ShadowRestartAt $row) $their.restartAt $Now $slow $(if ($slow) { 90000 } else { 15000 }) }
             else { $shadow.Open.Remove("restart|$key") }
             $shadow.Open.Remove("sleep|$key")
             continue

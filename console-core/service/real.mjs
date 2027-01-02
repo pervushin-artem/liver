@@ -13,7 +13,8 @@ import {
   claimConsole, clearStartRequest, failPending, listStartRequests, markConsoleTyped, markDelivered, readInbox, releaseConsole, staleEvents,
   writePanelState,
 } from "../timers.mjs";
-import { harnessOf, pendingWork } from "./fleet.mjs";
+import { pendingWork } from "./agent-work.mjs";
+import { harnessOf } from "./fleet.mjs";
 import "../platform/exec-search.mjs"; // не искать программы в текущей папке
 
 export const MODELS_ENSURE_MS = 30_000;

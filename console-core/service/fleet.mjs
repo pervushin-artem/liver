@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { parseAgentKey } from "../agent-status.mjs";
 import { hasCodexToken, readCodexToken } from "../codex-token.mjs";
 import { normalizeConfig } from "../config.mjs";
-import { chatsDirOf, engineOf, guardKindsOf, isEngine, knownEngine, perChatAgent, routerDirOf, routerStatusPath } from "../engines.mjs";
+import { engineOf, guardKindsOf, isEngine, knownEngine, perChatAgent, routerStatusPath } from "../engines.mjs";
 import { hasBotToken, readBotToken } from "../envfile.mjs";
 import { readJsonOptional, readJsonOrDefault, stripBom } from "../fsutil.mjs";
 import { TextError } from "../i18n.mjs";
@@ -21,7 +21,6 @@ import { isolationLaunchPlan } from "../launch-plan.mjs";
 import { configPath, secretaryRoot, stateDirOrProblem } from "../paths.mjs";
 import { SUPERVISOR_POLICY } from "../supervisor-policy.mjs";
 import { createConsoles } from "../platform/consoles.mjs";
-import { readInbox } from "../timers.mjs";
 import { limitActive, limitUntil } from "../usage-limit.mjs";
 
 const launcher = (name) => fileURLToPath(new URL(`../${name}`, import.meta.url));
@@ -144,7 +143,10 @@ export function hasToken(agent, { env = process.env } = {}) {
   const store = knownEngine(agent.kind)?.tokenStore;
   if (store === "codex-token") return hasCodexToken(agent.stateDir, { env });
   if (store === "env-file") return hasBotToken(agent.stateDir);
-  return Boolean(String(readJsonOrDefault(join(agent.stateDir, "secretary.json"))?.token ?? "").trim());
+  let settings;
+  // Занят или пишется прямо сейчас — не «токена нет»: что с ним на деле, скажет сам запуск.
+  try { settings = readJsonOptional(join(agent.stateDir, "secretary.json")); } catch { return true; }
+  return Boolean(String(settings?.token ?? "").trim());
 }
 
 /** Доступ не одобрен или подделан: лаунчер всё равно откажет, и подъёмы только слали бы тревоги. */
@@ -171,42 +173,6 @@ export function isolationBlocked(agent, { env = process.env, plan = isolationLau
 /** Токен для пробы Telegram. У секретаря не нужен: он не спит. */
 export function botToken(agent, { env = process.env } = {}) {
   return knownEngine(agent.kind)?.tokenStore === "codex-token" ? readCodexToken(agent.stateDir, { env }) : readBotToken(agent.stateDir);
-}
-
-// Мост Codex сам выполнит задание, но должен успеть подняться к сроку.
-const CODEX_LEAD_MS = SUPERVISOR_POLICY.schedule.codexLeadMinutes * 60_000;
-const namesIn = (dir) => {
-  try { return readdirSync(dir); } catch (error) {
-    if (error.code === "ENOENT") return [];
-    throw error;
-  }
-};
-// Нет файла — null; не прочитался — исключение: «не знаю» не значит «пусто».
-const readStrict = readJsonOptional;
-
-/**
- * Есть ли у агента работа, о которой Telegram уже не скажет: принятые сообщения, задания
- * таймеров, срок расписания Codex. Не прочиталось — «да»: спать с такой работой нельзя.
- */
-export function pendingWork(agent, { env = process.env, now = Date.now() } = {}) {
-  try {
-    if (harnessOf(agent) === "codex") {
-      const state = readStrict(join(agent.stateDir, "state", "state.json"));
-      if (state?.queuedInputs?.length || state?.startingInput) return true;
-      const schedule = readStrict(join(agent.stateDir, "state", "schedule.json"));
-      // Просроченное по сроку жизни задание мост просто удалит.
-      const crons = (schedule?.crons ?? []).filter((c) => !(Date.parse(c.expiresAt) <= now)).map((c) => c.nextRunAt);
-      return [...crons, ...(schedule?.wakeups ?? []).map((w) => w.runAt)].some((at) => Date.parse(at) - CODEX_LEAD_MS <= now);
-    }
-    if (namesIn(join(routerDirOf(agent.stateDir, pathEngineOf(agent)), "unsaved")).some((name) => name.endsWith(".json"))) return true;
-    if (readInbox(agent.name, env).length) return true;
-    const chats = chatsDirOf(agent.stateDir, pathEngineOf(agent));
-    return namesIn(chats).some((chat) => {
-      const queue = join(chats, chat, "queue");
-      // Контекст группы хода не начинает: ради него не будят.
-      return namesIn(queue).some((name) => /^\d{14}\.json$/.test(name) && !readStrict(join(queue, name))?.contextOnly);
-    });
-  } catch { return true; }
 }
 
 /**

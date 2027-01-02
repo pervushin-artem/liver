@@ -1,7 +1,7 @@
 // Сон агентов в службе Linux и macOS (console-core/service/sleep.mjs, service.mjs):
 // подменённые процессы, часы и Telegram, настоящие файлы.
 import test from "node:test";
-import { panelTranslator } from "../console-core/i18n.mjs";
+import { panelTranslator, translator } from "../console-core/i18n.mjs";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
@@ -11,8 +11,9 @@ import { join } from "node:path";
 import { enqueueCommand, readCommandResult, readFleetStatus } from "../console-core/agent-status.mjs";
 import { hasBackgroundWork, hasWorkingDescendants } from "../console-core/platform/processes.mjs";
 import { killAgent } from "../console-core/platform/agent-stop.mjs";
-import { pendingWork } from "../console-core/service/fleet.mjs";
+import { pendingWork, wakingWork } from "../console-core/service/agent-work.mjs";
 import { createService } from "../console-core/service/service.mjs";
+import { SUPERVISOR_POLICY } from "../console-core/supervisor-policy.mjs";
 import { FLOOD_MS, IDLE_MS, createSleepWatch, hideToken, pendingUpdates } from "../console-core/service/sleep.mjs";
 
 const TOKEN = "123456:TEST_TOKEN_NOT_REAL_000000";
@@ -270,6 +271,93 @@ test("сообщение, принятое перед самым сном, по�
   assert.deepEqual(t.started, ["claude:chat"]);
 }));
 
+/** Работа, принятая агентами до остановки или сна: сообщение в очереди чата и очередь моста Codex. */
+function acceptWork(t) {
+  const queue = join(t.chat.stateDir, "chats", "dm-1", "queue");
+  mkdirSync(queue, { recursive: true });
+  writeFileSync(join(queue, "00000000000008.json"), JSON.stringify({ updateId: 8 }));
+  writeFileSync(join(t.cx.stateDir, "state", "state.json"), JSON.stringify({ queuedInputs: [{}] }));
+}
+const marked = (t) => [t.cx, t.chat].map((a) => existsSync(join(a.stateDir, "operator-stop.json")));
+
+test("остановленного принятая раньше работа не поднимает — и после перезапуска службы; новое сообщение поднимает и снимает отметку", () => withWorld(async (t) => {
+  let service = t.make();
+  for (const a of [t.cx, t.chat]) assert.equal((await t.command(service, "start", a.key)).ok, true);
+  await t.step(service);
+  acceptWork(t);
+  for (const a of [t.cx, t.chat]) assert.equal((await t.command(service, "stop", a.key)).ok, true);
+  assert.deepEqual(marked(t), [true, true]);
+  t.started.length = 0;
+  let states;
+  for (let i = 0; i < 3; i++) states = await t.step(service, 60_000);
+  assert.deepEqual([states["codex:cx"], states["claude:chat"], t.started], ["sleeping", "sleeping", []], "лежат");
+  await service.finish();
+  service = t.make();
+  for (let i = 0; i < 3; i++) await t.step(service, 60_000);
+  assert.deepEqual(t.started, [], "и новая служба решение человека помнит");
+  t.count = 1;
+  for (let i = 0; i < 4; i++) await t.step(service, 10_000);
+  assert.deepEqual([[...t.started].sort(), marked(t)], [["claude:chat", "codex:cx"], [false, false]], "новое сообщение — подняты, работа ждёт их на диске");
+}));
+
+test("уснувшего с принятой работой поднимают; отметку сон не ставит, а прежнюю снимает запуск", () => withWorld(async (t) => {
+  const service = t.make();
+  await asleep(t, service);
+  assert.deepEqual(marked(t), [false, false], "сон — не решение человека");
+  acceptWork(t);
+  await t.step(service);
+  assert.deepEqual([...t.started].sort(), ["claude:chat", "codex:cx"]);
+  assert.equal((await t.command(service, "stop", "codex:cx")).ok, true);
+  assert.equal((await t.command(service, "start", "codex:cx")).ok, true);
+  assert.deepEqual(marked(t), [false, false], "«Запустить» снимает");
+}));
+
+test("«Остановить» спящего и «Остановить всех» удерживают лежащих: принятая работа и правила упавших их не поднимают", () => withWorld(async (t) => {
+  const service = t.make();
+  await asleep(t, service);
+  assert.equal((await t.command(service, "stop", "codex:cx")).ok, false, "гасить нечего");
+  assert.deepEqual(marked(t), [true, false], "но решение принято");
+  assert.equal((await t.command(service, "start", "claude:chat")).ok, true);
+  await t.step(service);
+  t.alive.delete(service.pidOf(t.chat)); // упал: правила перезапуска подняли бы
+  assert.equal((await t.step(service))["claude:chat"], "crashed");
+  await t.command(service, "stop-all");
+  assert.deepEqual(marked(t), [true, true]);
+  acceptWork(t);
+  t.started.length = 0;
+  let states;
+  for (let i = 0; i < 4; i++) states = await t.step(service, 10 * 60_000);
+  assert.deepEqual([states["codex:cx"], states["claude:chat"], t.started.filter((key) => key !== "secretary:sec")], ["sleeping", "sleeping", []]);
+}));
+
+test("работа лежащего не читается: его не поднимают, причина — в журнале один раз; исправилась — поднимают", () => withWorld(async (t) => {
+  const service = t.make();
+  await asleep(t, service);
+  const file = join(t.cx.stateDir, "state", "state.json");
+  writeFileSync(file, "{сломан");
+  t.logs.length = 0;
+  for (let i = 0; i < 3; i++) await t.step(service, 60_000);
+  const said = t.logs.filter((line) => line.includes(translator("ru")("ps.log.agent_work_unread", { bot: "cx" })));
+  assert.deepEqual([t.started, said.length], [[], 1], t.logs.join(" | "));
+  writeFileSync(file, JSON.stringify({ queuedInputs: [{}] }));
+  await t.step(service);
+  assert.deepEqual(t.started, ["codex:cx"]);
+}));
+
+test("лёг, не взяв работу: подъёмы по выдержке и до предела, дальше — «ПАДАЕТ», а не по кругу", () => withWorld(async (t) => {
+  const service = t.make();
+  await asleep(t, service);
+  acceptWork(t);
+  const states = new Set();
+  for (let i = 0; i < 120; i++) {
+    for (const a of [t.cx, t.chat]) if (service.pidOf(a)) t.alive.delete(service.pidOf(a)); // падает на старте
+    states.add((await t.step(service, 60_000))["codex:cx"]);
+  }
+  const raised = t.started.filter((key) => key === "codex:cx").length;
+  assert.ok(raised >= 2 && raised <= 1 + SUPERVISOR_POLICY.restart.maxRestarts, `подъёмов за два часа: ${raised}`);
+  assert.ok(states.has("crash-loop"), [...states].join(", "));
+}));
+
 test("сон переживает перезапуск службы; «Остановить» усыпляет, как на Windows; сон выключен — «закрыт»", () => withWorld(async (t) => {
   await asleep(t, t.make());
   const service = t.make();
@@ -353,6 +441,28 @@ test("доступ закрыт — пробуждение не поднимае
   let states;
   for (let i = 0; i < 4; i++) states = await t.step(service, 10_000);
   assert.deepEqual([states["claude:chat"], t.started], ["access-blocked", []]);
+}));
+
+test("поднимать ли лежащего: принятое — да, срок — «due», не прочиталось — «unknown»; остановленного — только срок после остановки", () => withWorld(async ({ cx, chat, env, time }) => {
+  const check = (agent) => wakingWork(agent, { env, now: time });
+  const put = (agent, name, value) => writeFileSync(join(agent.stateDir, name), typeof value === "string" ? value : JSON.stringify(value));
+  const iso = (ms) => new Date(time + ms).toISOString();
+  assert.deepEqual([check(cx), check(chat)], ["none", "none"]);
+  put(cx, "state/state.json", "{сломан");
+  assert.equal(check(cx), "unknown");
+  put(cx, "state/schedule.json", { wakeups: [{ runAt: iso(60_000) }] });
+  assert.equal(check(cx), "due", "нечитаемое соседнее сроку не мешает");
+  put(cx, "state/state.json", { queuedInputs: [{}] });
+  assert.equal(check(cx), "work");
+  put(cx, "operator-stop.json", { stoppedAt: iso(0) });
+  assert.equal(check(cx), "due", "срок после остановки");
+  put(cx, "operator-stop.json", { stoppedAt: iso(120_000) });
+  assert.equal(check(cx), "none", "срок, прошедший к остановке, — прежняя работа");
+  put(cx, "state/schedule.json", "{сломан");
+  assert.equal(check(cx), "unknown");
+  put(cx, "state/schedule.json", {});
+  put(cx, "operator-stop.json", "не json");
+  assert.equal(check(cx), "none", "испорченная отметка — тоже отметка");
 }));
 
 test("работа на диске: Codex и Claude; не прочиталось — «есть», пусто — «нет»", () => withWorld(async ({ cx, chat, env, time }) => {

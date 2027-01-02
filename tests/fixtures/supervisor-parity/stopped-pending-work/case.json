@@ -1,0 +1,21 @@
+{
+  "_comment": "Остановленные человеком (operator-stop.json): работа, принятая до остановки, их не поднимает — ни очередь чата, ни очередь моста Codex. Срок расписания Codex, наступивший после остановки, поднимает.",
+  "sleepEnabled": true,
+  "agents": {
+    "claude:rp": {
+      "token": true,
+      "wanted": true,
+      "sleeping": true
+    },
+    "codex:cx": {
+      "token": true,
+      "wanted": true,
+      "sleeping": true
+    },
+    "codex:due": {
+      "token": true,
+      "wanted": true,
+      "sleeping": true
+    }
+  }
+}

@@ -17,13 +17,23 @@ function Find-RowByKey([object[]]$Rows, [string]$Key) {
     return ($Rows | Where-Object { [string]$_.Key -eq $Key } | Select-Object -First 1)
 }
 
-# «Остановить» и «В резерв» у секретаря — решение оператора («в резерве»): отметку не обходят ни сторож,
-# ни старт супервизора; запуск её снимает и обнуляет счёт сторожа. Claude и Codex держит сон.
-function Set-SecretaryOperatorIntent($Row, [bool]$Stopped) {
-    if (-not $Row -or $Row.Kind -ne 'secretary' -or -not $Row.Dir) { return }
-    if ($Stopped) { Set-SecretaryOperatorStop ([string]$Row.Dir) }
-    else { Clear-SecretaryOperatorStop ([string]$Row.Dir) }
-    Reset-SecretaryWatch $script:secretaryWatch ([string]$Row.Dir)
+# Решение человека об агенте: остановил (отметка на диске, operator-stop.ps1) или запустил. Счёт подъёмов в обоих
+# случаях — заново. Секретаря отметка держит «в резерве»; Claude и Codex спят, и она удерживает их от
+# работы, принятой до остановки.
+function Set-AgentOperatorIntent($Row, [bool]$Stopped) {
+    if (-not $Row -or -not $Row.Dir) { return }
+    $dir = [string]$Row.Dir
+    try { if ($Stopped) { Set-AgentOperatorStop $dir } else { Clear-AgentOperatorStop $dir } }
+    catch {
+        # Секретаря без отметки снова поднял бы сторож: сказать сразу. Остановке остальных сбой не помеха.
+        if ($Row.Kind -eq 'secretary') { throw }
+        Write-SupervisorLog "отметка «остановлен человеком» агента $($Row.Бот) не записана: $($_.Exception.Message)"
+    }
+    if ($Row.Kind -eq 'secretary') { Reset-RaiseMemory $script:secretaryWatch $dir }
+    elseif ($script:pendingWake) { Reset-RaiseMemory $script:pendingWake.Tried $dir }
+    # Остановлен, пока поднимался: новое сообщение не ждёт, пока выйдет срок прежнего запуска.
+    if ($Stopped -and $script:launchRequestedAt) { $script:launchRequestedAt.Remove($dir) }
+    Add-ShadowDone 'reset' ([string]$Row.Key) (Get-Date)
 }
 
 # Команда чату агента в режиме «сессия на чат»: файл в chats\<ключ>\control\, его забирает
@@ -66,7 +76,7 @@ function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Ro
             if (Test-RowAlive $Row) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.already_running' @{ name = $name })) }
             if ($Row.StateCode -eq 'need-token') { return (New-PanelActionResult $false (Get-PanelText 'ps.action.no_token' @{ name = $name })) }
             Start-AgentFromRow $Row -Unattended:$Unattended
-            Set-SecretaryOperatorIntent $Row $false
+            if (-not $Unattended) { Set-AgentOperatorIntent $Row $false }   # таймер — не человек: счёт подъёмов упавшего он не обнуляет
             # Агент на модели этой машины или DeepSeek, чья модель не включена в веб-панели,
             # поднимется и будет отвечать «работать не могу» — сказать об этом сразу.
             $rowEngine = Get-RowEngine $Row
@@ -79,16 +89,22 @@ function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Ro
         'stop' {
             # Подъём после паузы отменяется и у того, кто ещё не запущен: ждать порции ему незачем.
             $lifted = @(Stop-PauseResumeOf @($Row))
-            if (-not (Test-RowOccupied $Row) -and $lifted.Count -gt 0) { return (New-PanelActionResult $true (Get-PanelText 'pause.answer.dismissed' @{ names = $name })) }
-            if (-not (Test-RowOccupied $Row)) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.not_running' @{ name = $name })) }
-            Set-SecretaryOperatorIntent $Row $true
+            if (-not (Test-RowOccupied $Row)) {
+                # Гасить нечего, но решено: принятая раньше работа его больше не поднимет.
+                if ($Row.Kind -ne 'secretary') { Set-AgentOperatorIntent $Row $true }
+                if ($lifted.Count -gt 0) { return (New-PanelActionResult $true (Get-PanelText 'pause.answer.dismissed' @{ names = $name })) }
+                # Упавший, которого супервизор собирался поднять снова, — остановлен, как у службы Linux и macOS.
+                if ($Row.Kind -ne 'secretary' -and $Row.StateCode -in @('crashed', 'crash-loop')) { return (New-PanelActionResult $true (Get-PanelText 'ps.action.stopping' @{ name = $name })) }
+                return (New-PanelActionResult $false (Get-PanelText 'ps.action.not_running' @{ name = $name }))
+            }
+            Set-AgentOperatorIntent $Row $true
             Stop-AgentFromRow $Row
             return (New-PanelActionResult $true (Get-PanelText 'ps.action.stopping' @{ name = $name }))
         }
         'reserve' { return (Invoke-SecretaryReserve $Row $name) }
         'restart' {
             Restart-AgentFromRow $Row
-            Set-SecretaryOperatorIntent $Row $false
+            Set-AgentOperatorIntent $Row $false
             return (New-PanelActionResult $true (Get-PanelText 'ps.action.restarting' @{ name = $name }) 1500)
         }
         'wake' {
@@ -124,6 +140,8 @@ function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Ro
         'stop-all' {
             $lifted = @(Stop-PauseResumeOf $Rows)
             $alive = @($Rows | Where-Object { Test-RowOccupied $_ })
+            # Лежащих, которых подняла бы принятая работа, решение человека удерживает так же.
+            foreach ($lying in @($Rows | Where-Object { $_.Kind -ne 'secretary' -and -not $_.Disabled -and -not $_.Problem -and -not (Test-RowOccupied $_) })) { Set-AgentOperatorIntent $lying $true }
             if ($alive.Count -eq 0 -and $lifted.Count -gt 0) { return (New-PanelActionResult $true (Get-PanelText 'pause.answer.dismissed' @{ names = ($lifted -join ', ') })) }
             if ($alive.Count -eq 0) { return (New-PanelActionResult $true (Get-PanelText 'ps.action.stop_all_none')) }
             # Все сразу и с общим пределом (panel/agent-quit.ps1): занятый агент не держит ни

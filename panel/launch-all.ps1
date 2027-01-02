@@ -137,6 +137,7 @@ $script:channelLostAt = @{}
 . (Join-Path $PSScriptRoot 'supervisor-wake-sleep.ps1')    # будильник, сторож секретарей, сон, журнал
 . (Join-Path $PSScriptRoot 'supervisor-schedule.ps1')      # расписание и ввод в консоль
 . (Join-Path $PSScriptRoot 'supervisor-timers.ps1')        # таймеры панели
+. (Join-Path $PSScriptRoot 'supervisor-duties.ps1')        # дела тика: сон, работа на диске, расписание, таймеры
 . (Join-Path $PSScriptRoot 'supervisor-rows.ps1')          # строки статуса
 . (Join-Path $PSScriptRoot 'supervisor-dashboard.ps1')     # экран пульта
 . (Join-Path $PSScriptRoot 'supervisor-actions.ps1')       # действия пульта и веб-панели
@@ -183,6 +184,8 @@ $consoleHostStart = Join-Path $repoRoot 'console-host\start.mjs'
 . (Join-Path $PSScriptRoot 'agent-panel-timers.ps1')
 . (Join-Path $PSScriptRoot 'console-input.ps1')
 . (Join-Path $PSScriptRoot 'agent-model-server.ps1')
+. (Join-Path $PSScriptRoot 'operator-stop.ps1')
+. (Join-Path $PSScriptRoot 'restart-policy.ps1')
 . (Join-Path $PSScriptRoot 'secretary-watch.ps1')
 . (Join-Path $PSScriptRoot 'agent-quit.ps1')
 . (Join-Path $PSScriptRoot 'agent-pause.ps1')
@@ -241,11 +244,11 @@ $startupLaunchLimit = 12
 # сообщению или к сроку задания. Поднимать всех разом нельзя: 150 агентов — это
 # порядка 90 ГБ, и машина кончится раньше, чем через полчаса сработает засыпание.
 # -Once только показывает таблицу и не поднимает никого; выключенные в реестре
-# агенты не поднимаются ни при каких условиях.
-$startupClaude = @($(if (-not $Once) { $claudeBots | Where-Object { $_.Enabled -and -not $_.Problem } }))
-$startupCodex = @($(if (-not $Once) { $codexBots | Where-Object { $_.Enabled -and -not $_.Problem } }))
-# Секретаря, остановленного оператором («Остановить»), не поднимает и старт супервизора.
-$startupSecretaries = @($(if (-not $Once) { $script:secretaryBots | Where-Object { -not (Test-SecretaryOperatorStop $_.Dir) } }))
+# агенты не поднимаются ни при каких условиях. Остановленного человеком (operator-stop.ps1)
+# не поднимает и старт супервизора.
+$startupClaude = @($(if (-not $Once) { $claudeBots | Where-Object { $_.Enabled -and -not $_.Problem -and -not (Test-AgentOperatorStop $_.StateDir) } }))
+$startupCodex = @($(if (-not $Once) { $codexBots | Where-Object { $_.Enabled -and -not $_.Problem -and -not (Test-AgentOperatorStop $_.Dir) } }))
+$startupSecretaries = @($(if (-not $Once) { $script:secretaryBots | Where-Object { -not (Test-AgentOperatorStop $_.Dir) } }))
 $startupCandidates = @()
 foreach ($bot in $startupClaude) {
     $dir = $bot.StateDir
@@ -390,7 +393,7 @@ $script:trustProbe = @{}   # Test-ClaudeTrustPromptLikely
 # потому что его надо проверять исполнением.
 $script:sleepState = New-SleepState
 $script:sleepActions = New-SupervisorSleepActions
-$script:pendingWake = @{ NextAt = [DateTime]::MinValue; Tried = @{} }   # Invoke-PendingWorkWake
+$script:pendingWake = @{ NextAt = [DateTime]::MinValue; Tried = @{} }   # Invoke-PendingWorkWake; Tried — память подъёмов (restart-policy.ps1)
 
 # Когда сменился код агентов (console-core\agent-code.mjs) — раз в минуту: агент, поднятый
 # раньше, устарел и засыпает после короткого простоя, чтобы проснуться с новым кодом.
@@ -410,8 +413,6 @@ $scheduleSweepSeconds = [int]$schedulePolicy.sweepSeconds         # как ча�
 $scheduleGiveUpMinutes = [int]$schedulePolicy.giveUpMinutes       # сколько пытаться доставить одно задание
 $scheduleRelaunchSeconds = [int]$schedulePolicy.relaunchSeconds   # выдержка между попытками поднять агента
 $scheduleLockRetrySeconds = 10                                    # то же, когда прежний лаунчер агента ещё убирает
-$codexWakeLeadMinutes = [int]$schedulePolicy.codexLeadMinutes     # насколько раньше срока поднимать мост Codex
-$script:codexWokeAt = @{}           # каталог -> когда его последний раз поднимали
 # Решения расписания — команда ядра (Invoke-DurableScheduleCli); пояс — местный (пусто).
 $durableScheduleCli = Join-Path $repoRoot 'console-core\durable-schedule.mjs'
 $script:scheduleTimeZone = ''
@@ -654,9 +655,11 @@ try {
                 $newSignature = Get-StatusSignature $newRows
                 $script:latestRows = $newRows
                 Send-ShadowPass $newRows
+                # Строки — этого прохода, даже когда подпись та же: замок, последний ход и Stale в неё не входят,
+                # а действия решают и по ним. Подпись решает только, перерисовывать ли экран.
+                $rows = $newRows
                 if ($newSignature -ne $lastSignature) { Publish-PanelStatus $newRows $notice }
                 if ($newSignature -ne $lastSignature -or $notice) {
-                    $rows = $newRows
                     $lastSignature = $newSignature
                     $notice = ''
                     # Список агентов может измениться (Codex-папки читаются с диска):
@@ -676,69 +679,9 @@ try {
                 if ($script:accessGuardLine -ne $guardBefore) { Show-InteractiveDashboard $rows $selectedIndex $notice }
             }
 
-            # Сон и пробуждение. Запросы к Telegram уходят асинхронно, поэтому вызов
-            # на каждом тике стоит доли миллисекунды: здесь только снятие готовых
-            # ответов и постановка новых.
-            # Сон и расписание — вспомогательные подсистемы. Их сбой не должен
-            # закрывать пульт: иначе пустое исключение внутри пробы роняет всю
-            # панель, и оператор остаётся без управления флотом из-за одного
-            # неудачного сетевого запроса.
-            # Включённые строки — один раз на тик: ими пользуются все подсистемы ниже.
-            $activeRows = Get-ActiveRows $rows
-            $sleepNotice = ''
-            try { if (-not (Test-FleetPaused)) { $sleepNotice = Update-AgentSleep (Select-RowsNotHeldByPause $activeRows) } }
-            catch { $sleepNotice = Get-PanelText 'ps.notice.sleep_failed' @{ error = $_.Exception.Message } }
-            if ($sleepNotice) {
-                $notice = $sleepNotice
-                $refreshAfter = (Get-Date).AddMilliseconds(700)
-            }
-
-            # Лежащий с принятой работой: Telegram о ней уже не скажет. Строки — последнего прохода, а не экрана
-            # ($rows): те меняются только вместе с подписью, и замок, давно отпущенный, остался бы в них занятым.
-            try { if (-not (Test-FleetPaused) -and (Invoke-PendingWorkWake (Select-RowsNotHeldByPause (Get-ActiveRows $script:latestRows)))) { $refreshAfter = (Get-Date).AddMilliseconds(700) } }
-            catch { $notice = Get-PanelText 'ps.notice.sleep_failed' @{ error = $_.Exception.Message } }
-
-            # Расписание. Пересмотр раз в минуту — он читает транскрипты и зовёт node,
-            # это дорого для тика цикла. Доставка проверяется на каждом тике: она
-            # состоит из сравнений по памяти, пока доставлять нечего.
-            if ((Get-Date) -ge $script:scheduleNextSweep -and -not (Test-FleetPaused)) {
-                $script:scheduleNextSweep = (Get-Date).AddSeconds($scheduleSweepSeconds)
-                $sweepNotice = ''
-                try { $sweepNotice = Invoke-ScheduleSweep $activeRows }
-                catch { $sweepNotice = Get-PanelText 'ps.notice.schedule_sweep_failed' @{ error = $_.Exception.Message } }
-                if ($sweepNotice) { $notice = $sweepNotice }
-            }
-            # Таймеры панели: раз в 30 с — сообщить, кто спит, поднять к сроку, доставить
-            # сессиям без слушателя и заодно убедиться, что планировщик жив.
-            if ((Get-Date) -ge $script:panelTimersNextSync) {
-                $script:panelTimersNextSync = (Get-Date).AddSeconds($panelTimersSyncSeconds)
-                $timersNotice = ''
-                try { $timersNotice = Invoke-PanelTimersSync $activeRows }
-                catch { $timersNotice = Get-PanelText 'ps.notice.timers_failed' @{ error = $_.Exception.Message } }
-                if ($timersNotice) { $notice = $timersNotice; $refreshAfter = (Get-Date).AddMilliseconds(700) }
-            }
-            if ((Get-Date) -ge $script:modelServerNextEnsure -and -not (Test-FleetPaused)) {
-                $script:modelServerNextEnsure = (Get-Date).AddSeconds($modelServerEnsureSeconds)
-                try { $null = Invoke-ModelServerEnsure; $script:modelServerLastError = '' }
-                catch {
-                    # Сбой сервера моделей пульт не закрывает и в каждой строке не повторяется.
-                    $text = [string]$_.Exception.Message
-                    if ($text -ne $script:modelServerLastError) { Write-SupervisorLog "model server: $text" }
-                    $script:modelServerLastError = $text
-                }
-            }
-            $deliveryNotice = ''
-            try { if (-not (Test-FleetPaused)) { $deliveryNotice = Invoke-ScheduleDelivery $activeRows } }
-            catch { $deliveryNotice = Get-PanelText 'ps.notice.schedule_delivery_failed' @{ error = $_.Exception.Message } }
-            if ($script:consoleInputs.Count -gt 0) { Clear-AbandonedConsoleInputs $script:consoleInputs (Get-Date) }
-            if ($script:timerInputs.Count -gt 0) {
-                try { $injectNotice = Update-TimerConsoleInputs (Get-Date); if ($injectNotice) { $deliveryNotice = $injectNotice } }
-                catch { $deliveryNotice = Get-PanelText 'ps.notice.timers_failed' @{ error = $_.Exception.Message } }
-            }
-            if ($deliveryNotice) {
-                $notice = $deliveryNotice
-                $refreshAfter = (Get-Date).AddMilliseconds(700)
-            }
+            $duties = Invoke-SupervisorDuties
+            if ($duties.Notice) { $notice = $duties.Notice }
+            if ($duties.Refresh) { $refreshAfter = (Get-Date).AddMilliseconds(700) }
 
             # Событий процессов недостаточно: переход «работает → простаивает» не
             # порождает ни одного события Windows — агент просто перестаёт считать.

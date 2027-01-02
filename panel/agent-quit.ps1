@@ -385,7 +385,9 @@ function Get-RowStopTargets($Row) {
     return @($ids | ForEach-Object { [pscustomobject]@{ Root = [int]$_; Marker = $marker } })
 }
 
-function Stop-AgentRowsBounded([object[]]$Rows, [int]$GraceSeconds = 25, [int]$VerifySeconds = 5, [int]$LockSeconds = (Get-AgentLockWaitSeconds), [scriptblock]$OnProgress = $null) {
+# -ByPause — останавливает пауза: она всех поднимет сама, и агентов Claude и Codex отметкой «остановлен человеком»
+# не держит (секретаря — держит: его поднял бы сторож).
+function Stop-AgentRowsBounded([object[]]$Rows, [int]$GraceSeconds = 25, [int]$VerifySeconds = 5, [int]$LockSeconds = (Get-AgentLockWaitSeconds), [scriptblock]$OnProgress = $null, [switch]$ByPause) {
     $entries = @()
     $report = {
         if (-not $OnProgress) { return }
@@ -425,7 +427,7 @@ function Stop-AgentRowsBounded([object[]]$Rows, [int]$GraceSeconds = 25, [int]$V
                 Handles = @($targets | ForEach-Object { Get-AgentProcessHandle $_.Root } | Where-Object { $_ }); Asked = ''; Gone = $false; Error = ''; Unconfirmed = $false
             }
             try {
-                Set-SecretaryOperatorIntent $row $true
+                if (-not $ByPause -or $row.Kind -eq 'secretary') { Set-AgentOperatorIntent $row $true }
                 $entry.Asked = [string](Stop-AgentFromRow $row -NoWait)
             }
             catch { $entry.Error = $_.Exception.Message; $entry.Unconfirmed = $true }

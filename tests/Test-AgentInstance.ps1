@@ -316,6 +316,17 @@ writeApproval(process.env, 'claude', 'bot', readProjection('claude', 'bot').proj
     Assert-True 'start: неодобренный — отказ с причиной (сон и расписание идут тем же путём)' $failedBlocked
     $r = Invoke-PanelActionSafely 'start' $free '' @($held, $free, $blockedRow)
     Assert-Equal 'негатив-контроль: свободный агент поднимается, и только он' $script:opened.Count 1
+    # Второй повод, пока лаунчер первого ещё не взял замок: автомат ждёт, человек — запускает.
+    $thrown = $null
+    try { Start-AgentFromRow $free -Unattended } catch { $thrown = $_ }
+    Assert-True 'запуск уже отдан — второй автомат лаунчер не открывает и попробует позже' ($script:opened.Count -eq 1 -and $thrown -and (Test-AgentLockedError $thrown))
+    $script:launchRequestedAt[$freeDir] = (Get-Date).AddSeconds(-$launchGraceSeconds)
+    Set-AgentOperatorStop $freeDir
+    Start-AgentFromRow $free -Unattended
+    Assert-True 'срок запуска вышел — открывает; отметку «остановлен человеком» подъём снял' ($script:opened.Count -eq 2 -and -not (Test-AgentOperatorStop $freeDir))
+    Set-AgentOperatorStop $heldDir
+    try { Start-AgentFromRow $held -Unattended } catch { }
+    Assert-True 'подъём не состоялся — отметка на месте' (Test-AgentOperatorStop $heldDir)
     Stop-Process -Id $holder.Id -Force; $holder.WaitForExit()
     $script:opened = @()
     Invoke-PanelActionSafely 'start' $held '' @($held) | Out-Null
@@ -324,7 +335,7 @@ writeApproval(process.env, 'claude', 'bot', readProjection('claude', 'bot').proj
     $script:stoppedRows = @()
     function Stop-AgentFromRow($Row, [switch]$Drain, [switch]$NoWait, [switch]$Kill) { $script:stoppedRows += $Row.Key }
     function Test-AgentProcessGone($Handle) { return $true }
-    function Set-SecretaryOperatorIntent($Row, [bool]$Stopped) { }
+    function Set-AgentOperatorIntent($Row, [bool]$Stopped) { }
     function Test-RowAlive($Row) { return $Row.Key -eq $script:aliveKey }
     $script:aliveKey = $heldDir
     $r = Invoke-PanelAction 'quit' $null 'agents' @($held, $free)

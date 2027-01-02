@@ -75,7 +75,7 @@ function Invoke-SecretaryWatch([object[]]$Rows) {
     $secretaries = @($Rows | Where-Object { $_.Kind -eq 'secretary' })
     if ($secretaries.Count -eq 0) { return '' }
     $now = Get-Date
-    $plan = Resolve-SecretaryRevivePlan -Rows $secretaries -State $script:secretaryWatch -Now $now -MaxRestarts $secretaryReviveMax
+    $plan = Resolve-RaisePlan -Rows $secretaries -State $script:secretaryWatch -Now $now -MaxRestarts $secretaryReviveMax
     # Событие — ключ и подстановки: строка уведомлений — на языке панели, журнал —
     # по-русски, как все журналы.
     $events = @()
@@ -92,7 +92,7 @@ function Invoke-SecretaryWatch([object[]]$Rows) {
         if (Get-SecretaryProcess ([string]$row.Dir)) { continue }
         $lock = Get-AgentLockState ([string]$row.Dir)
         if ($lock.Held -and -not $lock.Stuck) { continue }
-        $attempt = Set-SecretaryRevived -State $script:secretaryWatch -Dir ([string]$row.Dir) -Now $now
+        $attempt = Set-RaiseAttempted -State $script:secretaryWatch -Dir ([string]$row.Dir) -Now $now
         Add-ShadowDone 'restart' ([string]$row.Key) $now
         try {
             Start-AgentFromRow $row -Unattended
@@ -143,10 +143,12 @@ function Get-AgentToken([string]$Dir, [switch]$Fresh) {
 function Get-SleepStatusCode([string]$Dir) {
     # Только что запущен — ещё не «спит» и не «закрыт»: окно открыто, сессия
     # поднимается. Без этого после «Запустить» карточка минуту врала бы «закрыт».
-    $launched = $script:launchRequestedAt[$Dir]
-    if ($launched -and ((Get-Date) - $launched).TotalSeconds -lt $launchGraceSeconds) { return 'starting' }
+    if (Test-AgentRising $Dir) { return 'starting' }
     # Без токена не поднимется и не проснётся: это видно и при выключенном сне (как rowState в ядре).
     if (-not (Get-AgentToken $Dir -Fresh)) { return 'need-token' }
+    # Поднимали ради принятой работы, а он снова лежит (Invoke-PendingWorkWake): это не сон.
+    $fallen = $(if ($script:pendingWake) { Get-RaiseStateCode $script:pendingWake.Tried $Dir })
+    if ($fallen) { return $fallen }
     if (-not $script:sleepEnabled) { return 'closed' }
     # Сбой пробы прячется от оператора только вместе с самим сном: спящий агент,
     # которого не удаётся спросить, выглядел бы обычным спящим и не проснулся бы
@@ -169,74 +171,90 @@ function Test-ClaudeTrustPromptLikely([string]$AgentId) {
     return $untrusted
 }
 
-# Есть ли у агентов принятая, но не начатая работа: сообщение в очереди чата, письмо таймера во
-# входящих, срок расписания Codex. Решает ядро — pendingWork службы Linux и macOS
-# (console-core\service\pending-work.mjs). $true или $false на каждую строку, по порядку; ядро не
-# ответило — ничего.
-function Get-AgentsPendingWork([object[]]$Rows) {
-    $arguments = @(foreach ($row in $Rows) { [string](Get-RowEngine $row).id; [string]$row.Бот; [string]$row.Dir })
-    $answers = @()
-    $savedPreference = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try { $answers = @(& node (Join-Path $repoRoot 'console-core\service\pending-work.mjs') @arguments 2>$null | ForEach-Object { ([string]$_).Trim() }) }
-    catch { $answers = @() }
-    finally { $ErrorActionPreference = $savedPreference }
-    if ($answers.Count -ne @($Rows).Count -or @($answers -notmatch '^(true|false)$').Count) { return }
-    foreach ($answer in $answers) { $answer -eq 'true' }
+# Работа агентов на диске: сообщение в очереди чата, письмо таймера во входящих, срок расписания Codex. Решает
+# ядро — то же, что у службы Linux и macOS (console-core\service\pending-work.mjs). $Question: 'sleep' — можно ли
+# усыпить ('true' — нельзя, работа есть); 'wake' — поднимать ли лежащего ('work', 'due', 'none', 'unknown').
+# Ответ на каждую строку, по порядку; ядро не ответило — ничего.
+function Get-AgentsPendingWork([string]$Question, [object[]]$Rows) {
+    $agents = @(foreach ($row in $Rows) { [string](Get-RowEngine $row).id; [string]$row.Бот; [string]$row.Dir })
+    $answers = @(Invoke-NodeLines (@((Join-Path $repoRoot 'console-core\service\pending-work.mjs'), $Question) + $agents))
+    $known = $(if ($Question -eq 'sleep') { @('true', 'false') } else { @('work', 'due', 'none', 'unknown') })
+    if ($answers.Count -ne @($Rows).Count -or @($answers | Where-Object { $known -cnotcontains $_ }).Count) { return }
+    return $answers
 }
 
-# То же об одном — у кандидата на сон, перед самой остановкой. Ядро не ответило — «есть»: усыплённого
-# с такой работой Telegram уже не разбудит.
+# Кандидат на сон, перед самой остановкой. Ядро не ответило — «есть»: усыплённого с такой работой Telegram
+# уже не разбудит.
 function Test-AgentPendingWork($Row) {
     if (-not (Get-RowEngine $Row)) { return $true }
-    $answer = @(Get-AgentsPendingWork @($Row))
-    if ($answer.Count -eq 1) { return $answer[0] }
+    $answer = @(Get-AgentsPendingWork 'sleep' @($Row))
+    if ($answer.Count -eq 1) { return ($answer[0] -eq 'true') }
     Write-SupervisorLog "сон: ядро не ответило о принятой работе агента $($Row.Бот), агент не усыплён"
     return $true
 }
 
-# Лежащий агент с принятой работой сам не проснётся: Telegram о ней уже не скажет. Раз в минуту таких
-# поднимает супервизор — и при выключенном сне, как служба Linux и macOS (rowState). Разом — не больше,
-# чем проба Telegram спрашивает за раз, остальных — через её шаг. Не поднялся или снова лёг, не взяв
-# работу, — повтор с растущей паузой. Ядро не ответило — не поднимается никто. Возвращает, поднят ли кто-то.
+# Лежащий, которого ждёт работа на диске, сам не проснётся: Telegram о ней уже не скажет. Раз в минуту таких
+# поднимает супервизор — и при выключенном сне, как служба Linux и macOS (rowState): с принятым до сна
+# сообщением, письмом таймера, подошедшим сроком расписания Codex (задание мост возьмёт сам). Первый
+# подъём — сразу, дальше — правила упавших (restart-policy.ps1): лёг, не взяв работу, — «упал», три раза за
+# час — «ПАДАЕТ», и ждут человека. Разом — не больше, чем проба Telegram спрашивает за раз, остальных —
+# через её шаг. Работа не читается — такого не поднимают; ядро не ответило — следующий вопрос через 5 минут:
+# каждый безответный держит цикл до своего срока.
+# Возвращает { Raised — поднят ли кто-то; Notice — строка уведомления }.
 function Invoke-PendingWorkWake([object[]]$Rows, [datetime]$Now = (Get-Date)) {
     $memory = $script:pendingWake
-    if ($Now -lt $memory.NextAt) { return $false }
+    $done = [pscustomobject]@{ Raised = $false; Notice = '' }
+    if ($Now -lt $memory.NextAt) { return $done }
     $memory.NextAt = $Now.AddSeconds(60)
-    $down = @(foreach ($row in $Rows) {
-        if ([string]$row.StateCode -notin @('sleeping', 'sleep-probe-failed', 'closed') -or $row.Stale -or (Test-RowOccupied $row) -or -not (Get-RowEngine $row)) { continue }
-        $launched = $script:launchRequestedAt[[string]$row.Dir]   # строки — с прошлого прохода: его могли поднять только что
-        if (-not $launched -or ($Now - $launched).TotalSeconds -ge $launchGraceSeconds) { $row }
-    })
+    $lying = @('sleeping', 'sleep-probe-failed', 'closed', 'crashed', 'crash-loop')
+    $down = @($Rows | Where-Object { [string]$_.StateCode -in $lying -and -not $_.Stale -and -not (Test-RowOccupied $_) -and (Get-RowEngine $_) -and -not (Test-AgentRising ([string]$_.Dir) $Now) })
+    $why = @{}   # каталог -> 'work' или 'due'
     $working = @(for ($i = 0; $i -lt $down.Count; $i += 50) {   # по частям: у командной строки Windows есть предел
         $part = @($down[$i..([Math]::Min($i + 50, $down.Count) - 1)])
-        $answers = @(Get-AgentsPendingWork $part)
-        if ($answers.Count -ne $part.Count) { [void](Write-SupervisorProblem 'pending-work' 'ps.log.pending_work_unknown'); continue }
+        $answers = @(Get-AgentsPendingWork 'wake' $part)
+        if ($answers.Count -ne $part.Count) { [void](Write-SupervisorProblem 'pending-work' 'ps.log.pending_work_unknown'); $memory.NextAt = $Now.AddMinutes(5); break }
         Clear-SupervisorProblem 'pending-work'
-        for ($n = 0; $n -lt $part.Count; $n++) { if ($answers[$n]) { $part[$n] } else { $memory.Tried.Remove([string]$part[$n].Dir) } }
+        for ($n = 0; $n -lt $part.Count; $n++) {
+            $row = $part[$n]
+            $topic = 'work:' + [string]$row.Key
+            if ($answers[$n] -eq 'unknown') { [void](Write-SupervisorProblem $topic 'ps.log.agent_work_unread' @{ bot = $row.Бот }); continue }
+            Clear-SupervisorProblem $topic
+            if ($answers[$n] -eq 'none') { Reset-RaiseMemory $memory.Tried ([string]$row.Dir); continue }
+            $why[[string]$row.Dir] = $answers[$n]
+            $row
+        }
     })
+    # Поднятый работает — правила помнят, что он ожил.
+    $risen = @($Rows | Where-Object { [int]$_.ProcessId -gt 0 -and $memory.Tried.ContainsKey([string]$_.Dir) })
+    if ($working.Count + $risen.Count -eq 0) { return $done }
+    $plan = Resolve-RaisePlan -Rows ($risen + $working) -State $memory.Tried -Now $Now -FirstAtOnce
+    $max = [int](Get-SupervisorPolicy).restart.maxRestarts
+    $said = @($plan.GaveUp | ForEach-Object { @{ Key = 'registry.service.notice.gave_up'; Params = @{ name = $_.Бот; count = $max } } })
     $raised = 0
-    foreach ($row in $working) {
+    foreach ($row in $plan.Revive) {
         $dir = [string]$row.Dir
-        $tried = $memory.Tried[$dir]
-        if ($tried -and $Now -lt $tried.RetryAt) { continue }
         if ($raised -ge [int]$script:sleepConfig.MaxProbes) { $memory.NextAt = $Now.AddSeconds([int]$script:sleepConfig.ProbeSeconds); break }
         try { Start-AgentFromRow $row -Unattended }
         catch {
-            if (Test-AgentLockedError $_) { continue }   # лаунчер ещё поднимается или убирает
+            if (Test-AgentLockedError $_) { continue }   # лаунчер ещё поднимается или убирает: попытка не тратится
             [void](Write-SupervisorProblem "pending-wake:$dir" 'ps.log.pending_wake_failed' @{ bot = $row.Бот; error = $_.Exception.Message })
-            if (-not $tried) { $tried = @{ Failures = 0; RetryAt = $Now }; $memory.Tried[$dir] = $tried }
-            Set-ConsoleInputRetry $tried $Now
+            [void](Set-RaiseAttempted $memory.Tried $dir $Now)
+            Add-ShadowDone 'restart' ([string]$row.Key) $Now
             continue
         }
         Clear-SupervisorProblem "pending-wake:$dir"
-        if (-not $tried) { $tried = @{ Failures = 0; RetryAt = $Now }; $memory.Tried[$dir] = $tried }
-        Set-ConsoleInputRetry $tried $Now
+        $attempt = Set-RaiseAttempted $memory.Tried $dir $Now
+        Add-ShadowDone 'restart' ([string]$row.Key) $Now
         $script:sleepState.LastLaunchAt[$dir] = $Now   # выдержка пробы Telegram: второй раз не поднимет
-        Write-SupervisorLog "сон: у агента $($row.Бот) есть принятая работа — поднимаю"
+        if ($attempt -gt 1) { $said += @{ Key = 'registry.service.notice.reviving'; Params = @{ name = $row.Бот; attempt = $attempt; max = $max } } }
+        elseif ($why[$dir] -eq 'due') { $said += @{ Key = 'ps.notice.schedule.codex_wake'; Params = @{ bot = $row.Бот } } }
+        else { Write-SupervisorLog "сон: у агента $($row.Бот) есть принятая работа — поднимаю" }
         $raised++
     }
-    return ($raised -gt 0)
+    foreach ($event in $said) { Write-SupervisorLog (Get-PanelText $event.Key $event.Params -Lang 'ru') }
+    $done.Raised = $raised -gt 0
+    $done.Notice = @($said | ForEach-Object { Get-PanelText $_.Key $_.Params }) -join ' '
+    return $done
 }
 
 function Update-AgentCodeChangedAt {
@@ -283,7 +301,8 @@ function New-SupervisorSleepActions {
     return @{
         IsAlive   = { param($row) Test-RowAlive $row }
         GetToken  = { param($dir) Get-AgentToken $dir }
-        StopAgent = { param($row) Stop-AgentFromRow $row -Drain; Add-ShadowDone 'sleep' ([string]$row.Key) (Get-Date) }
+        # Запущенный мимо панели мог остаться с отметкой прежней остановки: уснувшего она держать не должна.
+        StopAgent = { param($row) Stop-AgentFromRow $row -Drain; Clear-AgentOperatorStop ([string]$row.Dir); Add-ShadowDone 'sleep' ([string]$row.Key) (Get-Date) }
         # $false — замок занят: лаунчер ещё поднимается или убирает, попытку повторит следующая проба.
         StartAgent = {
             param($row)

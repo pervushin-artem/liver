@@ -10,8 +10,8 @@ import { IDLE_MS } from "./sleep.mjs";
 /** Зависимости — из объекта службы (service.mjs). Команды и подъёмы ставит в очередь агента тот, кто зовёт (exclusive). */
 export function createAgentActions(service) {
   const {
-    activity, background, busy, env, exclusive, isWanted, locks, log, notify, now, pending, pidOf, processes, readDecisions,
-    restarts, run, setSleeping, setWanted, startProcess, stopLimitMs, stopProcess, tokenReady, unisolated, wantedKeys, watch, writeDecisions,
+    activity, background, busy, env, exclusive, holdDown, isWanted, locks, log, notify, now, pending, pidOf, processes, readDecisions,
+    restarts, run, setSleeping, setWanted, startProcess, stopLimitMs, stopProcess, tokenReady, unisolated, wantedKeys, watch,
   } = service;
 
   /** Мягко остановить простаивающего. Пока просьба ждала очереди, всё могло измениться. */
@@ -61,25 +61,24 @@ export function createAgentActions(service) {
   }
   /**
    * «Остановить» — одного или всех, как на Windows: гасится живой агент (или упавший, которого поднимают
-   * правила перезапуска). Claude и Codex после остановки спят (сон выключен — «закрыт», пока не запустят);
-   * секретарю — отметка «в резерве» (reserve.mjs). Спящего, закрытого и уже остановленного не трогает.
+   * правила перезапуска). Claude и Codex после остановки спят (сон выключен — «закрыт», пока не запустят), и
+   * принятая раньше работа их не поднимает (operator-stop.mjs); секретарь — «в резерве» (reserve.mjs). Лежащему
+   * гасить нечего — ответ так и говорит, а удерживать его решено всё равно. byOwner: false — останавливает пауза.
    */
-  async function stop(agent) {
+  async function stop(agent, { byOwner = true } = {}) {
     const name = agent.key;
     const decisions = readDecisions();
     if (!pidOf(agent) && locks.check(agent)) {
       setWanted(agent, false); // закроют его там, где запустили, — служба не поднимет снова
       return answer(false, "registry.service.locked_elsewhere", { name });
     }
-    if (!pidOf(agent) && (!isWanted(agent, decisions.wanted) || decisions.sleeping.has(name))) return answer(false, "ps.action.not_running", { name });
+    if (!pidOf(agent) && (!isWanted(agent, decisions.wanted) || decisions.sleeping.has(name))) {
+      if (byOwner && agent.kind !== "secretary" && decisions.sleeping.has(name)) holdDown([agent], true);
+      return answer(false, "ps.action.not_running", { name });
+    }
     // Сначала решение: служба, упавшая посреди остановки, не поднимет агента снова.
     if (agent.kind === "secretary") setWanted(agent, false);
-    else {
-      decisions.wanted.add(name);
-      decisions.sleeping.add(name);
-      writeDecisions(decisions);
-      watch.forget(name);
-    }
+    else holdDown([agent], byOwner);
     restarts.delete(name);
     await stopProcess(agent);
     return answer(true, "registry.service.stopped", { name });
@@ -96,15 +95,16 @@ export function createAgentActions(service) {
     return started.ok ? answer(true, "registry.service.model_restarted", { name: agent.key, model }) : started;
   }
 
-  // Только живые и те, чей подъём уже в очереди (он доведётся, затем остановка). Спящие
-  // остаются спящими: при включённом сне проснутся на новое сообщение.
+  // Гасятся живые и те, чей подъём уже в очереди (он доведётся, затем остановка). Лежащих, которых
+  // служба могла бы поднять сама (спят с принятой работой, упали), решение человека удерживает так же:
+  // при включённом сне все проснутся на новое сообщение.
   //
   // Все разом и с пределом на каждого (stopLimitMs): ответ на команду приходит всегда — кто
   // остановлен, кто нет и почему. Без предела агент, чья очередь занята (подъём посреди
   // команды), держал бы ответ сколько угодно, и переезд ждал бы его впустую (27.12.2026).
   // lifted — чей подъём после паузы отменён этой же командой: он мог упасть, едва встав, и правила
-  // перезапуска подняли бы его снова.
-  async function stopAll(agents, lifted = []) {
+  // перезапуска подняли бы его снова. byOwner: false — останавливает пауза: она всех поднимет сама.
+  async function stopAll(agents, lifted = [], { byOwner = true } = {}) {
     const alive = agents.filter((agent) => {
       if (busy.has(agent.key) || lifted.includes(agent.key)) return true;
       try { return pidOf(agent) > 0; } catch { return true; } // не опознан — пусть stop скажет почему
@@ -112,11 +112,19 @@ export function createAgentActions(service) {
     const tr = panelTranslator(env);
     // Чей замок держит неизвестный процесс — тот работает, и флот не остановлен. Спрашивается сразу, без выдержки.
     const down = processes.agentLocked ? agents.filter((agent) => !alive.includes(agent)) : [];
+    if (byOwner) {
+      try {
+        const { wanted } = readDecisions();
+        const lying = agents.filter((agent) => !alive.includes(agent) && agent.kind !== "secretary" && wanted.has(agent.key));
+        for (const { key } of lying) restarts.delete(key);
+        holdDown(lying, true);
+      } catch (error) { log(`лежащие не удержаны: ${error.message}`); } // живых это не касается: их остановка — ниже
+    }
     const locked = Promise.all(down.map((agent) => locks.ask(agent).catch(() => false)));
     const results = await Promise.allSettled(alive.map((agent) => {
       let timer;
       const limit = new Promise((_, reject) => { timer = setTimeout(() => reject(new TextError("registry.service.stop_timeout", { seconds: Math.max(1, Math.round(stopLimitMs / 1000)) })), stopLimitMs); });
-      return Promise.race([exclusive(agent, () => stop(agent)), limit]).finally(() => clearTimeout(timer));
+      return Promise.race([exclusive(agent, () => stop(agent, { byOwner })), limit]).finally(() => clearTimeout(timer));
     }));
     const stopped = alive.filter((_, i) => results[i].status === "fulfilled").map((agent) => agent.key);
     const failed = alive.map((agent, i) => (results[i].status === "rejected" ? `${agent.key} (${messageOf(results[i].reason, tr)})` : null)).filter(Boolean);

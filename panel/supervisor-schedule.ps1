@@ -128,31 +128,6 @@ function Write-ConsoleInputFailure([string]$Key, $Row) {
     [void](Write-SupervisorProblem "console-input:$Key" 'ps.log.console_input_failed' @{ bot = $Row.Бот })
 }
 
-# Подъём спящего Codex к его сроку. Отдельно от заданий Claude, потому что здесь
-# ничего отправлять не нужно: мост сам возьмёт задание из своего расписания.
-function Invoke-CodexScheduleWake($Row, $Now) {
-    if (Test-RowAlive $Row) { return '' }
-    $dir = [string]$Row.Dir
-    if (-not $dir) { return '' }
-
-    # Выдержка нужна на случай, если мост не смог отработать задание и запись
-    # осталась на месте: без неё панель поднимала бы агента каждую минуту.
-    $last = $script:codexWokeAt[$dir]
-    if ($last -and ((((Get-Date) - $last).TotalSeconds) -lt $scheduleRelaunchSeconds)) { return '' }
-
-    if (-not (Test-CodexWakeDue (Get-CodexNextDue $dir $Now) $Now $codexWakeLeadMinutes)) { return '' }
-
-    $script:codexWokeAt[$dir] = Get-Date
-    try { Start-AgentFromRow $Row -Unattended }
-    catch {
-        # Замок занят — прежний лаунчер убирает: следующий обход повторит. Прочий отказ — вслух, и остальным
-        # агентам обхода он не мешает.
-        if (Test-AgentLockedError $_) { $script:codexWokeAt.Remove($dir); return '' }
-        return (Get-PanelText 'ps.notice.schedule.start_failed' @{ bot = $Row.Бот; reason = $_.Exception.Message })
-    }
-    return (Get-PanelText 'ps.notice.schedule.codex_wake' @{ bot = $Row.Бот })
-}
-
 # Обход раз в минуту. Решения — одним вызовом ядра на весь флот (Invoke-DurableScheduleCli
 # sweep): запуск процесса стоит десятки миллисекунд, и делать его на каждого агента незачем.
 # $Now и $script:scheduleTimeZone задаёт только проверка (золотые наборы расписания); у супервизора
@@ -161,20 +136,12 @@ function Invoke-ScheduleSweep([object[]]$Rows, $Now = $null) {
     if (-not $Now) { $Now = (Get-Date).ToUniversalTime() }
     $agents = @()
     $byDir = @{}
-    # Одна строка уведомлений на весь обход: подъём Codex к сроку (ниже) не стирается
-    # заданиями Claude, найденными позже.
     $notice = ''
     Repair-ScheduleRunMarks
 
     foreach ($row in $Rows) {
-        # У Codex расписание уже на диске с готовыми сроками, и выполняет его
-        # собственный мост. Панели остаётся поднять агента к сроку — задание
-        # мост подхватит сам, он догоняет пропущенное.
-        if ((Get-RowEngine $row).harness -eq 'codex') {
-            $codexNotice = Invoke-CodexScheduleWake $row $Now
-            if ($codexNotice) { $notice = $codexNotice }
-            continue
-        }
+        # Расписание Codex уже на диске, и выполняет его собственный мост; к сроку агента поднимает
+        # Invoke-PendingWorkWake.
         if ((Get-RowEngine $row).harness -ne 'claude') { continue }
         $dir = [string]$row.Dir
         if (-not $dir) { continue }

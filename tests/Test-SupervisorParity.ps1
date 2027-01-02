@@ -114,7 +114,7 @@ Write-Host 'Числа супервизора — из console-core\supervisor-p
 $policy = Read-FixtureJson (Join-Path $repoRoot 'console-core\supervisor-policy.json')
 $sleepConfig = Get-SupervisorSleepConfig
 Assert-Equal 'настройка сна — из таблицы' ('{0}|{1}|{2}|{3}|{4}|{5}' -f $sleepConfig.IdleMinutes, $sleepConfig.OutdatedIdleMinutes, $sleepConfig.ProbeSeconds, $sleepConfig.MaxProbes, $sleepConfig.FloodBackoffSeconds, $sleepConfig.FailGraceSeconds) ('{0}|{1}|{2}|{3}|{4}|{5}' -f $policy.sleep.idleMinutes, $policy.sleep.outdatedIdleMinutes, $policy.sleep.probeSeconds, $policy.sleep.maxProbes, $policy.sleep.floodBackoffSeconds, $policy.sleep.failGraceSeconds)
-$literal = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -match '^\$(sleepIdleMinutes|scheduleSweepSeconds|scheduleGiveUpMinutes|scheduleRelaunchSeconds|codexWakeLeadMinutes|consoleReadySeconds)$' -and $n.Right.Extent.Text -match '^\d+$' }, $true))
+$literal = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -match '^\$(sleepIdleMinutes|scheduleSweepSeconds|scheduleGiveUpMinutes|scheduleRelaunchSeconds|consoleReadySeconds)$' -and $n.Right.Extent.Text -match '^\d+$' }, $true))
 Assert-Equal 'числа расписания и сна в launch-all.ps1 — не литералами' $literal.Count 0
 
 $cases = @(Get-ChildItem -LiteralPath $fixtures -Directory | Sort-Object Name)
@@ -308,7 +308,7 @@ foreach ($case in $cases) {
                     $row = @($rows | Where-Object { $_.Key -eq [string]$item.key })[0]
                     $savedPreference = $ErrorActionPreference
                     $ErrorActionPreference = 'Continue'
-                    $raw = (@(& node (Join-Path $repoRoot 'console-core\service\pending-work.mjs') ([string](Get-RowEngine $row).id) ([string]$row.Бот) ([string]$row.Dir) 2>&1) | ForEach-Object { "$_" }) -join ' '
+                    $raw = (@(& node (Join-Path $repoRoot 'console-core\service\pending-work.mjs') sleep ([string](Get-RowEngine $row).id) ([string]$row.Бот) ([string]$row.Dir) 2>&1) | ForEach-Object { "$_" }) -join ' '
                     $ErrorActionPreference = $savedPreference
                     Write-Host ('         pending-work.mjs {0} {1} {2}: {3}' -f (Get-RowEngine $row).id, $row.Бот, $row.Dir, $raw)
                     Write-Host ('         токен: {0}; таймеры: {1}; принятая работа: {2}; простой с: {3}; запущен: {4}; роутер: {5}' -f [bool](& $actions.GetToken ([string]$row.Dir)), ((& $actions.GetTimers $row) | ConvertTo-Json -Compress), (Test-AgentPendingWork $row), $row.LastActivity, $row.ProcessStartedAt, $row.ChatRouter)

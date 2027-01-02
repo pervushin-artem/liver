@@ -12,9 +12,9 @@ const CODE_CHECK_MS = 60_000;
 /** Зависимости — из объекта службы (service.mjs): значения сразу, функции других модулей — при вызове (late). */
 export function createSupervise(service) {
   const {
-    activity, blocked, busy, codeChanged, exclusive, fleet, isWanted, locks, log, logText, noticeLine, notify, now, pending, pidOf,
+    activity, blocked, busy, codeChanged, exclusive, fleet, isWanted, locks, log, logText, noticeLine, notify, now, pidOf,
     problems, processStart, readDecisions, registry, restarts, run, selfCheckFailed, servicePause, setSleeping, startProcess,
-    token, tokenReady, unisolated, wantedKeys, watch, writeDecisions,
+    token, tokenReady, unisolated, waking, wantedKeys, watch, writeDecisions,
   } = service;
   const { putToSleep, wake } = late(service, "служба");
 
@@ -83,6 +83,15 @@ export function createSupervise(service) {
     row.startedAt = processStart(row);
   }
 
+  /** Поднимать ли лежащего ради работы на диске (agent-work.mjs). Не прочиталась — нет: в журнал один раз. */
+  function hasWakingWork(agent) {
+    const work = waking(agent);
+    const topic = `work:${agent.key}`;
+    if (work === "unknown") problems.report(topic, "ps.log.agent_work_unread", logText("ps.log.agent_work_unread", { bot: agent.name }));
+    else problems.clear(topic);
+    return work === "work" || work === "due";
+  }
+
   /**
    * Лежащий агент: ступень лестницы (rowState). Факты — геттерами: диск, доступ и проба Telegram
    * спрашиваются, только когда ступень до них дошла. Спящего пора будить — сон снимается здесь,
@@ -96,7 +105,7 @@ export function createSupervise(service) {
       get tokenReady() { return tokenReady(agent); },
       get wanted() { return isWanted(agent, decisions.wanted); },
       busy: busy.has(agent.key), paused: held(agent.key), sleeping: decisions.sleeping.has(agent.key), sleepEnabled: decisions.sleepEnabled,
-      get pendingWork() { return pending(agent); },
+      get pendingWork() { return hasWakingWork(agent); },
       get probe() { return watch.check(agent.key, () => token(agent)); },
       quitting: run.quitting,
     };

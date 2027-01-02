@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "crons": [],
+  "wakeups": [
+    {
+      "wakeupId": "w",
+      "runAt": "{{now}}"
+    }
+  ]
+}

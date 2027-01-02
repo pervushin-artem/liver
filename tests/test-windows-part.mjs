@@ -125,6 +125,26 @@ test("упавший секретарь: срок подъёма растёт с
   assert.deepEqual([at(3).state, at(3).restartAt], ["reserve", undefined]);
 }));
 
+test("лежащий с принятой работой: остановленный человеком лежит; поднятый и снова лёгший — «упал» со сроком, после предела — «ПАДАЕТ»; решение человека счёт обнуляет", () => withWorld((w) => {
+  const decider = createWindowsDecider({ env: w.env });
+  const at = (minutes, extra) => w.row(decider.pass(w.request({ at: w.now + minutes * MINUTE, processes: { all: [] }, ...extra })));
+  const raise = (minutes) => at(minutes, { done: [{ do: "restart", key: KEY, at: w.now + minutes * MINUTE }], agents: { [KEY]: { launching: true } } });
+  w.put("home/timers/inbox/a/1.json", { id: "e1", agent: "a", prompt: "x" });
+  assert.deepEqual([at(0).state, at(0).wake], ["sleeping", "work"]);
+  w.put("claude/a/operator-stop.json", { stoppedAt: new Date(w.now).toISOString(), by: "operator" });
+  assert.deepEqual([at(1).state, at(1).wake], ["sleeping", undefined]);
+  rmSync(join(w.root, "claude", "a", "operator-stop.json"));
+  assert.equal(raise(2).state, "starting");
+  const fallen = at(5);
+  assert.deepEqual([fallen.state, fallen.wake, fallen.restartAt], ["crashed", undefined, w.now + (5 + BACKOFF_MINUTES[1]) * MINUTE]);
+  assert.equal(at(5 + BACKOFF_MINUTES[1]).wake, "work", "выдержка вышла");
+  raise(11); at(14); raise(30);
+  assert.equal(at(33).state, "crash-loop");
+  assert.deepEqual([at(200).state, at(200).wake], ["crash-loop", undefined], "и через час — ждёт человека");
+  const reset = at(201, { done: [{ do: "reset", key: KEY, at: w.now + 201 * MINUTE }] });
+  assert.deepEqual([reset.state, reset.wake], ["sleeping", "work"]);
+}));
+
 test("расписание: подошедшее задание — по строкам прошлого прохода; уже отправленное — в ran", () => withWorld((w) => {
   writeFileSync(w.transcript, cron(w) + w.line("assistant", [{ type: "text", text: "готово" }], 10));
   const decider = createWindowsDecider({ env: w.env });

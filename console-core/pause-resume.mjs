@@ -73,7 +73,7 @@ export function deliverResumeMessage(entry, state, { env = process.env, now = ne
   return true;
 }
 
-/** Забрать ещё не прочитанное агентом сообщение: ждущее письмо разбудило бы остановленного. */
+/** Забрать ещё не прочитанное агентом сообщение: остановленному «продолжай» ни к чему и при следующем запуске. */
 function withdrawResumeMessage(entry, state, { env = process.env, adapterSet = adapters } = {}) {
   const box = mailbox(entry, env, adapterSet);
   box?.adapter.withdraw(box.to, messageId(state), env);

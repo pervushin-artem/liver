@@ -1,0 +1,21 @@
+{
+  "_comment": "Работа лежащих не читается: испорченное сообщение очереди и испорченное состояние моста Codex. Вслепую не поднимают никого; соседа, у которого работа читается, поднимают.",
+  "sleepEnabled": true,
+  "agents": {
+    "claude:rp": {
+      "token": true,
+      "wanted": true,
+      "sleeping": true
+    },
+    "claude:ok": {
+      "token": true,
+      "wanted": true,
+      "sleeping": true
+    },
+    "codex:cx": {
+      "token": true,
+      "wanted": true,
+      "sleeping": true
+    }
+  }
+}

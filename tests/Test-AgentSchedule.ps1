@@ -7,8 +7,7 @@
 #     tests/test-schedule-golden.mjs): транскрипт и файлы агента -> panel-schedule.json и
 #     задания к доставке — поле в поле, кириллица в тексте задания цела;
 #   - ядро не ответило — в обходе ничего не выполняется, в журнале одна строка;
-#   - отметка о выполнении — по сути задания, граница разбора цела; файл занят — «не записано»;
-# и сроки Codex, которые супервизор читает сам.
+#   - отметка о выполнении — по сути задания, граница разбора цела; файл занят — «не записано».
 . (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path $PSScriptRoot -Parent
@@ -190,68 +189,6 @@ try {
     Assert-Equal 'копия заведена — отметка снята' $script:scheduleUnmarked.Count 0
 }
 finally { if (-not (Remove-TestTempDir $root)) { $script:failed++ } }
-
-Write-Host 'Сроки Codex:' -ForegroundColor Cyan
-
-# Формы записей взяты с живого расписания агента Codex.
-function New-CodexAgent([string]$Json) {
-    $dir = Join-Path ([IO.Path]::GetTempPath()) ("codex-due-{0}" -f [guid]::NewGuid())
-    New-Item -ItemType Directory -Force -Path (Join-Path $dir 'state') | Out-Null
-    if ($null -ne $Json) {
-        Set-Content -LiteralPath (Join-Path $dir 'state\schedule.json') -Encoding UTF8 -Value $Json
-    }
-    return $dir
-}
-
-$moment = [DateTime]::Parse('2026-09-03T03:00:00Z').ToUniversalTime()
-
-$dir = New-CodexAgent $null
-try {
-    Assert-True 'без файла расписания — это знание, а не незнание' (Get-CodexNextDue $dir $moment).Known
-    Assert-Equal 'и срока нет' (Get-CodexNextDue $dir $moment).DueAt $null
-}
-finally { if (-not (Remove-TestTempDir $dir)) { $script:failed++ } }
-
-# Берётся САМЫЙ РАННИЙ срок из всех: поднять агента надо к первому из них, а не к
-# любому. Здесь разовое пробуждение раньше крона.
-$dir = New-CodexAgent ('{"version":1,"crons":[{"jobId":"a","expression":"34 9 * * *","nextRunAt":"2026-09-03T06:34:00.000Z","expiresAt":"2026-09-09T05:28:34.956Z"}],' +
-    '"wakeups":[{"wakeupId":"w","runAt":"2026-09-03T05:28:51.832Z"}],"locks":0}')
-try {
-    $due = Get-CodexNextDue $dir $moment
-    Assert-Equal 'взят самый ранний срок из крона и пробуждения' ($due.DueAt.ToString('o')) '2026-09-03T05:28:51.8320000Z'
-}
-finally { if (-not (Remove-TestTempDir $dir)) { $script:failed++ } }
-
-# Просроченное по TTL задание мост при подъёме просто удалит. Поднимать ради него
-# агента — значит будить машину впустую, причём каждый час.
-$dir = New-CodexAgent '{"version":1,"crons":[{"jobId":"a","expression":"7 * * * *","nextRunAt":"2026-09-03T03:07:00.000Z","expiresAt":"2026-09-01T00:00:00.000Z"}],"wakeups":[],"locks":0}'
-try { Assert-Equal 'протухшее задание срока не даёт' (Get-CodexNextDue $dir $moment).DueAt $null }
-finally { if (-not (Remove-TestTempDir $dir)) { $script:failed++ } }
-
-# Битый файл — незнание. Считать его «расписаний нет» значило бы позволить агенту
-# уснуть навсегда с живым расписанием, которое некому прочитать.
-$dir = New-CodexAgent 'не json'
-try { Assert-True 'битое расписание — незнание' (-not (Get-CodexNextDue $dir $moment).Known) }
-finally { if (-not (Remove-TestTempDir $dir)) { $script:failed++ } }
-
-Write-Host 'Когда поднимать Codex:' -ForegroundColor Cyan
-
-$soon = [pscustomobject]@{ Known = $true; DueAt = [DateTime]::Parse('2026-09-03T03:10:00Z').ToUniversalTime() }
-Assert-True 'до срока с запасом — ещё рано' (Test-CodexWakeDue $soon $moment 2) $false
-
-# Поднимаем ЗАРАНЕЕ: мосту нужно время на старт, иначе задание выполнится позже
-# назначенного часа.
-$lead = [pscustomobject]@{ Known = $true; DueAt = [DateTime]::Parse('2026-09-03T03:01:00Z').ToUniversalTime() }
-Assert-True 'за две минуты до срока — пора' (Test-CodexWakeDue $lead $moment 2) $true
-
-$past = [pscustomobject]@{ Known = $true; DueAt = [DateTime]::Parse('2026-09-03T02:00:00Z').ToUniversalTime() }
-Assert-True 'просроченный срок — тем более пора' (Test-CodexWakeDue $past $moment 2) $true
-
-Assert-True 'без срока не поднимаем' (Test-CodexWakeDue ([pscustomobject]@{ Known = $true; DueAt = $null }) $moment 2) $false
-
-# Незнание не должно превращаться в подъём: иначе нечитаемый файл будил бы агента
-# каждую минуту.
-Assert-True 'при незнании не поднимаем' (Test-CodexWakeDue ([pscustomobject]@{ Known = $false; DueAt = $moment }) $moment 2) $false
 
 Write-Host ''
 if ($failed -gt 0) {

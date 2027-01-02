@@ -33,7 +33,7 @@ function New-Row([string]$Dir, [int]$ProcId = 0, [string]$State = 'crashed', [bo
 
 $t0 = Get-Date '2026-11-01T03:23:16'
 function At([double]$Minutes) { return $t0.AddMinutes($Minutes) }
-function Plan($Row, $State, [double]$Minutes) { return (Resolve-SecretaryRevivePlan -Rows @($Row) -State $State -Now (At $Minutes)) }
+function Plan($Row, $State, [double]$Minutes) { return (Resolve-RaisePlan -Rows @($Row) -State $State -Now (At $Minutes)) }
 
 Write-Host 'Упавший секретарь поднимается:' -ForegroundColor Cyan
 $state = @{}
@@ -42,7 +42,7 @@ Assert-True 'в момент обнаружения — ещё не подним
 Assert-True 'причина — выдержка, первая попытка' (@($plan.Skipped | Where-Object { $_.Reason -eq 'backoff' -and $_.Attempt -eq 1 }).Count -eq 1)
 $plan = Plan (New-Row 'sec') $state 1
 Assert-True 'через минуту — поднимаем' ($plan.Revive.Count -eq 1)
-Assert-True 'попытка засчитана' ((Set-SecretaryRevived -State $state -Dir 'sec' -Now (At 1)) -eq 1)
+Assert-True 'попытка засчитана' ((Set-RaiseAttempted -State $state -Dir 'sec' -Now (At 1)) -eq 1)
 $plan = Plan (New-Row 'sec' 4242 'online') $state 2
 Assert-True 'ожил — сторож сообщает «поднят»' ($plan.Recovered.Count -eq 1 -and $plan.Recovered[0].DownSince -eq (At 0))
 $plan = Plan (New-Row 'sec' 4242 'online') $state 3
@@ -74,15 +74,15 @@ Write-Host 'Отметка оператора живёт на диске:' -Fore
 $dir = Join-Path ([IO.Path]::GetTempPath()) ("sec-watch-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $dir | Out-Null
 try {
-    Assert-True 'без отметки — не остановлен' (-not (Test-SecretaryOperatorStop $dir))
-    Set-SecretaryOperatorStop $dir $t0
-    Assert-True '«Остановить» — отметка есть' (Test-SecretaryOperatorStop $dir)
-    $body = [IO.File]::ReadAllBytes((Get-SecretaryStopMarkerPath $dir))
-    Assert-True 'отметка без BOM и читается JSON' ($body[0] -eq [byte][char]'{' -and ((Get-Content -LiteralPath (Get-SecretaryStopMarkerPath $dir) -Raw | ConvertFrom-Json).by -eq 'operator'))
-    Clear-SecretaryOperatorStop $dir
-    Assert-True '«Запустить» — отметки нет' (-not (Test-SecretaryOperatorStop $dir))
-    Clear-SecretaryOperatorStop $dir
-    Assert-True 'снять отсутствующую — не ошибка' (-not (Test-SecretaryOperatorStop $dir))
+    Assert-True 'без отметки — не остановлен' (-not (Test-AgentOperatorStop $dir))
+    Set-AgentOperatorStop $dir $t0
+    Assert-True '«Остановить» — отметка есть' (Test-AgentOperatorStop $dir)
+    $body = [IO.File]::ReadAllBytes((Get-AgentStopMarkPath $dir))
+    Assert-True 'отметка без BOM и читается JSON' ($body[0] -eq [byte][char]'{' -and ((Get-Content -LiteralPath (Get-AgentStopMarkPath $dir) -Raw | ConvertFrom-Json).by -eq 'operator'))
+    Clear-AgentOperatorStop $dir
+    Assert-True '«Запустить» — отметки нет' (-not (Test-AgentOperatorStop $dir))
+    Clear-AgentOperatorStop $dir
+    Assert-True 'снять отсутствующую — не ошибка' (-not (Test-AgentOperatorStop $dir))
 
     # Последнее сообщение — по переписке, а не по запуску службы (bridge.pid).
     Assert-True 'переписки нет — времени нет' ($null -eq (Get-SecretaryLastActivity $dir))
@@ -125,24 +125,25 @@ for ($minute = 0; $minute -le 59; $minute++) {
     $row = $(if ($alive) { New-Row 'sec' 4242 'online' } else { New-Row 'sec' })
     $alive = $false
     $plan = Plan $row $state $minute
-    foreach ($r in $plan.Revive) { Set-SecretaryRevived -State $state -Dir 'sec' -Now (At $minute) | Out-Null; $revivedAt += $minute; $alive = $true }
+    foreach ($r in $plan.Revive) { Set-RaiseAttempted -State $state -Dir 'sec' -Now (At $minute) | Out-Null; $revivedAt += $minute; $alive = $true }
     if ($plan.GaveUp.Count) { $gaveUpAt += $minute }
 }
 # Служба живёт минуту, смерть замечается на следующей: 0 → 1; 3 → 8; 10 → 25.
 Assert-True 'подъёмы на 1-й, 8-й и 25-й минуте (1, 5, 15 после каждой смерти)' (($revivedAt -join ',') -eq '1,8,25') ("подъёмы: {0}" -f ($revivedAt -join ','))
 Assert-True 'сдался ровно один раз — на следующей смерти' (($gaveUpAt -join ',') -eq '27') ("сдался: {0}" -f ($gaveUpAt -join ','))
-Assert-True 'сдавшийся виден как «ПАДАЕТ»' (Test-SecretaryWatchGaveUp $state 'sec')
+Assert-True 'сдавшийся виден как «ПАДАЕТ»' (Test-RaiseGaveUp $state 'sec')
 $plan = Plan (New-Row 'sec') $state 59
 Assert-True 'до конца часа больше не поднимаем' ($plan.Revive.Count -eq 0 -and $plan.Skipped[0].Reason -eq 'exhausted')
-# Через час после первого подъёма он выпадает из окна — сторож пробует снова.
-$plan = Plan (New-Row 'sec') $state 61.5
-Assert-True 'окно в час прошло — снова поднимаем' ($plan.Revive.Count -eq 1) ("причина: {0}" -f (@($plan.Skipped | ForEach-Object Reason) -join ','))
+foreach ($minute in 61.5, 90, 600) { $plan = Plan (New-Row 'sec') $state $minute }
+Assert-True 'и когда окно в час прошло: сдавшийся ждёт человека, как у службы Linux и macOS' ($plan.Revive.Count -eq 0 -and $plan.GaveUp.Count -eq 0 -and (Test-RaiseGaveUp $state 'sec')) ("причина: {0}" -f (@($plan.Skipped | ForEach-Object Reason) -join ','))
+Plan (New-Row 'sec' 4242 'online') $state 601 | Out-Null
+Assert-True 'ожил — счёт с начала' (-not (Test-RaiseGaveUp $state 'sec'))
 
 Write-Host 'Подъём, после которого служба не ожила, — тоже падение:' -ForegroundColor Cyan
 $state = @{}
 $plan = Plan (New-Row 'sec') $state 0
 $plan = Plan (New-Row 'sec') $state 1
-Set-SecretaryRevived -State $state -Dir 'sec' -Now (At 1) | Out-Null
+Set-RaiseAttempted -State $state -Dir 'sec' -Now (At 1) | Out-Null
 $plan = Plan (New-Row 'sec' 0 'starting') $state 2
 $plan = Plan (New-Row 'sec') $state 3.5   # вкладка закрылась, служба так и не встала
 Assert-True 'вторая попытка не сразу, а через 5 мин' ($plan.Revive.Count -eq 0 -and $plan.Skipped[0].Reason -eq 'backoff' -and $plan.Skipped[0].Attempt -eq 2)
@@ -159,7 +160,7 @@ try {
     Plan (New-Row 'sec') $state 0 | Out-Null
     Assert-True 'выдержка из таблицы: через 1 мин ещё рано' ((Plan (New-Row 'sec') $state 1).Revive.Count -eq 0)
     Assert-True 'через 2 мин — подъём' ((Plan (New-Row 'sec') $state 2).Revive.Count -eq 1)
-    Set-SecretaryRevived -State $state -Dir 'sec' -Now (At 2) | Out-Null
+    Set-RaiseAttempted -State $state -Dir 'sec' -Now (At 2) | Out-Null
     Plan (New-Row 'sec' 4242 'online') $state 3 | Out-Null
     Assert-True 'предел из таблицы: после одного подъёма за окно — сдаётся' ((Plan (New-Row 'sec') $state 4).GaveUp.Count -eq 1)
 }
@@ -174,7 +175,7 @@ foreach ($hour in 0..5) {
     $base = $hour * 90
     Plan (New-Row 'sec') $state $base | Out-Null
     $plan = Plan (New-Row 'sec') $state ($base + 1)
-    if ($plan.Revive.Count) { Set-SecretaryRevived -State $state -Dir 'sec' -Now (At ($base + 1)) | Out-Null; $count++ }
+    if ($plan.Revive.Count) { Set-RaiseAttempted -State $state -Dir 'sec' -Now (At ($base + 1)) | Out-Null; $count++ }
     Plan (New-Row 'sec' 4242 'online') $state ($base + 2) | Out-Null
 }
 Assert-True 'шесть падений раз в полтора часа — шесть подъёмов' ($count -eq 6) ("подъёмов: {0}" -f $count)
@@ -209,7 +210,7 @@ $script:secretaryWatch = @{}
 $secretaryReviveMax = 3
 
 function New-PanelRow([int]$ProcId = 0, [string]$State = 'crashed') {
-    $row = New-Row $secDir $ProcId $State (Test-SecretaryOperatorStop $secDir)
+    $row = New-Row $secDir $ProcId $State (Test-AgentOperatorStop $secDir)
     $row | Add-Member -NotePropertyName Провайдер -NotePropertyValue 'Секретарь'
     return $row
 }
@@ -261,19 +262,19 @@ try {
     # «Остановить» оператора: отметка на диске, сторож молчит.
     $script:secretaryWatch = @{}; $script:started = @()
     $result = Invoke-PanelAction 'stop' (New-PanelRow 4242 'online') '' @()
-    Assert-True '«Остановить» пишет отметку и гасит службу' ($result.Ok -and (Test-SecretaryOperatorStop $secDir) -and ($script:stopped -contains $secDir))
+    Assert-True '«Остановить» пишет отметку и гасит службу' ($result.Ok -and (Test-AgentOperatorStop $secDir) -and ($script:stopped -contains $secDir))
     foreach ($minute in 20, 21, 30, 60) { Invoke-WatchAt (New-PanelRow 0 'reserve') $minute | Out-Null }
     Assert-True 'остановленного (в резерве) сторож не поднимает' ($script:started.Count -eq 0)
     $result = Invoke-PanelAction 'start' (New-PanelRow 0 'reserve') '' @()
-    Assert-True '«Запустить» снимает отметку' ($result.Ok -and -not (Test-SecretaryOperatorStop $secDir) -and $script:started.Count -eq 1)
+    Assert-True '«Запустить» снимает отметку' ($result.Ok -and -not (Test-AgentOperatorStop $secDir) -and $script:started.Count -eq 1)
     $result = Invoke-PanelAction 'stop-all' $null '' @((New-PanelRow 4242 'online'))
-    Assert-True '«Остановить всех» — тоже решение оператора' ($result.Ok -and (Test-SecretaryOperatorStop $secDir))
-    Clear-SecretaryOperatorStop $secDir
+    Assert-True '«Остановить всех» — тоже решение оператора' ($result.Ok -and (Test-AgentOperatorStop $secDir))
+    Clear-AgentOperatorStop $secDir
 
     # «В резерв»: живого гасит, упавшего только отмечает; сторож и старт его не поднимают.
     $script:secretaryWatch = @{}; $script:started = @(); $script:stopped = @()
     $result = Invoke-PanelAction 'reserve' (New-PanelRow 4242 'online') '' @()
-    Assert-True '«В резерв» живого: отметка и остановка' ($result.Ok -and (Test-SecretaryOperatorStop $secDir) -and ($script:stopped -contains $secDir))
+    Assert-True '«В резерв» живого: отметка и остановка' ($result.Ok -and (Test-AgentOperatorStop $secDir) -and ($script:stopped -contains $secDir))
     Assert-True '«В резерв» отвечает словами резерва' ($result.Message -eq (Get-PanelText 'ps.action.reserve_done' @{ name = ((Get-PanelText 'ps.provider.secretary') + '/sec-main') })) $result.Message
     foreach ($minute in 70, 71, 80, 120) { Invoke-WatchAt (New-PanelRow 0 'reserve') $minute | Out-Null }
     Assert-True 'секретаря в резерве сторож не поднимает' ($script:started.Count -eq 0)
@@ -281,29 +282,48 @@ try {
     Assert-True 'второй «В резерв» — «уже в резерве», без остановки' (-not $result.Ok -and $result.Message -eq (Get-PanelText 'ps.action.reserve_already' @{ name = ((Get-PanelText 'ps.provider.secretary') + '/sec-main') }) -and $script:stopped.Count -eq 1) $result.Message
     $script:pauseLifted = @('sec-main')
     $result = Invoke-PanelAction 'reserve' (New-PanelRow 0 'reserve') '' @()
-    Assert-True 'ждал подъёма после паузы: отметка паузы — ещё не резерв, «В резерв» исполнен' ($result.Ok -and (Test-SecretaryOperatorStop $secDir)) $result.Message
+    Assert-True 'ждал подъёма после паузы: отметка паузы — ещё не резерв, «В резерв» исполнен' ($result.Ok -and (Test-AgentOperatorStop $secDir)) $result.Message
     $result = Invoke-PanelAction 'stop' (New-PanelRow 0 'reserve') '' @()
     Assert-True '«Остановить» ждущего — подъём отменён, а не «не запущен»' ($result.Ok -and $result.Message -like '*отменён*') $result.Message
     $script:pauseLifted = @()
     $result = Invoke-PanelAction 'start' (New-PanelRow 0 'reserve') '' @()
-    Assert-True '«Вернуть из резерва» — запуск снимает отметку' ($result.Ok -and -not (Test-SecretaryOperatorStop $secDir) -and $script:started.Count -eq 1)
+    Assert-True '«Вернуть из резерва» — запуск снимает отметку' ($result.Ok -and -not (Test-AgentOperatorStop $secDir) -and $script:started.Count -eq 1)
     $script:stopped = @()
     $script:secretaryWatch = @{ $secDir = [pscustomobject]@{ DownSince = (At 0); Restarts = @((At 1)); AwaitingUp = $false; GaveUp = $false } }
     $result = Invoke-PanelAction 'reserve' (New-PanelRow 0 'crashed') '' @()
-    Assert-True '«В резерв» упавшего: отметка без остановки, счёт сторожа сброшен' ($result.Ok -and (Test-SecretaryOperatorStop $secDir) -and $script:stopped.Count -eq 0 -and -not $script:secretaryWatch.ContainsKey($secDir))
-    Clear-SecretaryOperatorStop $secDir
+    Assert-True '«В резерв» упавшего: отметка без остановки, счёт сторожа сброшен' ($result.Ok -and (Test-AgentOperatorStop $secDir) -and $script:stopped.Count -eq 0 -and -not $script:secretaryWatch.ContainsKey($secDir))
+    Clear-AgentOperatorStop $secDir
 
     # Сдавшийся сторож и «Запустить» после починки: счёт обнуляется.
     $script:secretaryWatch = @{ $secDir = [pscustomobject]@{ DownSince = (At 0); Restarts = @((At 1), (At 2), (At 3)); AwaitingUp = $false; GaveUp = $true } }
     $result = Invoke-PanelAction 'start' (New-PanelRow 0 'crash-loop') '' @()
     Assert-True '«Запустить» на «ПАДАЕТ» обнуляет счёт сторожа' ($result.Ok -and -not $script:secretaryWatch.ContainsKey($secDir))
 
-    # Агент Claude: «Остановить» отметку секретаря не пишет.
-    $claude = [pscustomobject]@{ Kind = 'claude'; Провайдер = 'Claude'; Бот = 'x'; Dir = $secDir; ProcessId = 7 }
-    Invoke-PanelAction 'stop' $claude '' @() | Out-Null
-    Assert-True 'остановка Claude не пишет отметку секретаря' (-not (Test-SecretaryOperatorStop $secDir))
+    # Claude и Codex: «Остановить» держит и их — принятая раньше работа не поднимет (что решает ядро — test-service-sleep.mjs).
+    $script:launchRequestedAt = @{}
+    $claude = [pscustomobject]@{ Kind = 'claude'; Key = 'claude:x'; Провайдер = 'Claude'; Бот = 'x'; Dir = (Join-Path $runtime 'x'); ProcessId = 7; StateCode = 'idle' }
+    $raises = { @{ $claude.Dir = [pscustomobject]@{ DownSince = (At 0); Restarts = @((At 1)); AwaitingUp = $false; GaveUp = $true } } }
+    $script:pendingWake = @{ NextAt = At 0; Tried = (& $raises) }
+    $result = Invoke-PanelAction 'stop' $claude '' @()
+    Assert-True '«Остановить» работающего: отметка на диске, счёт подъёмов — заново' ($result.Ok -and (Test-AgentOperatorStop $claude.Dir) -and $script:pendingWake.Tried.Count -eq 0)
+    $result = Invoke-PanelAction 'start' ([pscustomobject]@{ Kind = 'claude'; Key = 'claude:x'; Провайдер = 'Claude'; Бот = 'x'; Dir = $claude.Dir; ProcessId = 0; StateCode = 'sleeping' }) '' @()
+    Assert-True '«Запустить» снимает' ($result.Ok -and -not (Test-AgentOperatorStop $claude.Dir)) $result.Message
+    $claude.ProcessId = 0; $claude.StateCode = 'sleeping'
+    $result = Invoke-PanelAction 'stop' $claude '' @()
+    Assert-True 'спящего: гасить нечего, но удержан' (-not $result.Ok -and (Test-AgentOperatorStop $claude.Dir))
+    Clear-AgentOperatorStop $claude.Dir
+    $claude.StateCode = 'crash-loop'; $script:pendingWake.Tried = (& $raises)
+    $result = Invoke-PanelAction 'stop' $claude '' @()
+    Assert-True 'упавшего: остановлен — поднимать перестали' ($result.Ok -and (Test-AgentOperatorStop $claude.Dir) -and $script:pendingWake.Tried.Count -eq 0)
+    Clear-AgentOperatorStop $claude.Dir
+    $null = Invoke-PanelAction 'stop-all' $null '' @($claude)
+    Assert-True '«Остановить всех» удерживает и лежащего' (Test-AgentOperatorStop $claude.Dir)
+    Set-AgentOperatorStop $claude.Dir
+    $sleepActions = New-SupervisorSleepActions
+    & $sleepActions.StopAgent $claude
+    Assert-True 'сон отметку не ставит и прежней не оставляет' (-not (Test-AgentOperatorStop $claude.Dir))
     $result = Invoke-PanelAction 'reserve' $claude '' @()
-    Assert-True '«В резерв» — только секретарю' (-not $result.Ok -and $result.Message -eq (Get-PanelText 'ps.action.reserve_secretary_only') -and -not (Test-SecretaryOperatorStop $secDir)) $result.Message
+    Assert-True '«В резерв» — только секретарю' (-not $result.Ok -and $result.Message -eq (Get-PanelText 'ps.action.reserve_secretary_only') -and -not (Test-AgentOperatorStop $secDir)) $result.Message
 }
 finally {
     Remove-Item Function:\Get-Date -ErrorAction SilentlyContinue

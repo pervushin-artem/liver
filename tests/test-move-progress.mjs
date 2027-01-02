@@ -25,6 +25,8 @@ import { saveConfig } from "../console-core/config.mjs";
 import { busyAgents, moveActive, moveProgressPath, readMoveProgress, writeMoveProgress } from "../console-core/move-progress.mjs";
 import { clearStopMark, moveHold, writeStopMark } from "../console-core/panel-stop-mark.mjs";
 import { configPath } from "../console-core/paths.mjs";
+import { listFleet } from "../console-core/service/fleet.mjs";
+import { markStopped, stoppedAt } from "../console-core/service/operator-stop.mjs";
 import { runService } from "../console-core/service/service.mjs";
 import { ensureSupervisor } from "../console-core/supervisor.mjs";
 import { MoveError, QUIT_WAIT_MS, refuseLiveUnderTest, restoreRunning, stopEverything, stopWebPanel } from "../install/move-to-liver.mjs";
@@ -213,6 +215,28 @@ test("служба ответила и вышла — остановка уда�
     assert.ok(ended(agents[0]));
     assert.deepEqual(saved.before.map((a) => [a.name, Boolean(a.pid)]), [["Один", true], ["Спящий", false]]);
   } finally { await stopAgents(agents); }
+}));
+
+test("остановка для переезда: отметок «остановлен человеком» не остаётся, а прежние — на месте; и когда служба ответила отказом", () => withSandbox(async ({ env, root }) => {
+  saveConfig({ version: 1, projects: [{ id: "p", workDir: root }], agents: ["one", "held"].map((id) => ({ id, engine: "claude", project: "p", purpose: "t" })) }, configPath(env));
+  const fleet = listFleet({ env, consoles: () => true });
+  for (const agent of fleet) mkdirSync(agent.stateDir, { recursive: true });
+  const [one, held] = ["one", "held"].map((name) => fleet.find((agent) => agent.name === name));
+  markStopped(held, Date.now());
+  for (const ok of [true, false]) {
+    publish(env, [{ name: "one", state: "idle" }]);
+    const service = fakeService(env, (command) => {
+      if (command.action !== "quit") return null;
+      markStopped(one, Date.now()); // так служба отмечает каждого, кого гасит
+      setTimeout(() => rmSync(statusPath(env), { force: true }), 200);
+      return { ok, message: "" };
+    });
+    try {
+      const stopping = stopEverything(env, () => {}, {}, { stopPanel: false, quitWaitMs: 15_000, exitWaitMs: 300, stepMs: 50, settleMs: 0 });
+      if (ok) await stopping; else await assert.rejects(stopping, MoveError);
+    } finally { service.stop(); }
+    assert.deepEqual([stoppedAt(one), stoppedAt(held) === null], [null, false], `ответ службы: ${ok}`);
+  }
 }));
 
 test("после переезда работавшие снова работают, спавшие — спят: служба получает start только для тех, кто работал", () => withSandbox(async ({ env }) => {

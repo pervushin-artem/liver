@@ -1,26 +1,31 @@
-// Есть ли у агентов принятая, но не начатая работа (pendingWork из fleet.mjs) — для супервизора
-// Windows. Он спрашивает то же, что служба Linux и macOS, в двух случаях: перед сном — такого агента
-// не усыпляют — и раз в минуту о лежащих: о сообщении в очереди чата, письме таймера во входящих и
-// сроке расписания Codex Telegram уже не скажет, и агента поднимает супервизор.
+// Работа агентов на диске (agent-work.mjs) — для супервизора Windows. Он спрашивает то же, что служба
+// Linux и macOS, в двух случаях:
 //
-//   node console-core/service/pending-work.mjs (<движок> <id агента> <каталог агента>)…
+//   node console-core/service/pending-work.mjs sleep (<движок> <id агента> <каталог агента>)…
+//     перед сном: true — есть принятая работа или не прочиталось, такого не усыпляют; false — нет;
+//   node console-core/service/pending-work.mjs wake (<движок> <id агента> <каталог агента>)…
+//     раз в минуту о лежащих: work, due — поднять; none — незачем; unknown — не прочиталось.
 //
-// Печатает true или false — по строке на агента, в том же порядке. Не прочиталось — true (как у
-// pendingWork): спать с такой работой нельзя.
+// Печатает по строке на агента, в том же порядке.
 
 import { isMain } from "../platform/is-main.mjs";
-import { pendingWork } from "./fleet.mjs";
+import { pendingWork, wakingWork } from "./agent-work.mjs";
 
-/** Ответы по тройкам (движок, id, каталог); негодная тройка — true: лучше не усыпить. Без аргументов — одна такая. */
-export function pendingWorkAnswers(args = [], env = process.env) {
+/** Ответы по тройкам (движок, id, каталог). Негодная тройка — «не прочиталось»; без троек — одна такая. */
+export function workAnswers(question, args = [], env = process.env) {
+  if (!["sleep", "wake"].includes(question)) throw new Error("pending-work.mjs: первый аргумент — sleep или wake");
   const answers = [];
   for (let i = 0; i < Math.max(args.length, 1); i += 3) {
     const [kind, name, stateDir] = args.slice(i, i + 3);
-    answers.push(!kind || !name || !stateDir || pendingWork({ kind, name, stateDir }, { env }));
+    const known = kind && name && stateDir;
+    const agent = { kind, name, stateDir };
+    if (question === "sleep") answers.push(!known || pendingWork(agent, { env }));
+    else answers.push(known ? wakingWork(agent, { env }) : "unknown");
   }
   return answers;
 }
 
 if (isMain(import.meta.url)) {
-  process.stdout.write(`${pendingWorkAnswers(process.argv.slice(2)).join("\n")}\n`);
+  const [question, ...args] = process.argv.slice(2);
+  process.stdout.write(`${workAnswers(question, args).join("\n")}\n`);
 }

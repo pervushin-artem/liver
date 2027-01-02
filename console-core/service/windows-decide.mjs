@@ -25,7 +25,9 @@ import { claudeProjectsRoot } from "../session-state.mjs";
 import { SUPERVISOR_POLICY } from "../supervisor-policy.mjs";
 import { createTranscriptFinder } from "../transcript-activity.mjs";
 import { limitUntil } from "../usage-limit.mjs";
-import { activityFrom, activityOf, harnessOf, hasToken, isolationSelfCheckFailed, listFleet, pathEngineOf, pendingWork, secretaryLastActivity } from "./fleet.mjs";
+import { pendingWork, wakingWork } from "./agent-work.mjs";
+import { activityFrom, activityOf, harnessOf, hasToken, isolationSelfCheckFailed, listFleet, pathEngineOf, secretaryLastActivity } from "./fleet.mjs";
+import { stoppedAt } from "./operator-stop.mjs";
 import { decideRestart, newRestartState, noteRestartAttempt, restartDueAt } from "./restart-policy.mjs";
 import { createSleepWatch } from "./sleep.mjs";
 import { createStartBarriers } from "./start-barriers.mjs";
@@ -66,7 +68,7 @@ export function createWindowsDecider({ env = process.env } = {}) {
   const claude = createClaudeFacts({ env, now, find: findTranscript });
   const watch = createSleepWatch({ now, probe: () => 0 }); // пробы Telegram — у супервизора
   const barriers = createStartBarriers({ env });
-  const restarts = new Map(); // секретарь → память подъёмов
+  const restarts = new Map(); // агент → память подъёмов: упавшего секретаря, лежащего с принятой работой
   let last = null; // прошлый проход: Map ключ → строка, и его указатели снимка
 
   function takeProcesses({ all, add = [], gone = [] }) {
@@ -133,23 +135,41 @@ export function createWindowsDecider({ env = process.env } = {}) {
     row.state = copies.length > 1 ? "duplicate" : "online";
   }
 
+  /**
+   * Лежащий Claude или Codex, которого ждёт работа: первый подъём — сразу, дальше — выдержка и предел
+   * правил перезапуска, как у службы. Работы больше нет (или её удерживает решение человека) — счёт забыт.
+   */
+  function lookRaised(agent, row, wake, work) {
+    if (work === "none") restarts.delete(agent.key);
+    const memory = restarts.get(agent.key);
+    if (wake && (!memory || decideRestart(memory, { alive: false, now: at }) === "restart")) row.wake = wake;
+    // Поднимали, а он снова лежит с той же работой: не «спит», а упал.
+    if (!memory || !["sleeping", "sleep-probe-failed", "closed"].includes(row.state) || !(memory.gaveUp || (memory.attempts.length && memory.downSince !== null))) return;
+    row.state = memory.gaveUp ? "crash-loop" : "crashed";
+    row.restartAt = restartDueAt(memory);
+  }
+
   /** Лежащий: та же лестница, что у службы. Лежащий агент Claude или Codex на Windows всегда спит. */
   function lookDown(agent, row, known, sleepEnabled) {
     const secretary = agent.kind === "secretary";
-    const wanted = secretary ? !existsSync(join(agent.stateDir, "operator-stop.json")) : true;
+    const wanted = secretary ? stoppedAt(agent) === null : true;
+    let work; // спрошено, только когда ступень дошла
     const { state, wake } = rowState({
       alive: false, lockHeld: known.manual, kind: agent.kind, enabled: agent.enabled, unsupported: false,
       get accessBlocked() { return barriers.access(agent); },
       get isolationBlocked() { return barriers.isolation(agent) || isolationSelfCheckFailed(agent); },
       get tokenReady() { return !known.noToken && hasToken(agent, { env }); },
       wanted, busy: known.launching, paused: known.paused, sleeping: !secretary, sleepEnabled,
-      get pendingWork() { return pendingWork(agent, { env, now: at }); },
+      get pendingWork() { work = wakingWork(agent, { env, now: at }); return work === "work" || work === "due"; },
       probe: known.probeFailed ? "failed" : "sleep", quitting: false,
     });
     row.state = state;
-    // Поднимает супервизор: пока он этого не сделал, агент по-прежнему спит.
-    if (wake) Object.assign(row, { wake, state: !sleepEnabled ? "closed" : known.probeFailed ? "sleep-probe-failed" : "sleeping" });
-    if (!secretary) return;
+    if (!secretary) {
+      // Поднимает супервизор: пока он этого не сделал, агент по-прежнему спит.
+      if (wake) row.state = !sleepEnabled ? "closed" : known.probeFailed ? "sleep-probe-failed" : "sleeping";
+      lookRaised(agent, row, wake, work);
+      return;
+    }
     if (!wanted) restarts.delete(agent.key);
     if (state !== "down") return;
     const memory = restarts.get(agent.key) ?? newRestartState();
@@ -247,6 +267,7 @@ export function createWindowsDecider({ env = process.env } = {}) {
     const present = new Set(fleet.map((agent) => agent.key));
     for (const key of before?.rows.keys() ?? []) if (!present.has(key)) { watch.forget(key); restarts.delete(key); claude.forget(idOf(key)); }
     for (const { do: what, key, at: when } of request.done ?? []) {
+      if (what === "reset") restarts.delete(key); // человек запустил или остановил: счёт подъёмов — заново
       if (what !== "restart") continue;
       if (!restarts.has(key)) restarts.set(key, { ...newRestartState(), downSince: when });
       noteRestartAttempt(restarts.get(key), when);

@@ -84,15 +84,6 @@ try {
     $item.LaunchedAt = $item.LaunchedAt.AddSeconds(-11)
     $null = Invoke-ScheduleDelivery @($down)
     Assert-True 'через 10 с — новая попытка, а не через 90' ($script:starts -eq 2)
-    function global:Test-CodexWakeDue { return $true }
-    function global:Get-CodexNextDue { return $null }
-    $script:codexWokeAt = @{}
-    $said = Invoke-CodexScheduleWake $down (Get-Date)
-    Assert-True 'Codex к сроку: занятый замок попытку не тратит' (-not $said -and $script:codexWokeAt.Count -eq 0) $said
-    function global:Start-AgentFromRow($Row, [switch]$Unattended) { throw 'доступ не одобрен' }
-    $said = Invoke-CodexScheduleWake $down (Get-Date)
-    Assert-True 'прочий отказ назван, обход не прерван, повтор — после выдержки' ($said -like '*sched*доступ не одобрен*' -and $script:codexWokeAt.Count -eq 1) $said
-    . (Get-RealFunction 'Test-CodexWakeDue', 'Get-CodexNextDue')
 
     Write-Host 'Отметка о выполнении не сохранилась:' -ForegroundColor Cyan
     $script:sent = 0
@@ -381,11 +372,9 @@ try {
     $script:timerInputs = @{}
     . (Get-RealFunction 'Invoke-TimersCli')
 
-    Write-Host 'Обход расписания не теряет подъём Codex:' -ForegroundColor Cyan
-    function global:Invoke-CodexScheduleWake($Row, $Now) { return 'codex-wake' }
+    Write-Host 'Обход расписания Codex не касается:' -ForegroundColor Cyan
     function global:Invoke-DurableScheduleCli([string]$Command, $InputObject) { throw 'без агентов Claude ядро не зовётся' }
-    $sweep = Invoke-ScheduleSweep @([pscustomobject]@{ Kind = 'codex'; Бот = 'cx'; Dir = 'C:\x\cx'; ProcessId = 0 })
-    Assert-True 'строка о подъёме Codex к сроку доходит до панели' ($sweep -eq 'codex-wake') $sweep
+    Assert-True 'его к сроку поднимает Invoke-PendingWorkWake, задание выполняет мост' (-not (Invoke-ScheduleSweep @([pscustomobject]@{ Kind = 'codex'; Бот = 'cx'; Dir = 'C:\x\cx'; ProcessId = 0 })))
 
     Write-Host 'Ввод в консоль — свой файл на каждый раз:' -ForegroundColor Cyan
     . (Get-RealFunction 'Start-WakeProcess')
@@ -628,10 +617,15 @@ try {
     $script:supervisorProblems = @{}
     $script:logged = @()
     function global:Write-SupervisorLog([string]$Text) { $script:logged += $Text }
-    # Ядро отвечает за каждого спрошенного: работа есть у тех, чьё имя — в $workFor.
+    # Ядро отвечает за каждого спрошенного: работа есть у тех, чьё имя — в $workFor, у прочих — $otherWork.
     $script:asked = @()
     $script:workFor = @()
-    function global:Get-AgentsPendingWork([object[]]$Rows) { $script:asked += @($Rows).Count; if ($script:coreSilent) { return }; foreach ($row in $Rows) { $script:workFor -contains $row.Бот } }
+    $script:workWord = 'work'; $script:otherWork = 'none'
+    function global:Get-AgentsPendingWork([string]$Question, [object[]]$Rows) {
+        $script:asked += @($Rows).Count
+        if ($script:coreSilent -or $Question -ne 'wake') { return }
+        foreach ($row in $Rows) { if ($script:workFor -contains $row.Бот) { $script:workWord } else { $script:otherWork } }
+    }
     $script:raised = @()
     $script:startError = ''
     function global:Start-AgentFromRow($Row, [switch]$Unattended) {
@@ -641,7 +635,7 @@ try {
     }
     function New-DownRow([string]$Name, [string]$State = 'sleeping') { return [pscustomobject]@{ Kind = 'claude'; Key = "claude:$Name"; Бот = $Name; Dir = "C:\x\$Name"; StateCode = $State; ProcessId = 0 } }
     # Взгляд: новая память, спрошено сейчас. Возвращает поднятых.
-    function Invoke-WakeLook([object[]]$Rows, [datetime]$At) { $script:raised = @(); $script:pendingWake.NextAt = $At; $null = Invoke-PendingWorkWake $Rows $At; return ($script:raised -join ',') }
+    function Invoke-WakeLook([object[]]$Rows, [datetime]$At) { $script:raised = @(); $script:pendingWake.NextAt = $At; $script:wakeSaid = (Invoke-PendingWorkWake $Rows $At).Notice; return ($script:raised -join ',') }
     $t0 = Get-Date
     $script:pendingWake = @{ NextAt = [DateTime]::MinValue; Tried = @{} }
     $script:workFor = @('a', 'b', 'c', 'off', 'alive', 'login')
@@ -649,25 +643,42 @@ try {
     Assert-True 'спит, сбой пробы и «закрыт» при выключенном сне; работающих и тех, кого не запустить, не трогают' ((Invoke-WakeLook $rows $t0) -eq 'a,b,c') ($script:raised -join ',')
     Assert-True 'проба Telegram поднятого второй раз не поднимет' ($script:sleepState.LastLaunchAt['C:\x\a'] -eq $t0)
     $script:asked = @()
-    Assert-True 'следующий вопрос — через минуту, а не на каждом тике' (-not (Invoke-PendingWorkWake $rows $t0.AddSeconds(59)) -and $script:asked.Count -eq 0)
-    Assert-True 'снова лёг, не взяв работу, — ещё раз' ((Invoke-WakeLook $rows $t0.AddSeconds(61)) -eq 'a,b,c') ($script:raised -join ',')
-    $script:pendingWake.Tried['C:\x\a'].Failures = 10
-    Set-ConsoleInputRetry $script:pendingWake.Tried['C:\x\a'] $t0.AddSeconds(61)
-    Assert-True 'ложится раз за разом — пауза растёт' ((Invoke-WakeLook $rows $t0.AddSeconds(180)) -eq 'b,c') ($script:raised -join ',')
+    Assert-True 'следующий вопрос — через минуту, а не на каждом тике' (-not (Invoke-PendingWorkWake $rows $t0.AddSeconds(59)).Raised -and $script:asked.Count -eq 0)
+    # Лёг, не взяв работу: минута за минутой — когда поднимают? Первый раз — сразу ($t0), дальше — как упавшего.
+    $raisedAt = @(); $gaveUpAt = @(); $codes = @()
+    foreach ($minute in 1..180) {
+        if ((Invoke-WakeLook @(New-DownRow 'a') $t0.AddMinutes($minute)) -eq 'a') { $raisedAt += $minute }
+        if ($script:wakeSaid -eq (Get-PanelText 'registry.service.notice.gave_up' @{ name = 'a'; count = 3 })) { $gaveUpAt += $minute }
+        $codes += Get-RaiseStateCode $script:pendingWake.Tried 'C:\x\a'
+    }
+    Assert-True 'подъёмы — через 5 и 15 минут после падения, всего три за час, дальше не по кругу' (($raisedAt -join ',') -eq '6,22') ($raisedAt -join ',')
+    Assert-True 'сдались — сказано один раз' (($gaveUpAt -join ',') -eq '23') ($gaveUpAt -join ',')
+    Assert-True 'видно человеку: сначала «упал», потом «ПАДАЕТ» — и через час тоже' ((@($codes | Select-Object -Unique) -join ',') -eq 'crashed,crash-loop') (@($codes | Select-Object -Unique) -join ',')
+    $script:agentTokens = @{}; $script:agentTokenMissAt = @{}
+    function global:Read-AgentBotToken([string]$Dir) { return '1:a' }
+    Assert-True 'и в строке — «ПАДАЕТ», а не «спит»' ((Get-SleepStatusCode 'C:\x\a') -eq 'crash-loop') (Get-SleepStatusCode 'C:\x\a')
+    $alive = New-DownRow 'a' 'idle'; $alive.ProcessId = 7
+    $null = Invoke-WakeLook @($alive) $t0.AddHours(4)
+    Assert-True 'ожил (подняло сообщение или человек) — больше не «ПАДАЕТ»' ((Get-RaiseStateCode $script:pendingWake.Tried 'C:\x\a') -eq '')
     $script:workFor = @()
-    $null = Invoke-WakeLook $rows $t0.AddSeconds(240)
-    Assert-True 'работу взяли — паузы нет' (-not $script:pendingWake.Tried.ContainsKey('C:\x\a'))
+    $null = Invoke-WakeLook @(New-DownRow 'a' 'crashed') $t0.AddHours(5)
+    Assert-True 'работы больше нет — счёт забыт' (-not $script:pendingWake.Tried.ContainsKey('C:\x\a'))
+    $script:otherWork = 'unknown'; $script:supervisorProblems = @{}
+    Assert-True 'работа не читается — не поднимают, причина в журнале об этом агенте' ((Invoke-WakeLook @(New-DownRow 'a') $t0) -eq '' -and $script:supervisorProblems.ContainsKey('work:claude:a'))
+    $script:otherWork = 'none'; $script:workWord = 'due'; $script:workFor = @('a'); $script:pendingWake.Tried = @{}
+    Assert-True 'срок расписания Codex — поднят и сказано, что к сроку' ((Invoke-WakeLook @(New-DownRow 'a') $t0) -eq 'a' -and $script:wakeSaid -eq (Get-PanelText 'ps.notice.schedule.codex_wake' @{ bot = 'a' }) -and -not $script:supervisorProblems.ContainsKey('work:claude:a')) $script:wakeSaid
+    $script:workWord = 'work'; $script:pendingWake.Tried = @{}; $script:supervisorProblems = @{}
     $script:launchRequestedAt['C:\x\a'] = $t0
     $script:workFor = @('a')
     Assert-True 'запущен только что — не второй раз' ((Invoke-WakeLook @(New-DownRow 'a') $t0.AddSeconds(30)) -eq '')
     $script:launchRequestedAt.Remove('C:\x\a')
     $script:startError = 'locked'
     $null = Invoke-WakeLook @(New-DownRow 'a') $t0
-    Assert-True 'замок занят — не отказ: без журнала, повтор — на следующем взгляде' ($script:pendingWake.Tried.Count -eq 0 -and $script:supervisorProblems.Count -eq 0)
+    Assert-True 'замок занят — не отказ: без журнала, повтор — на следующем взгляде' (@($script:pendingWake.Tried['C:\x\a'].Restarts).Count -eq 0 -and $script:supervisorProblems.Count -eq 0 -and (Invoke-WakeLook @(New-DownRow 'a') $t0.AddMinutes(1)) -eq 'a')
     $script:startError = 'нет лаунчера'
-    $null = Invoke-WakeLook @(New-DownRow 'a') $t0
-    $null = Invoke-WakeLook @(New-DownRow 'a') $t0.AddSeconds(61)
-    Assert-True 'не запускается — в журнале один раз' ($script:supervisorProblems.Count -eq 1 -and @($script:logged | Where-Object { $_ -like '*нет лаунчера*' }).Count -eq 1) ($script:logged -join '; ')
+    foreach ($minute in 0, 1, 6) { $null = Invoke-WakeLook @(New-DownRow 'a') $t0.AddMinutes($minute) }
+    Assert-True 'не запускается — попытка засчитана' (@($script:pendingWake.Tried['C:\x\a'].Restarts).Count -eq 2)
+    Assert-True 'и в журнале один раз' ($script:supervisorProblems.Count -eq 1 -and @($script:logged | Where-Object { $_ -like '*нет лаунчера*' }).Count -eq 1) ($script:logged -join '; ')
     $script:startError = ''
     $script:pendingWake.Tried = @{}
     $many = @(1..120 | ForEach-Object { New-DownRow "m$_" })
@@ -677,17 +688,58 @@ try {
     Assert-True 'сотня сразу — порциями, вопрос — частями, остальные — через шаг пробы' ($count -eq $script:sleepConfig.MaxProbes -and ($script:asked -join ',') -eq '50,50,20' -and $script:pendingWake.NextAt -eq $t0.AddSeconds($script:sleepConfig.ProbeSeconds)) "$count; $($script:asked -join ',')"
     $script:coreSilent = $true
     Assert-True 'ядро не ответило — не поднимается никто, в журнале — причина' ((Invoke-WakeLook $rows $t0.AddHours(1)) -eq '' -and $script:supervisorProblems.ContainsKey('pending-work'))
+    Assert-True 'и следующий вопрос — через 5 минут: безответный держит цикл до своего срока' ($script:pendingWake.NextAt -eq $t0.AddHours(1).AddMinutes(5))
+
+    Write-Host 'Вопрос ядру — с пределом времени:' -ForegroundColor Cyan
+    $slowScript = Join-Path $root 'slow.mjs'
+    [IO.File]::WriteAllText($slowScript, "if (process.argv[2] === 'hang') setInterval(() => {}, 1000); else if (process.argv[2] === 'fail') { console.log('x'); process.exit(3); } else console.log(process.argv.slice(2).join('\n'));")
+    Assert-True 'ответил — строки вывода, аргументы дошли ровно' ((@(Invoke-NodeLines @($slowScript, 'один два', 'a"b')) -join '|') -eq 'один два|a"b')
+    Assert-True 'вышел с ошибкой — ответа нет' (@(Invoke-NodeLines @($slowScript, 'fail')).Count -eq 0)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $hung = @(Invoke-NodeLines @($slowScript, 'hang') 2)
+    Assert-True 'завис — снят по сроку, цикл идёт дальше' ($hung.Count -eq 0 -and $clock.Elapsed.TotalSeconds -ge 2 -and $clock.Elapsed.TotalSeconds -lt 20) "$($clock.Elapsed.TotalSeconds) с"
+
+    Write-Host 'Дела тика — по строкам последнего прохода:' -ForegroundColor Cyan
+    $script:duties = @()
+    function Add-Duty([string]$Name, [object[]]$Rows) { $script:duties += ('{0}:{1}' -f $Name, (@($Rows | ForEach-Object { $_.Бот }) -join '+')) }
+    function New-LatestRows([string]$Name) { return @([pscustomobject]@{ Бот = $Name; Disabled = $false; Problem = $null }, [pscustomobject]@{ Бот = 'выключен'; Disabled = $true; Problem = $null }) }
+    # Тик: $Due — подошли ли сроки тех, кто ходит не на каждом. Возвращает, кто позван и с какими строками.
+    function Invoke-DutyTick([switch]$Due, [switch]$Paused) {
+        $scheduleSweepSeconds = 60; $panelTimersSyncSeconds = 30; $modelServerEnsureSeconds = 30
+        if ($Due) { $script:scheduleNextSweep = $script:panelTimersNextSync = $script:modelServerNextEnsure = [DateTime]::MinValue }
+        $script:duties = @(); $script:dutyPaused = [bool]$Paused
+        function Test-FleetPaused { return $script:dutyPaused }
+        function Select-RowsNotHeldByPause([object[]]$Rows) { return $Rows }
+        function Update-AgentSleep([object[]]$Rows) { Add-Duty 'сон' $Rows; if ($script:sleepBreaks) { throw 'сон сломан' } }
+        function Invoke-PendingWorkWake([object[]]$Rows) { Add-Duty 'работа' $Rows; return [pscustomobject]@{ Raised = $script:dutyRaised; Notice = '' } }
+        function Invoke-ScheduleSweep([object[]]$Rows) { Add-Duty 'расписание' $Rows }
+        function Invoke-PanelTimersSync([object[]]$Rows) { Add-Duty 'таймеры' $Rows }
+        function Invoke-ModelServerEnsure { Add-Duty 'модели' @() }
+        function Invoke-ScheduleDelivery([object[]]$Rows) { Add-Duty 'доставка' $Rows }
+        $script:dutyAnswer = Invoke-SupervisorDuties
+        return ($script:duties -join ' ')
+    }
+    $script:sleepBreaks = $false; $script:dutyRaised = $false
+    $script:consoleInputs = New-ConsoleInputQueue; $script:timerInputs = @{}
+    $script:latestRows = New-LatestRows 'первый'
+    $called = Invoke-DutyTick -Due
+    Assert-True 'все дела — с включёнными строками прохода' ($called -eq 'сон:первый работа:первый расписание:первый таймеры:первый модели: доставка:первый') $called
+    $script:latestRows = New-LatestRows 'второй'
+    $called = Invoke-DutyTick
+    Assert-True 'новый проход — новые строки у каждого; до срока не зовутся обход, таймеры и модели' ($called -eq 'сон:второй работа:второй доставка:второй') $called
+    Assert-True 'сказать и пересчитывать нечего' (-not $script:dutyAnswer.Notice -and -not $script:dutyAnswer.Refresh)
+    $called = Invoke-DutyTick -Due -Paused
+    Assert-True 'на паузе — только таймеры: подъёмы они задерживают сами' ($called -eq 'таймеры:второй') $called
+    $script:sleepBreaks = $true; $script:dutyRaised = $true
+    $called = Invoke-DutyTick
+    Assert-True 'сбой одного дела другим не мешает и назван' ($called -eq 'сон:второй работа:второй доставка:второй' -and $script:dutyAnswer.Notice -like '*сон сломан*' -and $script:dutyAnswer.Refresh) "$called / $($script:dutyAnswer.Notice)"
+    $script:latestRows = @()
 
     Write-Host 'Цикл супервизора не держит процессор:' -ForegroundColor Cyan
     Assert-True 'без экрана тик 250 мс' ((Get-SupervisorTickMilliseconds $true) -eq 250)
     Assert-True 'с экраном 100 мс: клавиши не запаздывают' ((Get-SupervisorTickMilliseconds $false) -eq 100)
     $source = Get-SupervisorText $repoRoot
     Assert-True 'цикл спит столько, сколько велит Get-SupervisorTickMilliseconds' ($source -match 'Start-Sleep -Milliseconds \$tickMilliseconds' -and $source -notmatch 'Start-Sleep -Milliseconds 50\s')
-    # Замок в подпись состояния не входит: строки экрана держали бы его занятым, пока у кого-нибудь не сменится состояние.
-    $locked = [pscustomobject]@{ Статус = 'спит'; PID = '-'; Действие = ''; Модель = ''; ВнеВкладки = $false; LockHeld = $true }
-    $freed = $locked.PSObject.Copy(); $freed.LockHeld = $false
-    Assert-True 'принятую работу ищут по строкам последнего прохода, а не экрана' ((Get-StatusSignature @($locked)) -eq (Get-StatusSignature @($freed)) -and $source.Contains('Invoke-PendingWorkWake (Select-RowsNotHeldByPause (Get-ActiveRows $script:latestRows))'))
-    Assert-True 'включённые строки считаются один раз на тик' (([regex]::Matches($source, 'Get-ActiveRows \$rows')).Count -eq 1)
     Assert-True 'живой агент есть' (Test-AnyRowOccupied @([pscustomobject]@{ ProcessId = 0 }, [pscustomobject]@{ ProcessId = 7 }))
     Assert-True 'лаунчер ещё держит замок — пересчёт нужен' (Test-AnyRowOccupied @([pscustomobject]@{ ProcessId = 0; LockHeld = $true }))
     Assert-True 'живых нет' (-not (Test-AnyRowOccupied @([pscustomobject]@{ ProcessId = 0 })))
