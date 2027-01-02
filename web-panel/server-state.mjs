@@ -74,9 +74,9 @@ function currentModel(stateDir, fallback) {
   return isClaudeModel(value) ? value : fallback;
 }
 
-/** Что мост Codex сообщил о себе в state.json: разлогин и итог проверки изоляции
+/** Что мост Codex сообщил о себе в state.json: разлогин (loginRestart — сменили аккаунт, нужен перезапуск, а не вход) и итог проверки изоляции
  *  при последнем старте (codex-bridge/bridge.mjs, checkIsolationOrStop). */
-function codexBridgeState(stateDir, t) {
+export function codexBridgeState(stateDir, t) {
   try {
     const raw = JSON.parse(readFileSync(join(stateDir, "state", "state.json"), "utf8").replace(/^\uFEFF/, ""));
     // Проблемы — ключами (issues) на языке панели; мост прежней версии оставил только
@@ -87,6 +87,7 @@ function codexBridgeState(stateDir, t) {
     const limit = lm?.lastLimit && typeof lm.lastLimit.kind === "string" && /^[a-z_]{1,32}$/.test(lm.lastLimit.kind) ? { kind: lm.lastLimit.kind, at: String(lm.lastLimit.at ?? "") } : null;
     return {
       authFailure: Boolean(raw?.authFailure),
+      loginRestart: raw?.authFailure?.restart === true,
       // Режим приватности бота (getMe can_read_all_group_messages): в группе видны только упоминания.
       groupPrivacy: raw?.botPrivacy === true,
       // Группы на паузе петли ботов: туда не уходят ответы агента, и финальный — тоже (bridge.mjs noteDroppedFinal).
@@ -103,7 +104,7 @@ function codexBridgeState(stateDir, t) {
         : null,
     };
   } catch {
-    return { authFailure: false, isolation: null };
+    return { authFailure: false, loginRestart: false, isolation: null };
   }
 }
 

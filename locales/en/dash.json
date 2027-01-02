@@ -5,6 +5,7 @@
   "dash.warn.access_risks": { "one": "access: {count} risk", "other": "access: {count} risks" },
   "dash.warn.access_bypassed": "access changed outside the panel",
   "dash.warn.codex_login": "Codex sign-in needed",
+  "dash.warn.codex_restart": "the ChatGPT sign-in was changed — restart the agent, the conversation is kept",
   "dash.warn.isolation_failed": "the agent did not start because its protection check failed",
   "dash.open": "Open",
   "dash.run.queued": "queued",

@@ -243,6 +243,7 @@ test("«сейчас»: работает — последний шаг; лими
   const now = (entry, last = null, chat = null) => activityNow({ entry, states, last, chat, t: ru });
   assert.deepEqual(now({ state: "working", since }, { kind: "step", text: "смотрит menu.md" }), { kind: "working", text: "смотрит menu.md", since });
   assert.deepEqual(now({ state: "working", since }, { kind: "out", text: "x" }), { kind: "working", text: ru("activity.now.working"), since });
+  assert.equal(activityNow({ entry: { state: "need-login", since }, states, hint: "перезапустите", t: ru }).text, "НУЖЕН ЛОГИН: перезапустите", "точная подсказка агента — вместо каталога");
   assert.deepEqual(now({ state: "limit", since, limit: { message: "Лимит ChatGPT закончился" } }), { kind: "limit", text: "Лимит ChatGPT закончился", since });
   assert.equal(now({ state: "idle", since }).kind, "idle");
   assert.equal(now({ state: "sleeping", since }).kind, "sleeping");

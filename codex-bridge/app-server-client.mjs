@@ -2,6 +2,7 @@
 import { dirname, join } from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
+import { codexLoginRefusal } from "../console-core/codex-login.mjs";
 import { killTree, prepareTree, spawnTree } from "../console-core/platform/process-tree.mjs";
 import { late } from "../console-core/wiring.mjs";
 import { isSlowAnswer, timeoutVerdict } from "./app-server-restart.mjs";
@@ -18,13 +19,13 @@ export function appServerError(kind, detail) {
 // Что делать при разлогине — одним понятным сообщением, а не сырой ошибкой.
 const BRIDGE_DIR = dirname(fileURLToPath(import.meta.url));
 const CODEX_CLI = `node "${join(BRIDGE_DIR, "node_modules", "@openai", "codex", "bin", "codex.js")}"`;
-// Человеку — кнопка панели «Подключить ChatGPT»: она одна на Windows, macOS и Linux. Раньше
-// здесь была команда для PowerShell, которой на Mac и Linux нет (16.12.2026).
-const LOGIN_HELP_CONSOLE = `Вход в Codex истёк. Нажмите «Подключить ChatGPT» в панели Liver или войдите в терминале: ${CODEX_CLI} login — откроется браузер. После входа напишите агенту что угодно.`;
-// Для строк консоли — только узнаваемые тексты разлогина: «401» встречается и в метках
-// времени, по нему прятали бы чужие ошибки.
-const AUTH_STDERR_PATTERNS = [/refresh token was revoked/i, /could not be refreshed/i, /sign in again/i, /invalid_jwt/i];
-let authConsoleNoticeShown = false;
+/** Что делать — в консоль, по виду отказа (codexLoginRefusal). Человеку — кнопка панели: она одна на Windows, macOS и Linux. */
+const LOGIN_HELP_CONSOLE = {
+  restart: "Вход в ChatGPT на этом компьютере сменился, а запущенный Codex держит прежний. Нажмите «Перезапустить» у агента в панели Liver: разговор сохранится.",
+  login: `Вход в Codex истёк. Нажмите «Подключить ChatGPT» в панели Liver или войдите в терминале: ${CODEX_CLI} login — откроется браузер. После входа напишите агенту что угодно.`,
+};
+/** Виды отказа, о которых консоль уже сказала. */
+const loginHelpShown = new Set();
 
 /** Зависимости — из объекта моста (bridge.mjs): значения сразу, функции других модулей — при вызове (late). */
 export function defineAppServerClient(bridge) {
@@ -79,13 +80,14 @@ export function defineAppServerClient(bridge) {
       this.child.stderr.on("data", (chunk) => {
         const text = chunk.trimEnd();
         if (!text) return;
-        // Разлогин даёт десятки одинаковых строк в секунду (06.11.2026: экран ошибок без
-        // единой подсказки, что делать). Первую показываем с инструкцией, повторы — нет.
-        if (AUTH_STDERR_PATTERNS.some((pattern) => pattern.test(text))) {
-          if (!authConsoleNoticeShown) {
-            authConsoleNoticeShown = true;
+        // Разлогин даёт десятки одинаковых строк в секунду. Первую показываем с инструкцией,
+        // повторы — нет. Узнаётся только по словам самого Codex: «401» встречается и в метках времени.
+        const refusal = codexLoginRefusal(text);
+        if (refusal) {
+          if (!loginHelpShown.has(refusal)) {
+            loginHelpShown.add(refusal);
             console.error(`[app-server] ${text.split("\n")[0].slice(0, 300)}`);
-            console.error(`[auth] ${LOGIN_HELP_CONSOLE}\n[auth] Повторы этой ошибки дальше скрыты.`);
+            console.error(`[auth] ${LOGIN_HELP_CONSOLE[refusal]}\n[auth] Повторы этой ошибки дальше скрыты.`);
           }
           return;
         }

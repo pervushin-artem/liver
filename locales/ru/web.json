@@ -795,6 +795,7 @@
   "activity.error.api": "Ошибка API: {text}",
   "activity.error.unknown": "ход оборвался ошибкой",
   "activity.error.login": "вход в {service} истёк — нужен новый вход",
+  "activity.error.login_restart": "вход в {service} сменился — агента нужно перезапустить",
   "activity.error.delivery": "не доставлено в Telegram: {text}",
   "activity.system.compacted": "разговор сжат",
   "activity.system.aborted": "ход прерван",

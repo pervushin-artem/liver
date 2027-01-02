@@ -23,7 +23,7 @@ export function createAppServerLifecycle(bridge) {
     slimProfile, slots, state, stateDir, streamedItemsEver, workspace,
   } = bridge;
   const {
-    anyActiveTurn, handleCodexNotification, helpersGone, initializeCodexThread, ownerChat, pumpInputs,
+    anyActiveTurn, handleCodexNotification, helpersGone, initializeCodexThread, loginReread, ownerChat, pumpInputs,
     reportTrouble, runLifecycleTransition, saveState, sendText, slotNotSaved, stateNotSaved,
   } = late(bridge, "мост Codex");
 
@@ -217,6 +217,7 @@ export function createAppServerLifecycle(bridge) {
   function publishBackend(client) {
     client.markReady();
     runtime.appServer = client;
+    if (loginReread()) void saveState().catch(stateNotSaved);
   }
 
   /** Подъём app-server по одному: следующий ждёт конца предыдущего (удачного или нет). */

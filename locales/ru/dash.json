@@ -5,6 +5,7 @@
   "dash.warn.access_risks": { "one": "доступ: {count} риск", "few": "доступ: {count} риска", "many": "доступ: {count} рисков", "other": "доступ: {count} риска" },
   "dash.warn.access_bypassed": "доступ изменён в обход панели",
   "dash.warn.codex_login": "нужен вход в Codex",
+  "dash.warn.codex_restart": "вход в ChatGPT сменился — перезапустите агента, разговор сохранится",
   "dash.warn.isolation_failed": "агент не запустился из‑за ошибки проверки защиты",
   "dash.open": "Открыть",
   "dash.run.queued": "в очереди",

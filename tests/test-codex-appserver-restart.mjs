@@ -96,7 +96,7 @@ test("мост по исходнику: app-server виден ходам тол�
   const sets = [...bridgeSource.matchAll(/\bappServer = ([^;]+);/g)].map((m) => m[1]);
   assert.deepEqual(sets.filter((value) => value !== "null"), ["client"], `присвоения: ${sets.join(", ")}`);
   const src = bridgeFile("app-server-lifecycle.mjs");
-  assert.match(src, /function publishBackend\(client\) \{\s*client\.markReady\(\);\s*runtime\.appServer = client;\s*\}/);
+  assert.match(src, /function publishBackend\(client\) \{\s*client\.markReady\(\);\s*runtime\.appServer = client;/);
   // Тело функции фабрики — до закрывающей скобки на её отступе (функции модуля — внутри createAppServerLifecycle).
   const body = (name) => { const from = src.indexOf(name); assert.ok(from >= 0, name); return src.slice(from, from + src.slice(from).search(/\n  \}\n/)); };
   for (const name of ["async function ensureLocalBackendNow", "function startCodexBackend"]) {

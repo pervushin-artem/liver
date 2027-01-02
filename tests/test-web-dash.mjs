@@ -208,6 +208,20 @@ test("защита Codex не подтвердилась — кнопка чин
   assert.equal(down.hint, "агент не запустился из‑за ошибки проверки защиты");
 });
 
+test("вход в ChatGPT сменился — зовём перезапустить агента, а не войти заново", () => {
+  const registry = (loginRestart) => ({ ...healthyRegistry("codex"), bridge: { authFailure: true, loginRestart, isolation: { ok: true } } });
+  const restartHint = translator("ru")("dash.warn.codex_restart");
+  const state = AGENT_STATES.find((s) => s.code === "need-login");
+  const item = (loginRestart, entry) => dash.attentionItems([{ key: "codex:x", name: "x", entry, registry: registry(loginRestart) }], AGENT_STATES)[0];
+  const needLogin = { state: "need-login", label: state.label, pid: 7 };
+  assert.deepEqual([{ ...item(true, needLogin).fix }, item(true, needLogin).hint], [{ action: "restart" }, restartHint]);
+  assert.deepEqual([{ ...item(true, { state: "closed" }).fix }, item(true, { state: "closed" }).hint], [{ action: "start" }, restartHint], "не запущен — новый запуск прочитает вход сам");
+  assert.equal(item(false, needLogin).hint, state.hint, "вход истёк — подсказка каталога");
+  assert.equal(item(false, needLogin).fix.action, undefined);
+  assert.equal(dash.stateHint(state, registry(true)), restartHint, "страница агента — то же");
+  assert.equal(dash.stateHint(state, healthyRegistry("claude")), state.hint);
+});
+
 test("колонка таймеров: действующие по сроку, пауза следом, закончившиеся не показываются", () => {
   const now = new Date(2026, 9, 31, 14, 58);
   const at = (d, h, m) => new Date(2026, 9, d, h, m).toISOString();

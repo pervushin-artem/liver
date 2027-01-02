@@ -72,7 +72,7 @@ function agentLiveBlock(key) {
     h("h2", {}, t("agent.live.title")),
     h("div", { class: "row" }, statusBadge(entry, { stale: !running }),
       h("span", { class: "muted" }, [sinceText(entry), entry?.lastActivity ? t("agent.live.last_message", { ago: ago(entry.lastActivity) }) : ""].filter(Boolean).join(" · "))),
-    entry && stateOf(entry.state)?.hint ? h("p", { class: "hint" }, stateOf(entry.state).hint) : null,
+    entry && stateOf(entry.state)?.hint ? h("p", { class: "hint" }, AgentDash.stateHint(stateOf(entry.state), agent)) : null,
     running ? h("div", { class: "actions" }, ...cardActions(entry, agent && !agent.enabled),
       AgentDash.wakeOffered(entry, engineCaps(agent?.engine)) ? actionButton("wake", key) : null, log) :
       [h("p", { class: "hint" }, fleet?.supervisor.message ?? ""), h("div", { class: "actions" }, log)]);

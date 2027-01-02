@@ -22,6 +22,7 @@ import { createTurnConsole } from "../codex-bridge/turn-console.mjs";
 import { createTurnEvents } from "../codex-bridge/turn-events.mjs";
 import { createTurnFinalization } from "../codex-bridge/turn-finalization.mjs";
 import { createTurnItems } from "../codex-bridge/turn-items.mjs";
+import { tr } from "../codex-bridge/bridge-texts.mjs";
 import { TURN_ORIGIN_FILE } from "../codex-bridge/turn-origin.mjs";
 import { createTurns } from "../codex-bridge/turns.mjs";
 
@@ -75,6 +76,7 @@ function bridge({ denied = new Set(), finalization = false } = {}) {
     try { return await fn(...args); } finally { Object.assign(console, quiet); }
   };
   t.accept = silent((chatId, messageId, text, options) => b.runLifecycleTransition(() => b.acceptInput(chatId, messageId, [{ type: "text", text }], options)));
+  t.loginReread = () => b.loginReread();
   t.submitFailed = silent((error) => b.reportSubmitFailure("A", 99, error));
   t.complete = (id) => {
     for (const name of Object.keys(quiet)) console[name] = () => {};
@@ -156,6 +158,28 @@ test("метку «нужен вход» ставит разлогин, сним
   assert.ok(marked());
   await t.submitFailed(new Error(LIMIT));
   assert.ok(!marked() && JSON.parse(t.disk).authFailure === null, "лимит на передаче сообщения — то же");
+});
+
+test("вошли в другой аккаунт ChatGPT: агент просит перезапуск, а не вход; метку снимает новый app-server, обычный разлогин — нет", async () => {
+  const OTHER = "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.";
+  const REVOKED = "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.";
+  const t = bridge({ finalization: true });
+  await t.submitFailed(new Error(OTHER));
+  assert.equal(t.state().authFailure?.restart, true);
+  assert.equal(JSON.parse(t.disk).authFailure.restart, true, "метка — на диске");
+  assert.ok(t.sent.at(-1)[1].includes(tr("codex.login.restart")), t.sent.at(-1)[1]);
+  assert.match(tr("codex.login.restart"), /\/restart/);
+  assert.equal(t.loginReread(), true);
+  assert.equal(t.state().authFailure, null, "новый app-server прочитал вход заново");
+
+  await t.submitFailed(new Error(REVOKED));
+  assert.ok(t.state().authFailure && !t.state().authFailure.restart);
+  assert.ok(t.sent.at(-1)[1].includes(tr("codex.login.telegram")), "перезапуск не советуем: он не поможет");
+  assert.equal(t.loginReread(), false);
+  assert.ok(t.state().authFailure, "отозванный вход перезапуск не чинит");
+  // Причина сменилась — метка называет последнюю.
+  await t.submitFailed(new Error(OTHER));
+  assert.equal(t.state().authFailure.restart, true);
 });
 
 /** Запись вызова, который создал помощника (схема протокола Codex, ThreadItem). */

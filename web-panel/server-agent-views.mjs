@@ -10,6 +10,7 @@ import { describeEvent, readEvents } from "../console-core/agent-history.mjs";
 import { readNotices } from "../console-core/notices.mjs";
 import { claudeProjectsRoot } from "../console-core/session-state.mjs";
 import { HttpError } from "./server-errors.mjs";
+import { codexBridgeState } from "./server-state.mjs";
 
 /** fleet() — статус флота (server-state.mjs); ownerUserIdOf — владелец по 2FA (server-guard.mjs). */
 export function createAgentViews({ env, tr, findAgent }, { fleet, ownerUserIdOf }) {
@@ -50,7 +51,8 @@ export function createAgentViews({ env, tr, findAgent }, { fleet, ownerUserIdOf 
       const { cursor, reset, entries, last } = buildActivity({ sources, after: url.searchParams.get("after"), chat, t, lang });
       const view = fleet();
       const entry = view.supervisor.running ? view.agents.find((a) => a.key === `${engine}:${id}`) ?? null : null;
-      return { cursor, reset, entries, now: activityNow({ entry, states: view.states, last, chat, t }) };
+      const restart = entry?.state === "need-login" && engineOf(engine).authFailureKind === "bridge-state" && codexBridgeState(stateDir, t).loginRestart;
+      return { cursor, reset, entries, now: activityNow({ entry, states: view.states, last, chat, hint: restart ? t("dash.warn.codex_restart") : "", t }) };
     }],
     // Лицензии панели и программ в установке (console-core/notices.mjs).
     ["GET", /^\/api\/notices$/, () => ({ notices: readNotices() })],

@@ -36,7 +36,8 @@ export function parseBridgeState(parsed) {
     shared: source.shared && typeof source.shared === "object" ? parseThreadRecord(source.shared) : null,
     // Отложенные общие потоки, которые уже не вернуть: их записи на диске — этого агента (disk-usage).
     retiredThreadIds: Array.isArray(source.retiredThreadIds) ? source.retiredThreadIds.filter((id) => typeof id === "string" && id) : [],
-    // Разлогин переживает перезапуск моста: перезапуск его не чинит, чинит только вход.
+    // Разлогин переживает перезапуск моста: чинит его только вход. Метку «сменили аккаунт» (restart)
+    // снимет поднятый app-server (owner-errors.mjs, loginReread).
     authFailure: source.authFailure && typeof source.authFailure === "object" ? source.authFailure : null,
     // Лимит подписки — тоже: {at, until, message}; снимается успешным ходом или сроком.
     usageLimit: source.usageLimit && typeof source.usageLimit === "object" ? source.usageLimit : null,

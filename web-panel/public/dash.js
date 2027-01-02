@@ -25,6 +25,14 @@
   /** Состояния, при которых нужен человек: у них в каталоге задано fix. */
   function attentionStates(states) { return new Map((states ?? []).filter((s) => s.fix).map((s) => [s.code, s])); }
 
+  /** Вход сменили на другой аккаунт, а запущенный Codex держит прежний (мост, state.json): нужен перезапуск, а не вход. */
+  const loginRestart = (agent) => caps(agent?.engine)?.authFailureKind === "bridge-state" && agent.bridge?.loginRestart === true;
+
+  /** Подсказка состояния: каталог, а где об агенте известно точнее — своя. */
+  function stateHint(state, agent) {
+    return state?.code === "need-login" && loginRestart(agent) ? tr("dash.warn.codex_restart") : state?.hint ?? "";
+  }
+
   /** Что не так у агента реестра помимо состояния: токен, доступ, вход и изоляция Codex. */
   function registryWarnings(agent) {
     const warnings = [];
@@ -40,7 +48,7 @@
     if (["drift", "unapproved", "tampered"].includes(guard?.state) || guard?.pending) warnings.push(tr("dash.warn.access_bypassed"));
     // Разлогин и проверку изоляции сообщает мост (state.json) — у движков, где их так узнают.
     const bridge = caps(agent.engine)?.authFailureKind === "bridge-state";
-    if (bridge && agent.bridge?.authFailure) warnings.push(tr("dash.warn.codex_login"));
+    if (bridge && agent.bridge?.authFailure) warnings.push(tr(loginRestart(agent) ? "dash.warn.codex_restart" : "dash.warn.codex_login"));
     if (bridge && agent.bridge?.isolation && !agent.bridge.isolation.ok) warnings.push(tr("dash.warn.isolation_failed"));
     return warnings;
   }
@@ -60,7 +68,8 @@
       const warnings = row.registry ? registryWarnings(row.registry) : [];
       if (!state && warnings.length === 0) continue;
       let fix;
-      if (state?.fix?.action) {
+      if (loginRestart(row.registry) && (!state || state.code === "need-login")) fix = { action: row.entry?.pid ? "restart" : "start" };
+      else if (state?.fix?.action) {
         const claudeOnly = state.fix.action === "wake" && !String(row.key).startsWith("claude:");
         fix = claudeOnly ? { page: "agent", label: tr("dash.open") } : { action: state.fix.action };
       } else if (state?.fix?.page) fix = { page: state.fix.page, label: state.fix.label };
@@ -73,7 +82,7 @@
       items.push({
         key: row.key, name: row.name, project: row.projectName ?? "", tag: state ? row.entry.label || state.label : "",
         // Лимит подписки — своей строкой с ответом «когда» (сервер, console-core/usage-limit.mjs).
-        hint: state ? row.entry.limit?.message || state.hint : warnings.join("; "), warnings, fix,
+        hint: state ? row.entry.limit?.message || stateHint(state, row.registry) : warnings.join("; "), warnings, fix,
       });
     }
     return items;
@@ -624,7 +633,7 @@
   }
 
   root.AgentDash = { setTranslator, engineCaps: caps, formatVersion, setEngines, WIZARD_STEPS, wizardProblem, wizardFirstProblem, wizardUsers, isTelegramId,
-    engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, registryWarnings, attentionItems, wakeOffered, voiceCardView, voiceDeviceLines, shortWhen,
+    engineSwitchTargets, engineSwitchProblem, onboardingSteps, attentionStates, stateHint, registryWarnings, attentionItems, wakeOffered, voiceCardView, voiceDeviceLines, shortWhen,
     timerChips, nextTimerOf, scheduleByHour, scheduleSummary, RUN_NOTES, relWhen, exactWhen, clockOf, agoText, countedText, createLiveClock, timerBadge, timerGroup,
     timerCounts, sortTimers, timerActions, lastRunLine, timerFormOf, timerBodyOf, waitForRestart, RESTART_WAIT_MS };
 })(globalThis);

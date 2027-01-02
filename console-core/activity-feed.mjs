@@ -23,6 +23,7 @@ import { join } from "node:path";
 import { codexSessionRoots, findCodexRolloutFile, findCodexThreadRollout } from "./agent-status.mjs";
 import { chatSessionId, routerChats } from "./chat-transcript.mjs";
 import { chatLogRoot, CHAT_LOG_DIR } from "./chat-log.mjs";
+import { codexLoginRefusal } from "./codex-login.mjs";
 import { engineOf } from "./engines.mjs";
 import { stripBom } from "./fsutil.mjs";
 import { isServiceText } from "./service-text.mjs";
@@ -295,7 +296,8 @@ export function codexLogEntries(lines, ctx, { t, lang = "ru", id }) {
       const tag = /^\[([^\]]{1,40})\]\s*(.*)$/.exec(body);
       const message = tag ? tag[2] : body;
       if (tag && ["auth", "state", "usage"].includes(tag[1])) continue; // свои пояснения моста
-      if (/refresh token was revoked|could not be refreshed|sign in again|invalid_jwt/i.test(message)) entry = { kind: "error", text: t("activity.error.login", { service: "ChatGPT" }) };
+      const refusal = codexLoginRefusal(message);
+      if (refusal) entry = { kind: "error", text: t(refusal === "restart" ? "activity.error.login_restart" : "activity.error.login", { service: "ChatGPT" }) };
       else if (tag?.[1] === "delivery") entry = { kind: "error", text: t("activity.error.delivery", { text: clip(message, MESSAGE_CHARS) }) };
       else entry = failureEntry(message, time, "codex", t, lang);
     } else if (!level) {
@@ -439,9 +441,10 @@ const SLEEPING = new Set(["sleeping", "sleep-probe-failed"]);
 /**
  * Что агент делает сейчас — одной строкой. entry — его строка снимка супервизора
  * (agent-status.mjs, null — супервизор молчит), states — каталог с переводом, last — последняя
- * запись ленты. chat — у агента «сессия на чат» состояние этого чата.
+ * запись ленты. chat — у агента «сессия на чат» состояние этого чата. hint — что делать, когда
+ * об этом агенте известно точнее, чем говорит каталог (сменили аккаунт ChatGPT).
  */
-export function activityNow({ entry, states, last = null, chat = null, t }) {
+export function activityNow({ entry, states, last = null, chat = null, hint = "", t }) {
   if (!entry) return { kind: null, text: "", since: null };
   const chatRow = chat && Array.isArray(entry.chats) ? entry.chats.find((c) => c.key === chat) : null;
   const code = chatRow?.state ?? entry.state;
@@ -455,7 +458,7 @@ export function activityNow({ entry, states, last = null, chat = null, t }) {
   }
   if (code === "idle" || code === "online") return { kind: "idle", text: t("activity.now.idle"), since };
   if (SLEEPING.has(code) && !state?.fix) return { kind: "sleeping", text: t("activity.now.sleeping"), since };
-  if (state?.fix) return { kind: "error", text: `${label}: ${state.hint}`, since };
+  if (state?.fix) return { kind: "error", text: `${label}: ${hint || state.hint}`, since };
   return { kind: null, text: label, since };
 }
 
