@@ -189,7 +189,7 @@ public static class Stub {
     Assert-True 'сняты и работа, и сирота, державшая stderr лаунчера' (Wait-Until { @($script:members | Where-Object { $_ -ne $launcher.Id -and (Test-Alive $_) }).Count -eq 0 } 5)
     Assert-True 'лаунчер вышел сам, замок свободен' ($launcher.WaitForExit(15000) -and -not (Test-AgentInstanceLockHeld $stateDir))
     $reapedFile = Join-Path $env:AGENT_CONSOLE_HOME 'runtime\reaped\bot.json'
-    $reaped = $(if (Test-Path -LiteralPath $reapedFile) { [IO.File]::ReadAllText($reapedFile, [Text.Encoding]::UTF8) } else { '' })
+    $reaped = $(if (Test-Path -LiteralPath $reapedFile) { Read-SharedText $reapedFile } else { '' })
     Assert-True 'оборванная сирота — в записи для сообщения после паузы' ($reaped -match '-n 299') $reaped
     Assert-True 'снято по заданию, без жалоб в журнал' ($script:log.Count -eq 0) ($script:log -join ' | ')
 

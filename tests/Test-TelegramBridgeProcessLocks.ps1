@@ -1,4 +1,5 @@
 ﻿. (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
+. (Join-Path (Split-Path $PSScriptRoot -Parent) 'panel\log-file.ps1')   # Read-SharedText: файл, который пишет другой процесс
 $ErrorActionPreference = 'Stop'
 
 $failed = 0
@@ -90,7 +91,7 @@ await new Promise((resolve) => setTimeout(resolve, 2500));
     }
     Assert-True 'first bridge started' (Test-Path -LiteralPath $startsFile)
 
-    $seen = [IO.File]::ReadAllText((Join-Path $stateDir 'env.json')) | ConvertFrom-Json
+    $seen = (Read-SharedText (Join-Path $stateDir 'env.json')) | ConvertFrom-Json
     Assert-True 'bridge got its own token, marker and no foreign chat' (($seen -join '|') -eq 'own-token||agent') 'env.json differs'
 
     $second = Start-Process -FilePath 'powershell.exe' `
@@ -99,12 +100,12 @@ await new Promise((resolve) => setTimeout(resolve, 2500));
     $second | Wait-Process -Timeout 10
     $second.Refresh()
     Assert-True 'competing launcher exits without starting a bridge' ($second.ExitCode -eq 0)
-    $secondText = if (Test-Path -LiteralPath $secondOut) { [IO.File]::ReadAllText($secondOut) } else { '' }
+    $secondText = if (Test-Path -LiteralPath $secondOut) { Read-SharedText $secondOut } else { '' }
     Assert-True 'competing launcher reports the reason' ($secondText -match 'already running or starting') $secondText
 
     $first | Wait-Process -Timeout 10
     $first.Refresh()
-    $starts = @([IO.File]::ReadAllLines($startsFile) | Where-Object { $_ -eq 'start' })
+    $starts = @((Read-SharedText $startsFile) -split '\r?\n' | Where-Object { $_ -eq 'start' })
     Assert-True 'two launchers created exactly one Node bridge' ($starts.Count -eq 1) ("starts={0}" -f $starts.Count)
 
 }

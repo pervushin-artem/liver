@@ -6,6 +6,7 @@
 # поднимает агентов, спрошена о паузе.
 . (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
+. (Join-Path (Split-Path $PSScriptRoot -Parent) 'panel\log-file.ps1')   # Read-SharedText: файл, который пишет другой процесс
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
 $root = New-TestTempDir 'ac-pause'
@@ -93,7 +94,7 @@ function Wait-Until([scriptblock]$Condition) {
     return $false
 }
 function Get-BotCalls {
-    try { return @([IO.File]::ReadAllText((Join-Path $root 'calls.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json | ForEach-Object { $_ }) } catch { return @() }
+    try { return @((Read-SharedText (Join-Path $root 'calls.json')) | ConvertFrom-Json | ForEach-Object { $_ }) } catch { return @() }
 }
 # Отправка — отдельный процесс: сказано Count и замок отпущен.
 function Wait-BotCalls([int]$Count) {
