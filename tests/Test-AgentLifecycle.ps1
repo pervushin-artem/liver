@@ -620,6 +620,64 @@ try {
         Assert-True 'негатив-контроль: без экранирования cmd выполняет вставку (проверка различает)' (Test-Path -LiteralPath $plainInjected)
     }
 
+    Write-Host 'Лежащий с принятой работой поднимается:' -ForegroundColor Cyan
+    $script:sleepConfig = Get-SupervisorSleepConfig
+    $script:sleepState = New-SleepState
+    $script:launchRequestedAt = @{}
+    $launchGraceSeconds = 120
+    $script:supervisorProblems = @{}
+    $script:logged = @()
+    function global:Write-SupervisorLog([string]$Text) { $script:logged += $Text }
+    # Ядро отвечает за каждого спрошенного: работа есть у тех, чьё имя — в $workFor.
+    $script:asked = @()
+    $script:workFor = @()
+    function global:Get-AgentsPendingWork([object[]]$Rows) { $script:asked += @($Rows).Count; if ($script:coreSilent) { return }; foreach ($row in $Rows) { $script:workFor -contains $row.Бот } }
+    $script:raised = @()
+    $script:startError = ''
+    function global:Start-AgentFromRow($Row, [switch]$Unattended) {
+        $script:raised += $Row.Бот
+        if ($script:startError -eq 'locked') { throw (New-AgentLockedError 'замок занят') }
+        if ($script:startError) { throw $script:startError }
+    }
+    function New-DownRow([string]$Name, [string]$State = 'sleeping') { return [pscustomobject]@{ Kind = 'claude'; Key = "claude:$Name"; Бот = $Name; Dir = "C:\x\$Name"; StateCode = $State; ProcessId = 0 } }
+    # Взгляд: новая память, спрошено сейчас. Возвращает поднятых.
+    function Invoke-WakeLook([object[]]$Rows, [datetime]$At) { $script:raised = @(); $script:pendingWake.NextAt = $At; $null = Invoke-PendingWorkWake $Rows $At; return ($script:raised -join ',') }
+    $t0 = Get-Date
+    $script:pendingWake = @{ NextAt = [DateTime]::MinValue; Tried = @{} }
+    $script:workFor = @('a', 'b', 'c', 'off', 'alive', 'login')
+    $rows = @((New-DownRow 'a'), (New-DownRow 'quiet'), (New-DownRow 'b' 'closed'), (New-DownRow 'c' 'sleep-probe-failed'), (New-DownRow 'off' 'access-blocked'), (New-DownRow 'login' 'need-token'), ([pscustomobject]@{ Kind = 'claude'; Бот = 'alive'; Dir = 'C:\x\alive'; StateCode = 'idle'; ProcessId = 7 }))
+    Assert-True 'спит, сбой пробы и «закрыт» при выключенном сне; работающих и тех, кого не запустить, не трогают' ((Invoke-WakeLook $rows $t0) -eq 'a,b,c') ($script:raised -join ',')
+    Assert-True 'проба Telegram поднятого второй раз не поднимет' ($script:sleepState.LastLaunchAt['C:\x\a'] -eq $t0)
+    $script:asked = @()
+    Assert-True 'следующий вопрос — через минуту, а не на каждом тике' (-not (Invoke-PendingWorkWake $rows $t0.AddSeconds(59)) -and $script:asked.Count -eq 0)
+    Assert-True 'снова лёг, не взяв работу, — ещё раз' ((Invoke-WakeLook $rows $t0.AddSeconds(61)) -eq 'a,b,c') ($script:raised -join ',')
+    $script:pendingWake.Tried['C:\x\a'].Failures = 10
+    Set-ConsoleInputRetry $script:pendingWake.Tried['C:\x\a'] $t0.AddSeconds(61)
+    Assert-True 'ложится раз за разом — пауза растёт' ((Invoke-WakeLook $rows $t0.AddSeconds(180)) -eq 'b,c') ($script:raised -join ',')
+    $script:workFor = @()
+    $null = Invoke-WakeLook $rows $t0.AddSeconds(240)
+    Assert-True 'работу взяли — паузы нет' (-not $script:pendingWake.Tried.ContainsKey('C:\x\a'))
+    $script:launchRequestedAt['C:\x\a'] = $t0
+    $script:workFor = @('a')
+    Assert-True 'запущен только что — не второй раз' ((Invoke-WakeLook @(New-DownRow 'a') $t0.AddSeconds(30)) -eq '')
+    $script:launchRequestedAt.Remove('C:\x\a')
+    $script:startError = 'locked'
+    $null = Invoke-WakeLook @(New-DownRow 'a') $t0
+    Assert-True 'замок занят — не отказ: без журнала, повтор — на следующем взгляде' ($script:pendingWake.Tried.Count -eq 0 -and $script:supervisorProblems.Count -eq 0)
+    $script:startError = 'нет лаунчера'
+    $null = Invoke-WakeLook @(New-DownRow 'a') $t0
+    $null = Invoke-WakeLook @(New-DownRow 'a') $t0.AddSeconds(61)
+    Assert-True 'не запускается — в журнале один раз' ($script:supervisorProblems.Count -eq 1 -and @($script:logged | Where-Object { $_ -like '*нет лаунчера*' }).Count -eq 1) ($script:logged -join '; ')
+    $script:startError = ''
+    $script:pendingWake.Tried = @{}
+    $many = @(1..120 | ForEach-Object { New-DownRow "m$_" })
+    $script:workFor = @($many.Бот)
+    $script:asked = @()
+    $count = @((Invoke-WakeLook $many $t0) -split ',').Count
+    Assert-True 'сотня сразу — порциями, вопрос — частями, остальные — через шаг пробы' ($count -eq $script:sleepConfig.MaxProbes -and ($script:asked -join ',') -eq '50,50,20' -and $script:pendingWake.NextAt -eq $t0.AddSeconds($script:sleepConfig.ProbeSeconds)) "$count; $($script:asked -join ',')"
+    $script:coreSilent = $true
+    Assert-True 'ядро не ответило — не поднимается никто, в журнале — причина' ((Invoke-WakeLook $rows $t0.AddHours(1)) -eq '' -and $script:supervisorProblems.ContainsKey('pending-work'))
+
     Write-Host 'Цикл супервизора не держит процессор:' -ForegroundColor Cyan
     Assert-True 'без экрана тик 250 мс' ((Get-SupervisorTickMilliseconds $true) -eq 250)
     Assert-True 'с экраном 100 мс: клавиши не запаздывают' ((Get-SupervisorTickMilliseconds $false) -eq 100)

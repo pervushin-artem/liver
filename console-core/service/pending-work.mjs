@@ -1,21 +1,26 @@
-// Есть ли у агента принятая, но не начатая работа (pendingWork из fleet.mjs) — для супервизора
-// Windows: перед сном он спрашивает то же, что служба Linux и macOS, и не усыпляет агента,
-// которого Telegram уже не разбудит (сообщение принято в очередь чата, письмо таймера во
-// входящих, срок расписания Codex).
+// Есть ли у агентов принятая, но не начатая работа (pendingWork из fleet.mjs) — для супервизора
+// Windows. Он спрашивает то же, что служба Linux и macOS, в двух случаях: перед сном — такого агента
+// не усыпляют — и раз в минуту о лежащих: о сообщении в очереди чата, письме таймера во входящих и
+// сроке расписания Codex Telegram уже не скажет, и агента поднимает супервизор.
 //
-//   node console-core/service/pending-work.mjs <движок> <id агента> <каталог агента>
+//   node console-core/service/pending-work.mjs (<движок> <id агента> <каталог агента>)…
 //
-// Печатает true или false. Не прочиталось — true (как у pendingWork): спать с такой работой нельзя.
+// Печатает true или false — по строке на агента, в том же порядке. Не прочиталось — true (как у
+// pendingWork): спать с такой работой нельзя.
 
 import { isMain } from "../platform/is-main.mjs";
 import { pendingWork } from "./fleet.mjs";
 
-/** Ответ для агента {движок, id, каталог}; негодные аргументы — true: лучше не усыпить. */
-export function pendingWorkAnswer([kind, name, stateDir] = [], env = process.env) {
-  if (!kind || !name || !stateDir) return true;
-  return pendingWork({ kind, name, stateDir }, { env });
+/** Ответы по тройкам (движок, id, каталог); негодная тройка — true: лучше не усыпить. Без аргументов — одна такая. */
+export function pendingWorkAnswers(args = [], env = process.env) {
+  const answers = [];
+  for (let i = 0; i < Math.max(args.length, 1); i += 3) {
+    const [kind, name, stateDir] = args.slice(i, i + 3);
+    answers.push(!kind || !name || !stateDir || pendingWork({ kind, name, stateDir }, { env }));
+  }
+  return answers;
 }
 
 if (isMain(import.meta.url)) {
-  process.stdout.write(`${pendingWorkAnswer(process.argv.slice(2))}\n`);
+  process.stdout.write(`${pendingWorkAnswers(process.argv.slice(2)).join("\n")}\n`);
 }

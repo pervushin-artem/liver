@@ -169,21 +169,74 @@ function Test-ClaudeTrustPromptLikely([string]$AgentId) {
     return $untrusted
 }
 
-# Есть ли у агента принятая, но не начатая работа: сообщение в очереди чата, письмо таймера во
+# Есть ли у агентов принятая, но не начатая работа: сообщение в очереди чата, письмо таймера во
 # входящих, срок расписания Codex. Решает ядро — pendingWork службы Linux и macOS
-# (console-core\service\pending-work.mjs). Не ответило — «есть»: усыплённого с такой работой
-# Telegram уже не разбудит. Зовётся только у кандидата на сон, перед самой остановкой.
-function Test-AgentPendingWork($Row) {
-    $engine = Get-RowEngine $Row
-    if (-not $engine) { return $true }
-    $answer = ''
+# (console-core\service\pending-work.mjs). $true или $false на каждую строку, по порядку; ядро не
+# ответило — ничего.
+function Get-AgentsPendingWork([object[]]$Rows) {
+    $arguments = @(foreach ($row in $Rows) { [string](Get-RowEngine $row).id; [string]$row.Бот; [string]$row.Dir })
+    $answers = @()
     $savedPreference = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    try { $answer = [string](@(& node (Join-Path $repoRoot 'console-core\service\pending-work.mjs') ([string]$engine.id) ([string]$Row.Бот) ([string]$Row.Dir) 2>$null) -join '').Trim() }
-    catch { $answer = '' }
+    try { $answers = @(& node (Join-Path $repoRoot 'console-core\service\pending-work.mjs') @arguments 2>$null | ForEach-Object { ([string]$_).Trim() }) }
+    catch { $answers = @() }
     finally { $ErrorActionPreference = $savedPreference }
-    if ($answer -ne 'true' -and $answer -ne 'false') { Write-SupervisorLog "сон: ядро не ответило о принятой работе агента $($Row.Бот), агент не усыплён" }
-    return ($answer -ne 'false')
+    if ($answers.Count -ne @($Rows).Count -or @($answers -notmatch '^(true|false)$').Count) { return }
+    foreach ($answer in $answers) { $answer -eq 'true' }
+}
+
+# То же об одном — у кандидата на сон, перед самой остановкой. Ядро не ответило — «есть»: усыплённого
+# с такой работой Telegram уже не разбудит.
+function Test-AgentPendingWork($Row) {
+    if (-not (Get-RowEngine $Row)) { return $true }
+    $answer = @(Get-AgentsPendingWork @($Row))
+    if ($answer.Count -eq 1) { return $answer[0] }
+    Write-SupervisorLog "сон: ядро не ответило о принятой работе агента $($Row.Бот), агент не усыплён"
+    return $true
+}
+
+# Лежащий агент с принятой работой сам не проснётся: Telegram о ней уже не скажет. Раз в минуту таких
+# поднимает супервизор — и при выключенном сне, как служба Linux и macOS (rowState). Разом — не больше,
+# чем проба Telegram спрашивает за раз, остальных — через её шаг. Не поднялся или снова лёг, не взяв
+# работу, — повтор с растущей паузой. Ядро не ответило — не поднимается никто. Возвращает, поднят ли кто-то.
+function Invoke-PendingWorkWake([object[]]$Rows, [datetime]$Now = (Get-Date)) {
+    $memory = $script:pendingWake
+    if ($Now -lt $memory.NextAt) { return $false }
+    $memory.NextAt = $Now.AddSeconds(60)
+    $down = @(foreach ($row in $Rows) {
+        if ([string]$row.StateCode -notin @('sleeping', 'sleep-probe-failed', 'closed') -or $row.Stale -or (Test-RowOccupied $row) -or -not (Get-RowEngine $row)) { continue }
+        $launched = $script:launchRequestedAt[[string]$row.Dir]   # строки — с прошлого прохода: его могли поднять только что
+        if (-not $launched -or ($Now - $launched).TotalSeconds -ge $launchGraceSeconds) { $row }
+    })
+    $working = @(for ($i = 0; $i -lt $down.Count; $i += 50) {   # по частям: у командной строки Windows есть предел
+        $part = @($down[$i..([Math]::Min($i + 50, $down.Count) - 1)])
+        $answers = @(Get-AgentsPendingWork $part)
+        if ($answers.Count -ne $part.Count) { [void](Write-SupervisorProblem 'pending-work' 'ps.log.pending_work_unknown'); continue }
+        Clear-SupervisorProblem 'pending-work'
+        for ($n = 0; $n -lt $part.Count; $n++) { if ($answers[$n]) { $part[$n] } else { $memory.Tried.Remove([string]$part[$n].Dir) } }
+    })
+    $raised = 0
+    foreach ($row in $working) {
+        $dir = [string]$row.Dir
+        $tried = $memory.Tried[$dir]
+        if ($tried -and $Now -lt $tried.RetryAt) { continue }
+        if ($raised -ge [int]$script:sleepConfig.MaxProbes) { $memory.NextAt = $Now.AddSeconds([int]$script:sleepConfig.ProbeSeconds); break }
+        try { Start-AgentFromRow $row -Unattended }
+        catch {
+            if (Test-AgentLockedError $_) { continue }   # лаунчер ещё поднимается или убирает
+            [void](Write-SupervisorProblem "pending-wake:$dir" 'ps.log.pending_wake_failed' @{ bot = $row.Бот; error = $_.Exception.Message })
+            if (-not $tried) { $tried = @{ Failures = 0; RetryAt = $Now }; $memory.Tried[$dir] = $tried }
+            Set-ConsoleInputRetry $tried $Now
+            continue
+        }
+        Clear-SupervisorProblem "pending-wake:$dir"
+        if (-not $tried) { $tried = @{ Failures = 0; RetryAt = $Now }; $memory.Tried[$dir] = $tried }
+        Set-ConsoleInputRetry $tried $Now
+        $script:sleepState.LastLaunchAt[$dir] = $Now   # выдержка пробы Telegram: второй раз не поднимет
+        Write-SupervisorLog "сон: у агента $($row.Бот) есть принятая работа — поднимаю"
+        $raised++
+    }
+    return ($raised -gt 0)
 }
 
 function Update-AgentCodeChangedAt {

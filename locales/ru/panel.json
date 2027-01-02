@@ -353,6 +353,8 @@
   "ps.log.launcher_stuck": "{bot}: агент вышел, а его лаунчер (процесс {pid}) завис на уборке и держал замок — лаунчер снят",
   "ps.log.launcher_stuck_failed": "{bot}: лаунчер (процесс {pid}) завис на уборке, снять его не удалось: {error}",
   "ps.log.agent_reap_failed": "остановка агентов через node не удалась, снимаю по снимку: {error}",
+  "ps.log.pending_work_unknown": "ядро не ответило, у кого из лежащих агентов есть принятая работа; следующий вопрос — через минуту",
+  "ps.log.pending_wake_failed": "{bot}: есть принятая работа, но запустить не удалось: {error}",
   "ps.log.shadow_part_failed": "решатель на Node (сверка) остановлен: {reason} — агентов это не касается, поднимется снова после паузы",
   "ps.log.shadow_difference": "сверка с решателем на Node: {agent}, {kind} — супервизор: {supervisor}, решатель: {part}",
   "ps.log.shadow_report_failed": "счётчики сверки не записались: {error}",

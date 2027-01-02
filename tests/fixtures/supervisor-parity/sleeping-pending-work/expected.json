@@ -1,0 +1,35 @@
+{
+  "rows": [
+    {
+      "key": "claude:rp",
+      "state": "starting",
+      "pid": 0
+    },
+    {
+      "key": "claude:letter",
+      "state": "starting",
+      "pid": 0
+    },
+    {
+      "key": "claude:group",
+      "state": "sleeping",
+      "pid": 0
+    },
+    {
+      "key": "codex:cx",
+      "state": "starting",
+      "pid": 0
+    }
+  ],
+  "wake": [
+    {
+      "key": "claude:rp"
+    },
+    {
+      "key": "claude:letter"
+    },
+    {
+      "key": "codex:cx"
+    }
+  ]
+}

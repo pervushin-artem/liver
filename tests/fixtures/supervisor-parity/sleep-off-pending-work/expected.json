@@ -1,0 +1,19 @@
+{
+  "rows": [
+    {
+      "key": "claude:rp",
+      "state": "starting",
+      "pid": 0
+    },
+    {
+      "key": "claude:quiet",
+      "state": "closed",
+      "pid": 0
+    }
+  ],
+  "wake": [
+    {
+      "key": "claude:rp"
+    }
+  ]
+}

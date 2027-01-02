@@ -1,0 +1,26 @@
+{
+  "_comment": "Спящие с принятой работой, о которой Telegram уже не скажет: сообщение в очереди чата, письмо таймера, очередь моста Codex — их поднимают. Контекст группы ходом не становится: такой спит дальше.",
+  "sleepEnabled": true,
+  "agents": {
+    "claude:rp": {
+      "token": true,
+      "wanted": true,
+      "sleeping": true
+    },
+    "claude:letter": {
+      "token": true,
+      "wanted": true,
+      "sleeping": true
+    },
+    "claude:group": {
+      "token": true,
+      "wanted": true,
+      "sleeping": true
+    },
+    "codex:cx": {
+      "token": true,
+      "wanted": true,
+      "sleeping": true
+    }
+  }
+}

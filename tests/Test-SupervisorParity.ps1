@@ -29,6 +29,8 @@ function Get-ProcessSnapshot { return [pscustomobject]@{ CapturedAt = (Get-Date)
 # Замок экземпляра — факт набора (locked), а не мьютекс этой машины.
 $script:lockedDirs = @{}
 function Test-AgentInstanceLockHeld([string]$StateDir) { return [bool]$script:lockedDirs[$StateDir] }
+# Подъём агента — запись в список: вкладок набор не открывает.
+function Start-AgentFromRow($Row, [switch]$Unattended) { $script:raised += [string]$Row.Key; $script:launchRequestedAt[[string]$Row.Dir] = Get-Date }
 # Запущен startedMinutesAgo минут назад (case.json; без него — 5, как в наборе Node).
 function Add-FakeProcess([int]$Id, [int]$Parent, [string]$Name, [string]$CommandLine, [double]$StartedMinutesAgo = 5) {
     $script:fakeProcesses[$Id] = [pscustomobject]@{
@@ -225,6 +227,13 @@ foreach ($case in $cases) {
                 Add-FakeProcess $pidValue $window 'node.exe' ('"node.exe" "{0}"' -f (Join-Path $repoRoot 'codex-bridge\bridge.mjs')) $started
             }
         }
+
+        # Лежащий с принятой работой поднимается (Invoke-PendingWorkWake): дальше строка — «запускается».
+        $script:raised = @()
+        $script:pendingWake = @{ NextAt = [DateTime]::MinValue; Tried = @{} }
+        $wake = @($expected.wake | Where-Object { $_ } | ForEach-Object { [string]$_.key })
+        $null = Invoke-PendingWorkWake (Get-ActiveRows @(Get-AgentStatusRows))
+        Assert-Equal 'подняты только те, кого ждёт принятая работа' ($script:raised -join ', ') ($wake -join ', ')
 
         $rows = @(Get-AgentStatusRows)
         foreach ($item in @($expected.rows)) {

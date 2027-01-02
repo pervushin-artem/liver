@@ -741,8 +741,8 @@ $wakeAst = Get-SupervisorAst (Split-Path $PSScriptRoot -Parent)
 $pendingFn = $wakeAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'New-SupervisorSleepActions' }, $true)
 $pendingPair = @(($pendingFn.Find({ param($n) $n -is [System.Management.Automation.Language.HashtableAst] }, $true)).KeyValuePairs | Where-Object { $_.Item1.Extent.Text -eq 'HasPendingWork' })
 Assert-True 'действия сна супервизора спрашивают Test-AgentPendingWork' ($pendingPair.Count -eq 1 -and $pendingPair[0].Item2.Extent.Text -match 'Test-AgentPendingWork')
-$pendingCheck = $wakeAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-AgentPendingWork' }, $true)
-Assert-True 'Test-AgentPendingWork зовёт console-core\service\pending-work.mjs' ([bool]($pendingCheck -and $pendingCheck.Extent.Text -match 'pending-work\.mjs'))
+$pendingCheck = $wakeAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-AgentsPendingWork' }, $true)
+Assert-True 'Get-AgentsPendingWork зовёт console-core\service\pending-work.mjs' ([bool]($pendingCheck -and $pendingCheck.Extent.Text -match 'pending-work\.mjs'))
 
 # Без токена — никогда, сколько бы ни молчал.
 $log = New-Log @{ 'B' = '222:BBB' }

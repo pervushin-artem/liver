@@ -396,7 +396,7 @@ function Compare-ShadowPass($Answer, [datetime]$Now) {
         Test-ShadowPair 'activity' $key (ConvertTo-ShadowMs $row.LastActivity) $their.lastActivity $Now 0 5000
         $alive = [int]$row.ProcessId -gt 0
         if (-not $alive) {
-            # Работа ждёт на диске, а агент лежит: службу она будит, супервизор — нет (сроки и таймеры — у него свои).
+            # Работа ждёт на диске, а агент лежит: супервизор поднимает такого раз в минуту (Invoke-PendingWorkWake).
             Test-ShadowPair 'wake' $key ([string]$row.StateCode) $(if ($their.wake) { [string]$their.wake } else { [string]$row.StateCode }) $Now 90
             if ([string]$row.StateCode -in @('crashed', 'crash-loop') -and [string]$their.state -ceq [string]$row.StateCode) { Test-ShadowPair 'restart' $key (Get-ShadowRestartAt $row) $their.restartAt $Now 0 15000 }
             else { $shadow.Open.Remove("restart|$key") }

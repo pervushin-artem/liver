@@ -389,6 +389,7 @@ $script:trustProbe = @{}   # Test-ClaudeTrustPromptLikely
 # потому что его надо проверять исполнением.
 $script:sleepState = New-SleepState
 $script:sleepActions = New-SupervisorSleepActions
+$script:pendingWake = @{ NextAt = [DateTime]::MinValue; Tried = @{} }   # Invoke-PendingWorkWake
 
 # Когда сменился код агентов (console-core\agent-code.mjs) — раз в минуту: агент, поднятый
 # раньше, устарел и засыпает после короткого простоя, чтобы проснуться с новым кодом.
@@ -688,6 +689,10 @@ try {
                 $notice = $sleepNotice
                 $refreshAfter = (Get-Date).AddMilliseconds(700)
             }
+
+            # Лежащий с принятой работой: Telegram о ней уже не скажет.
+            try { if (-not (Test-FleetPaused) -and (Invoke-PendingWorkWake (Select-RowsNotHeldByPause $activeRows))) { $refreshAfter = (Get-Date).AddMilliseconds(700) } }
+            catch { $notice = Get-PanelText 'ps.notice.sleep_failed' @{ error = $_.Exception.Message } }
 
             # Расписание. Пересмотр раз в минуту — он читает транскрипты и зовёт node,
             # это дорого для тика цикла. Доставка проверяется на каждом тике: она
