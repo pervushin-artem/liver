@@ -46,7 +46,7 @@ test("итог над таблицей: агенты, свободная пам�
   assert.equal(ru.totalLine({ ...REPORT, machine: null, shared: [] }, "ru"), "Агенты: 5,4 ГБ");
   assert.equal(ru.totalLine({ unavailable: true }, "ru"), null);
   assert.equal(ru.totalLine(null, "ru"), null);
-  assert.equal(loadMemory("en").totalLine(REPORT, "en"), "Agents: 5.4 GB · 3.1 GB free of 16.0 GB · model server: 3.0 GB");
+  assert.equal(loadMemory("en").totalLine(REPORT, "en"), "Agents: 5.4 GB · 3.1 GB free of 16.0 GB · model on this computer: 3.0 GB");
   assert.equal(ru.agentMemory(REPORT, "claude:a").mb, 1228.8);
   assert.equal(ru.agentMemory(REPORT, "claude:nope"), null);
   assert.match(ru.metricHint(REPORT), /Приватный рабочий набор/);
