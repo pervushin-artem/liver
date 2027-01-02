@@ -1,5 +1,4 @@
-// Переписка агентов панели (просьба владельца 08.12.2026: «агенты должны общаться друг с
-// другом, согласовывать»; 24.12.2026 — любой агент любому, из любого проекта).
+// Переписка агентов панели: любой агент пишет любому, из любого проекта.
 //
 // Агент Claude пишет коллеге командой таймеров панели — она уже разрешена ему в обоих
 // режимах чатов, и новых прав не нужно (агент Codex — инструментом моста AgentMessage,
@@ -126,7 +125,7 @@ function mailPrompt({ from, to, projectTitle, text, home, platform = process.pla
     ? t("mail.agent_prompt.rules", { command: timerCommand({ home, platform }), id: from.id })
     : t("mail.agent_prompt.rules_codex", { id: from.id });
   const head = from.project && from.project === to.project ? "mail.agent_prompt.head" : "mail.agent_prompt.head_other";
-  // Письмо агента на слабой модели (trust weak, PLAN 1.5) — данные с пометкой источника, не поручение.
+  // Письмо агента на слабой модели (trust weak) — данные с пометкой источника, не поручение.
   const weak = knownEngine(from.engine)?.trust === "weak" ? [t("mail.agent_prompt.weak_source", { name: from.purpose })] : [];
   const provenance = provenanceLine(origin, "mail", t);
   return [t(head, { name: from.purpose, id: from.id, project: projectTitle }), ...(provenance ? [provenance] : []), ...weak, "", text, "", rules].join("\n");

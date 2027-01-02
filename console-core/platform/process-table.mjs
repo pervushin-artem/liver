@@ -7,7 +7,7 @@
 //   (process-memory.mjs, process-snapshot-win.cs): номер, родитель, время старта, имя,
 //   командная строка, приватный рабочий набор. Отдельный powershell.exe на каждый номер
 //   (processIdentity в processes.mjs) стоит до секунды и больше — на тике в секунду непригоден.
-// - Linux и macOS — те же функции processes.mjs и agent-processes.mjs, что и раньше (/proc, ps
+// - Linux и macOS — те же функции processes.mjs и agent-processes.mjs, что у службы (/proc, ps
 //   на вопрос): refresh() ничего не делает. Отметка старта (stamp) там та же, что пишет служба.
 //
 // Снимок — взгляд на начало прохода. Процесс, поднятый после него, таблица не знает (null —

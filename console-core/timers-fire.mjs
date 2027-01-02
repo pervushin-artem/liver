@@ -56,8 +56,8 @@ export const adapters = {
     status(agent, env, now) {
       const pid = Number(String(safeRead(join(agent.stateDir, "state", "bridge.pid"))).trim());
       if (pidAlive(pid)) return { state: "online", listening: true };
-      // Спящий — не «выключен»: иначе его таймер с whenOffline=skip пропускался, а письмо
-      // коллеги отвечало «не запущен» (19.12.2026). Список спящих — от панели, как у Claude.
+      // Спящий — не «выключен»: иначе его таймер с whenOffline=skip пропускался бы, а письмо
+      // коллеги отвечало «не запущен». Список спящих — от панели, как у Claude.
       if (readPanelState(env, now).sleeping.includes(agent.id)) return { state: "sleeping" };
       return { state: "offline" };
     },
@@ -203,8 +203,7 @@ function fire(timer, scheduledFor, { env, now, adapterSet, manual = false }) {
       return { bucket: "skipped" };
     }
     // Поднять просят и Claude, и Codex: задание Codex уже лежит в расписании его моста,
-    // но выключенный мост его не выполнит, пока его не поднимут (03.12.2026: на Linux и
-    // macOS Codex с offline=start не поднимался вовсе).
+    // но выключенный мост его не выполнит, пока его не поднимут.
     startRequest = true;
   }
   const event = {

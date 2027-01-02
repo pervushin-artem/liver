@@ -23,7 +23,7 @@ export function isPathInside(candidate, root) {
  * Настоящий путь корня {base, path}. realpath берётся ТОЛЬКО от base — каталога, в который
  * не пишут ни песочница, ни агент. Хвост от base до path не раскрывается: раскрыть
  * корень, который агент может подменить ссылкой, значит самим объявить разрешённой
- * папку, куда ведёт ссылка (так уходили токены: воспроизведено 30.11.2026).
+ * папку, куда ведёт ссылка, и отдать токены.
  */
 export function fixedRoot({ base, path }, realBase) {
   if (!isAbsolute(base) || !isAbsolute(path) || !isPathInside(path, base)) throw new Error("корень отправки вне своей основы");

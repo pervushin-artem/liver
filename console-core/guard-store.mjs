@@ -57,8 +57,8 @@ export function canonical(value) {
 // --- Права на каталог ----------------------------------------------------------
 
 // Системные программы — полным путём, а не поиском по PATH: подмена утилиты в
-// PATH — лишний способ вмешаться (а из Git Bash первым находился whoami из
-// coreutils с другим синтаксисом — включение 2FA падало; ревью 31.10.2026).
+// PATH — лишний способ вмешаться (а из Git Bash первым находится whoami из
+// coreutils с другим синтаксисом, и включение 2FA упало бы).
 function systemTool(name) {
   return join(process.env.SystemRoot || process.env.windir || "C:\\Windows", "System32", name);
 }

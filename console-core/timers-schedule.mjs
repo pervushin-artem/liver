@@ -90,7 +90,7 @@ export function validateSchedule(schedule, limits = OPERATOR_LIMITS) {
 /**
  * Таймер закончился: срок окончания прошёл или следующий запуск уже после него. Решает по
  * `until`, а не по итогу «закончился»: ручной запуск переписывает итог, и закончившийся
- * таймер выглядел бы снова действующим (найдено 28.12.2026).
+ * таймер выглядел бы снова действующим.
  */
 export function timerEnded(timer, now = new Date()) {
   if (!timer?.until) return false;

@@ -96,8 +96,8 @@ export function bundledPath(path = "", { root = RUNTIME_DIR, platform = process.
     (stubGit ? first : last).push(...own);
   }
   // Программа, открытая значком на Mac, не видит программ Homebrew (python с faster-whisper,
-  // ffmpeg) — и в установке из репозитория тоже (16.12.2026, аудит систем). Раньше их перед
-  // системными: /usr/bin/python3 от Apple без faster-whisper, а без инструментов разработчика —
+  // ffmpeg) — и в установке из репозитория тоже. Их место — раньше
+  // системных: /usr/bin/python3 от Apple без faster-whisper, а без инструментов разработчика —
   // заглушка, которая на каждое голосовое открывает окно установки.
   first.push(...homebrew(platform, path, sep).filter((dir) => !first.includes(dir)));
   const fold = (dir) => (win ? dir.toLowerCase() : dir).replace(/[\\/]+$/, "");

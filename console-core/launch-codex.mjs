@@ -104,7 +104,7 @@ export function applyBridgeEnv(values, token, env = process.env) {
 
 /**
  * Консоль агента Codex на macOS и Linux — журнал моста в сессии tmux, как окно консоли на
- * Windows (до 16.12.2026 у Codex там консоли не было). Только смотреть: мост с клавиатуры не
+ * Windows. Только смотреть: мост с клавиатуры не
  * читает. Сессия закрывается вместе с лаунчером; брошенную прежним запуском — заменяет.
  */
 export function openCodexConsole(agentId, logFile, { consoles = createConsoles(), cwd = dirname(logFile), onExit = (fn) => process.once("exit", fn) } = {}) {

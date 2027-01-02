@@ -17,7 +17,7 @@ import { fixedRoot, isPathInside, snapshotOutboundFile } from "./outbound-file-s
 
 // Файлы-секреты: ключи, пароли, токены. Один список на оба пути — запреты Read сессии Claude
 // ограниченного чата (claude-router/session-runner.mjs) и файлы, которые отправляют роутер и
-// мост (аудит 03.12.2026: запрет Read на них не действовал, и «приложи .env» уходило вложением).
+// мост: запрет Read на них не действует, и без списка «приложи .env» ушло бы вложением.
 export const SECRET_FILE_NAMES = [".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.kdbx", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
   ".netrc", ".npmrc", ".pypirc", ".git-credentials", "credentials.json", "service-account*.json"];
 export const SECRET_DIRS = [".ssh", ".aws", ".gnupg", ".docker", ".kube"];

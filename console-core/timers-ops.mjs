@@ -28,7 +28,7 @@ export function callerFromEnv(env = process.env) {
   if (!self) return { kind: "operator" };
   // В режиме «сессия на чат» роутер называет чат сессии. Сессия чата (кроме лички
   // владельца) видит и меняет только таймеры своего чата: иначе группа переписала бы
-  // задание владельца (F16, 01.12.2026).
+  // задание владельца.
   const chat = String(env.AGENT_CONSOLE_CHAT_KEY ?? "").trim();
   return { kind: "agent", agentId: self, ...(chat ? { chat, chatOwner: env.AGENT_CONSOLE_CHAT_OWNER === "1" } : {}) };
 }

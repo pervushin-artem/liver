@@ -22,7 +22,7 @@ import { systemKind } from "./platform/system.mjs";
 import { windowsPowerShellEnv } from "./winps.mjs";
 
 const CATALOG_FILE = join(dirname(fileURLToPath(import.meta.url)), "local-models.json");
-const DISK_RESERVE_BYTES = 10 * GiB; // место = файл + 10 % + 10 ГБ (PLAN 1.4)
+const DISK_RESERVE_BYTES = 10 * GiB; // место = файл + 10 % + 10 ГБ
 export const OVERHEAD_BYTES = 1 * GiB;      // память = файл + KV + 1 ГБ (разведка 01)
 export const DOWNLOAD_RETRIES = 8;
 
@@ -56,9 +56,9 @@ export function memoryNeed(model) {
 export const diskNeed = (bytes) => (bytes > 0 ? Math.ceil(bytes + bytes / 10) + DISK_RESERVE_BYTES : 0);
 
 /**
- * Что советовать этой машине. По умолчанию — модель с role "default" (9B, PLAN 5.9) на
+ * Что советовать этой машине. По умолчанию — модель с role "default" (9B) на
  * бэкенде pickBackend, не влезла в видеопамять — на процессоре, если хватает памяти. Модель с
- * role "use_anyway" (4B: выполнила внедрённую команду в 5 из 5 прогонов спайка) не советуется
+ * role "use_anyway" (4B: выполнила внедрённую команду в 5 из 5 проверок) не советуется
  * никогда — только «всё равно маленькую» с предупреждением, и ставится лишь с anyway: true.
  *
  * {available, reason, target, backends, device, recommended: {model, backend} | null,

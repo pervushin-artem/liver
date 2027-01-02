@@ -66,8 +66,8 @@ function windowsIdentity(pid) {
     // Вывод — в UTF-8, как его читает node: иначе путь с кириллицей в командной строке
     // приходил бы в кодировке консоли (866 или 437 — смотря какая Windows).
     `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; if ($p) { [pscustomobject]@{ c = $p.CommandLine; t = $p.CreationDate.ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress }`],
-  // 45 с: холодный старт PowerShell с CIM на занятой машине доходил до 15 с (CI, 03.12.2026),
-  // и свой процесс выглядел пропавшим. Не дождались — null, вызывающий процесс не трогает.
+  // 45 с: холодный старт PowerShell с CIM на занятой машине доходит до 15 с,
+  // и при меньшем сроке свой процесс выглядел бы пропавшим. Не дождались — null, вызывающий процесс не трогает.
   { encoding: "utf8", windowsHide: true, timeout: 45_000, env: windowsPowerShellEnv() });
   if (!out.trim()) return null;
   const j = JSON.parse(out);
@@ -177,7 +177,7 @@ export function processAncestors(pid = process.pid) {
 const WORK = /^-?(bash|sh|zsh|dash|fish|powershell|pwsh|cmd|py|pythonw?[\d.]*|ffmpeg|ffprobe)$/;
 
 // Слушатель таймеров панели (хук asyncRewake, `sh -c "node timer-listener.mjs"`) живёт всю
-// сессию: это служба, а не работа, — иначе агент Claude не засыпал бы никогда (19.12.2026).
+// сессию: это служба, а не работа, — иначе агент Claude не засыпал бы никогда.
 // Так же служба — сервер управления компьютером (computer-mcp.mjs): после первого действия с
 // экраном он держит своего помощника, пока тот нужен. Ветка службы пропускается целиком.
 // Тот же список — $BackgroundServicePattern в panel/agent-sleep.ps1.

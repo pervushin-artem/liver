@@ -10,13 +10,13 @@ import { editResult } from "./plugin-patch-edits.mjs";
 // расшифровывают сами). Правка: голосовое, аудио и видеокружок скачиваются в inbox и
 // расшифровываются на этом компьютере тем же transcribe_voice.py; текст идёт следом за
 // пометкой, как у роутера. Скрипт и Python лаунчер передаёт переменными
-// AGENT_CONSOLE_VOICE_SCRIPT и AGENT_CONSOLE_PYTHON; нет скрипта — всё как раньше. Не
+// AGENT_CONSOLE_VOICE_SCRIPT и AGENT_CONSOLE_PYTHON; нет скрипта — сообщение уходит без расшифровки. Не
 // вышло (нет faster-whisper, тишина, 3 минуты) — сообщение уходит без расшифровки, с
 // путём к файлу, если он скачался.
-// v3 (16.12.2026): язык расшифровки — язык панели (AGENT_CONSOLE_LANG), как у роутера и моста
-// Codex, а не всегда русский; срок — 10 минут, как у них: 3 минуты не хватало длинному
+// v3: язык расшифровки — язык панели (AGENT_CONSOLE_LANG), как у роутера и моста
+// Codex, а не всегда русский; срок — 10 минут, как у них: 3 минут не хватает длинному
 // голосовому и тому, что ждёт очереди к общей на компьютер расшифровке.
-// v4 (27.12.2026): расшифровка — через codex-bridge/transcribe-voice.mjs (тот же модуль, что
+// v4: расшифровка — через codex-bridge/transcribe-voice.mjs (тот же модуль, что
 // у роутера и моста Codex), если лаунчер передал AGENT_CONSOLE_VOICE_NODE_SCRIPT; причина
 // сбоя — из ответа команды. Без этой переменной — прежний transcribe_voice.py.
 export const VOICE_MARK = "agent-console: voice v4";
@@ -29,7 +29,7 @@ const VOICE_V3_TO_V4 = [
 ];
 const VOICE_V2_MARK = "agent-console: voice v2";
 const VOICE_V1_MARK = "agent-console: voice v1";
-// v2 (03.12.2026): текст для агента — тот же, что у роутера и моста Codex (voiceNote в
+// v2: текст для агента — тот же, что у роутера и моста Codex (voiceNote в
 // codex-bridge/voice-transcriber.mjs): что это голосовое, что расшифровка автоматическая и
 // может ошибаться, путь к файлу; при сбое — причина. Вставка v1 обновляется заменой строк.
 const VOICE_V2_TO_V3 = [

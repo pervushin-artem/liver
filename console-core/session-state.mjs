@@ -2,8 +2,8 @@
 // Node; на Windows пока работает panel/agent-runtime.ps1. Список моделей с ним сверяет
 // tests/test-session-state.mjs.
 //
-// dryRun — пробный запуск: ничего не пишет и не переносит. Раньше он заводил новый
-// session.id, и следующий настоящий запуск не возвращал агенту его разговор (06.11.2026).
+// dryRun — пробный запуск: ничего не пишет и не переносит. Заведи он новый
+// session.id — следующий настоящий запуск не вернул бы агенту его разговор.
 
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, renameSync } from "node:fs";

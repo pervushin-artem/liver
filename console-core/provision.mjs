@@ -22,7 +22,7 @@ import { agentStateDir, configPath } from "./paths.mjs";
 import { undoJournal } from "./undo-journal.mjs";
 
 /** Без 2FA список пишется прямо. При 2FA панель передаёт changeAccessApproved: посчитать,
- *  сверить, записать и подписать одно и то же, не перечитывая файл (L2, 01.12.2026). */
+ *  сверить, записать и подписать одно и то же, не перечитывая файл. */
 const writeDirectly = (kind) => (id, transform, stateDir) => writeAccess(stateDir, transform(readAccess(stateDir, { engine: kind })));
 
 /** Нового файла ещё нет — сначала полностью закрытый: основа изменения не впускает никого. */
@@ -160,8 +160,8 @@ export function createAgent(input, options = {}) {
 
 /**
  * Модель агента: реестр и model.txt вместе. Лаунчер Claude берёт модель из model.txt,
- * который пишет при первом запуске; правка одного реестра поэтому не действовала
- * никогда (06.11.2026: агенты остались на средней модели после смены в реестре).
+ * который пишет при первом запуске; правка одного реестра поэтому не подействовала бы
+ * никогда.
  */
 export function setAgentModel(id, model, { env = process.env, path = configPath(env) } = {}) {
   const saved = updateRegistry((config) => updateAgent(registryOf(config), id, { defaultModel: model }), path);

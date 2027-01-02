@@ -85,7 +85,7 @@ export function applyChatLogPatch(source) {
 // --- Описания инструментов всегда перед агентом ----------------------------------
 // Claude Code показывает инструменты MCP только именами, а описание отдаёт по запросу
 // (ToolSearch). Запросив его однажды, агент в длинном разговоре живёт со старым: новых
-// возможностей reply он не видел и отвечал, что их нет (13.12.2026, кружки). Пометка
+// возможностей reply он не видит и отвечает, что их нет. Пометка
 // anthropic/alwaysLoad (Claude Code 2.1.285+) кладёт нынешнее описание в каждый запрос.
 // Идёт последней: chat_history добавляет правка выше. У роутера чатов — то же (chat-mcp.mjs).
 export const ALWAYS_LOAD_MARK = "agent-console: always load v1";
@@ -107,7 +107,7 @@ export function applyAlwaysLoadPatch(source) {
 // плагин наш модуль импортировать не может, поэтому тот же порядок — своим текстом, а
 // tests/test-plugin-edit.mjs гоняет его в bun рядом с editOwnMessage на одних случаях):
 // - edit_message правит и подпись своего фото или файла: editMessageText на ней отвечает
-//   «there is no text in the message to edit» — тогда editMessageCaption (v1, 16.12.2026);
+//   «there is no text in the message to edit» — тогда editMessageCaption (v1);
 // - правка с разметкой MarkdownV2, которая не разобралась («can't parse entities»), уходит тем
 //   же текстом обычным, как и подпись (v2);
 // - react с пустым emoji снимает реакцию, а не шлёт пустую (v1).
@@ -173,7 +173,7 @@ export function applyEditPatch(source) {
 }
 
 // --- Опрос ----------------------------------------------------------------------
-// Агент не мог выложить опрос в канал (16.12.2026): у плагина нет sendPoll. Инструменты
+// У плагина нет sendPoll. Инструменты
 // send_poll и stop_poll — те же, что у роутера чатов и моста Codex; проверка аргументов и
 // итоги — console-core/telegram-poll.mjs, его путь — рядом с модулем ленты чата, который
 // передаёт лаунчер. Чат — через assertAllowedChat, как у reply.

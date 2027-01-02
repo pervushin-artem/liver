@@ -26,8 +26,8 @@ const CONFIG_VERSION = 1;
 export { ENGINES };
 // Модели Claude — таблица console-core/claude-models.json (claude-models.mjs).
 export { CLAUDE_MODELS };
-// Новый агент — на Opus: агенты на средней модели владелец назвал «очень глупыми» и велел
-// держать все на Opus (06.11.2026). Другая модель — осознанно, выбором в панели.
+// Новый агент — на Opus: средняя модель с работой агента справляется заметно хуже. Другая
+// модель — осознанно, выбором в панели.
 export const DEFAULT_CLAUDE_MODEL = ENGINE_TABLE.claude.defaultModel;
 export const ISOLATION_MODES = ["shared-user", "separate-user"];
 // Не перевод, а метка в реестре: «Агенты» — заголовок по умолчанию, его узнают
@@ -411,8 +411,8 @@ export function updateAgent(config, id, changes) {
     checkChatRouting(allowed.chatRouting, current.engine);
     const prev = normalizeChatRouting(current.chatRouting);
     // Смена режима у живого агента — это другой агент для человека: у режимов разные
-    // сессии и разное хранение памяти, разговор не переносится. 06.11.2026 смена «ради
-    // мелкой правки» стёрла боту рабочий разговор посреди задачи. Поэтому только явно.
+    // сессии и разное хранение памяти, разговор не переносится: смена «ради
+    // мелкой правки» стёрла бы рабочий разговор посреди задачи. Поэтому только явно.
     if (allowed.chatRouting.mode !== undefined && allowed.chatRouting.mode !== prev.mode && changes.confirmModeSwitch !== true) {
       throw new TextError("registry.agent.mode_switch");
     }
@@ -459,7 +459,7 @@ export function writePrompt(config, id, body, env = process.env) {
  * передаёт panelTranslator), lang — то же кодом языка. Без них — по-русски.
  */
 export function promptTemplate({ purpose, role, projectName, engine = "claude", lang } = {}, t = translator(lang ?? "ru")) {
-  // Пустые поля не оставляют дыр вида «агент «»» и «Твоя роль — .» (владелец, 23.11.2026).
+  // Пустые поля не оставляют дыр вида «агент «»» и «Твоя роль — .».
   const name = String(purpose ?? "").trim() || t("registry.prompt.default_name");
   const duties = String(role ?? "").trim().replace(/[.\s]+$/, "");
   const project = String(projectName ?? "").trim();
