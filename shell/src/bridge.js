@@ -43,10 +43,7 @@
   const PLACED = "liver-shell.placed";
   const left = __PLACE__;
   const place = location.pathname === "/" && !sessionStorage.getItem(PLACED) ? left : null;
-  if (place) {
-    sessionStorage.setItem(PLACED, "1");
-    window.LiverPlace = place.hash;
-  }
+  if (place) window.LiverPlace = place.hash;
   const scrollBack = (top) => {
     const page = document.scrollingElement;
     const cancel = new AbortController();
@@ -60,6 +57,8 @@
     tryScroll();
   };
   document.addEventListener("DOMContentLoaded", () => {
+    // Страница без app-api.js раздела не взяла: она ещё перечитается (web-panel/public/page-load.js).
+    if (place && !location.hash.startsWith("#k=")) sessionStorage.setItem(PLACED, "1");
     if (place?.scroll > 0) scrollBack(place.scroll);
     send({ type: "ready" });
   }, { once: true });

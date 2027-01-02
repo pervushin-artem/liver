@@ -332,8 +332,11 @@ impl App {
                     .note(&json!({ "event": "load", "url": address }));
                 self.ready = true;
                 self.works = true;
+                // Страница перечитывается и сама (web-panel/public/page-load.js) — это не вход.
+                if self.loading {
+                    self.last_login = Some(Instant::now());
+                }
                 self.loaded();
-                self.last_login = Some(Instant::now());
                 self.open_pause();
             }
             PageEvent::Held {
