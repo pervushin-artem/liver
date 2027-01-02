@@ -264,11 +264,11 @@ test("передача окна: упало через 2 с после пока�
 });
 
 /** ask — исполнить код на странице; expire() — сервер забыл сессию, пока страница не войдёт заново;
- *  lose(да) — unfinished.js не отдаётся; reads() — сколько раз окно читало страницу. Код теста на настоящей странице: её CSP не пускает eval, но пускает скрипт своего сервера —
+ *  lose(путь) — этот файл страницы не отдаётся, lose(null) — снова отдаётся; reads() — сколько раз окно читало страницу. Код теста на настоящей странице: её CSP не пускает eval, но пускает скрипт своего сервера —
  *  к unfinished.js дописан загрузчик, который просит их один за другим. */
 function probePage(panel) {
   const scripts = [], answers = [];
-  let waiting = null, number = 0, expired = false, lost = false, read = 0;
+  let waiting = null, number = 0, expired = false, lost = null, read = 0;
   const give = () => { if (waiting && scripts.length) { waiting.end(scripts.shift()); waiting = null; } };
   const [handle] = panel.server.listeners("request");
   panel.server.removeListener("request", handle);
@@ -277,13 +277,13 @@ function probePage(panel) {
     if (pathname === "/login") expired = false;
     if (pathname === "/") read += 1;
     if (expired) delete request.headers.cookie;
-    if (pathname === "/test-script.js") {
+    if (pathname === lost) { response.writeHead(500); response.end(); }
+    else if (pathname === "/test-script.js") {
       response.writeHead(200, { "content-type": "text/javascript; charset=utf-8" });
       waiting = response;
       response.on("close", () => { if (waiting === response) waiting = null; });
       give();
     } else if (pathname === "/test-answer") { answers[searchParams.get("number")] = JSON.parse(searchParams.get("value")); response.end(); }
-    else if (pathname === "/unfinished.js" && lost) { response.writeHead(500); response.end(); }
     else if (pathname === "/unfinished.js") {
       response.writeHead(200, { "content-type": "text/javascript; charset=utf-8" });
       response.end(`${UNFINISHED}
@@ -321,7 +321,7 @@ async function panelInWindow() {
   };
 }
 
-test("настоящая панель: начатое держит страницу; отпущенная возвращается на то же место и открывает паузу", { skip, timeout: 170_000 }, async () => {
+test("настоящая панель: начатое держит страницу; отпущенная возвращается на то же место и открывает паузу", { skip, timeout: 200_000 }, async () => {
   const panel = await panelInWindow();
   const { ask, shown, freshLink } = panel;
   await freshLink();
@@ -368,6 +368,19 @@ test("настоящая панель: начатое держит страни�
     await wait(3000);
     assert.deepEqual(await ask("[location.hash, Math.round(scrollY)]"), ["#/settings", 300]);
 
+    // Потерялся файл, который берёт этот раздел: страница перечитается и вернётся туда же.
+    await close(released);
+    await freshLink();
+    back = window.events().length;
+    panel.lose("/app-api.js");
+    await window.send("open");
+    await window.seen(opened(panel.origin), { from: back });
+    const reads = panel.reads();
+    panel.lose(null);
+    for (const until = Date.now() + 15_000; panel.reads() === reads && Date.now() < until;) await wait(100);
+    assert.equal(await shown('[data-card="deepseek"]'), true, "настройки после перечитывания");
+    assert.equal(await ask("location.hash"), "#/settings");
+
     // «Пауза агентов…» из трея, когда страницы нет: окно выбора открывает сама страница.
     await close(released);
     await freshLink();
@@ -382,7 +395,7 @@ test("настоящая панель: начатое держит страни�
   }
 });
 
-test("«Нужно войти» и не открывшаяся панель: пустые — второй запуск входит, в трее страница отпускается; отдали потерянный скрипт — панель перечитывается сама, один раз", { skip, timeout: 170_000 }, async () => {
+test("«Нужно войти» и не открывшаяся панель: пустые — второй запуск входит, в трее страница отпускается; отдали потерянный скрипт — панель перечитывается сама, один раз", { skip, timeout: 200_000 }, async () => {
   const panel = await panelInWindow();
   const { link, origin, freshLink, lose, reads, shown } = panel;
   const used = `${origin}/login?code=used`;
@@ -404,20 +417,27 @@ test("«Нужно войти» и не открывшаяся панель: п�
 
     // Вошли, но без unfinished.js: панель не открылась, и держать её нечему.
     await freshLink();
-    lose(true);
+    lose("/unfinished.js");
     await start();
     await freshLink();
     await start();
     // page-load.js ждёт потерянный скрипт и по кругу страницу не перечитывает; отдали — один раз.
     from = window.events().length;
     const before = reads();
-    await wait(4000);
+    await wait(11_000);   // вход был больше десяти секунд назад (RELOGIN_MIN_MS)
     assert.equal(reads(), before, "скрипта нет — страница не перезагружается");
-    lose(false);
+    lose(null);
     assert.equal(await shown(".agent-row"), true, "панель открылась");
     await wait(4000);
     assert.equal(reads(), before + 1, "перечитана один раз");
     assert.deepEqual(window.events().slice(from).filter(({ event }) => ["load", "login", "refused", "error", "server-gone"].includes(event)).map(({ event, url }) => [event, url]), [["load", `${origin}/`]], "для программы это та же панель, а не сбой");
+    // Сессия кончилась сразу после перечитывания: оно не вход, и просьба войти — не отказ панели.
+    await freshLink();
+    from = window.events().length;
+    panel.expire();
+    await window.seen(({ event, url }) => event === "load" && url === `${origin}/`, { from });
+    assert.equal(window.events().slice(from).some(({ event, url }) => event === "load" && url === "data:"), false, "без страницы «вход не принят»");
+    assert.equal(await shown(".agent-row"), true, "панель после входа");
     assert.equal(await panel.ask("document.documentElement.dataset.liver"), "panel");
   } finally {
     await window.stop();
