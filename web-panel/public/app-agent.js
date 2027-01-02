@@ -203,6 +203,11 @@ function browserCard(agent) {
       : h("button", { type: "button", class: "primary", onclick: (e) => save(true, e.currentTarget) }, t("browser.enable"))));
 }
 
+/**
+ * Изоляция проекта: что она значит для агента (последствиями, а не терминами) и настройки,
+ * которые её задают, — в одной карточке: иначе человек видит проблему («не поднимется, выберите
+ * песочницу») и не видит, где её решить.
+ */
 function codexIsolationCard(agent) {
   const save = async (changes, button) => {
     if (button) button.disabled = true;
