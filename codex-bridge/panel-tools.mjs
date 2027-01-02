@@ -15,6 +15,7 @@ import { createInterface } from "node:readline";
 
 import { nodeChildEnv } from "../console-core/platform/programs.mjs";
 import { codexToolsEndpoint } from "../console-core/platform/endpoint.mjs";
+import { formatError } from "./bridge-util.mjs";
 
 export const PANEL_SERVER = "panel";
 const RELAY = fileURLToPath(new URL("./panel-mcp.mjs", import.meta.url));
@@ -48,7 +49,7 @@ export async function startPanelTools({ stateDir, tools, profiles = null, call, 
     if (!own.some((tool) => tool.name === params.name)) reply = { success: false, text: `неизвестный инструмент ${params.name}` };
     else {
       try { reply = await call(params.name, params.arguments ?? {}, { threadId: params._meta?.threadId, profile }); }
-      catch (error) { reply = { success: false, text: error instanceof Error ? error.message : String(error) }; }
+      catch (error) { reply = { success: false, text: formatError(error) }; }
     }
     return {
       content: [...(reply.image ? [{ type: "image", ...reply.image }] : []), { type: "text", text: reply.text }],

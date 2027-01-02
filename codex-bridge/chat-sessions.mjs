@@ -109,7 +109,6 @@ export function createChatSessions(bridge) {
     return { live: slots.active().length, maxLiveChats: turnLimit, chats };
   }
 
-
   /** Выгрузить поток слота из app-server (B5): следующий ход сначала продолжит его (thread/resume). */
   async function unloadSlot(slot) {
     clearTimeout(slot.idleTimer);

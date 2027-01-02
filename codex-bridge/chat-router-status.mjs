@@ -14,10 +14,10 @@ import { join } from "node:path";
 import { writeFileAtomic } from "../console-core/fsutil.mjs";
 import { isChatKey } from "../console-core/telegram-gate.mjs";
 
-export const STATUS_REFRESH_MS = 10_000;
+const STATUS_REFRESH_MS = 10_000;
 
 /** Файл статуса: <state>/router/status.json (routerStatusPath для движков под мостом Codex). */
-export const chatStatusFile = (stateDir) => join(stateDir, "router", "status.json");
+const chatStatusFile = (stateDir) => join(stateDir, "router", "status.json");
 
 /**
  * Состояние одного чата по его слоту — код console-core/agent-states.json. slot — { key, threadId, activeTurn, blocked, limit };

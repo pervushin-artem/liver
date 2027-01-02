@@ -15,8 +15,8 @@ export function delay(ms) {
 
 // На Windows переименование поверх файла, который кто-то держит открытым на
 // чтение, отказывает EPERM/EBUSY. state.json читает панель;
-// замер ревью 31.10.2026: при читателе раз в 25 мс отказывала каждая третья
-// попытка. Отказ сохранения сразу после turn/start терял ответ уже идущего хода,
+// при читателе раз в 25 мс отказывает каждая третья попытка (замер). Отказ
+// сохранения сразу после turn/start терял бы ответ уже идущего хода,
 // поэтому — повтор с паузой, как в хранилище квитанций.
 export async function renameWithRetry(from, to) {
   for (let attempt = 0; ; attempt++) {
@@ -29,6 +29,9 @@ export async function renameWithRetry(from, to) {
     }
   }
 }
+
+/** Строка TOML для `-c ключ=значение` Codex: экранирование (\\ \" \n \uXXXX) — как у JSON, кириллица допустима как есть (проверено исполнением). */
+export const tomlString = (value) => JSON.stringify(String(value));
 
 export function textInput(text) {
   return { type: "text", text, text_elements: [] };

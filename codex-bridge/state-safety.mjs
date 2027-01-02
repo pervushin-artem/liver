@@ -1,9 +1,9 @@
 // Служебный каталог моста (state) агенту Codex на запись закрыт: мост работает ВНЕ
 // песочницы и с правами владельца пишет туда состояние, расписание и загрузки. Подменённый
-// ссылкой файл он переписал бы где угодно (находка независимой проверки, 30.11.2026).
+// ссылкой файл он переписал бы где угодно.
 // Агенту на запись — только state/outbox.
 //
-// До этой правки весь state был доступен на запись, поэтому при старте проверяется:
+// При старте проверяется:
 // 1. не осталось ли подложенных ссылок (assertNoPlantedLinks);
 // 2. действует ли запрет записи — исполнением команды под песочницей (checkWriteLimits):
 //    на Windows прежнее разрешение могло остаться в правах папки.
@@ -12,6 +12,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
 
+import { formatError } from "./bridge-util.mjs";
 import { PERMISSION_PROFILE_ID, issue } from "./sandbox-profile.mjs";
 import { makeDirCommand } from "../console-core/platform/shell.mjs";
 
@@ -68,7 +69,6 @@ export { makeDirCommand };
  */
 export async function checkWriteLimits({ request, workspace, protectedDirs, writableDir, sandboxPolicy = null }) {
   const problems = [];
-  const errorText = (error) => (error instanceof Error ? error.message : String(error));
   // Песочница проверки — та же, что у ходов: профиль изоляции или, без него, sandboxPolicy
   // хода (агент на локальной модели на Windows: профиль с запретом чтения там не исполняется).
   const sandbox = sandboxPolicy ? { sandboxPolicy } : { permissionProfile: PERMISSION_PROFILE_ID };
@@ -87,14 +87,14 @@ export async function checkWriteLimits({ request, workspace, protectedDirs, writ
       const { written, exitCode } = await attempt(dir);
       if (written || exitCode === 0) problems.push(issue("protected_writable", { path: dir }));
     } catch (error) {
-      problems.push(issue("write_check_failed", { path: dir, error: errorText(error) }));
+      problems.push(issue("write_check_failed", { path: dir, error: formatError(error) }));
     }
   }
   if (writableDir) {
     try {
       if (!(await attempt(writableDir)).written) problems.push(issue("outbox_not_writable", { path: writableDir }));
     } catch (error) {
-      problems.push(issue("write_check_failed", { path: writableDir, error: errorText(error) }));
+      problems.push(issue("write_check_failed", { path: writableDir, error: formatError(error) }));
     }
   }
   return problems;

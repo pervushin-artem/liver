@@ -12,7 +12,7 @@
 import { readJsonState, retryTransient } from "../console-core/fsutil.mjs";
 
 /** Чтение при запуске: до 8 попыток, паузы в сумме ~7 с — антивирус отпускает файл за секунды. */
-export const START_READ = Object.freeze({ attempts: 8, stepMs: 250 });
+const START_READ = Object.freeze({ attempts: 8, stepMs: 250 });
 /** Как часто повторять запись, которая не легла. */
 export const RETRY_MS = 10_000;
 

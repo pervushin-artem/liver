@@ -7,7 +7,7 @@ import { foldPathCase } from "../console-core/platform/paths.mjs";
 import { acquirePosixLease, defaultRunDir } from "../console-core/platform/posix-lease.mjs";
 import { securePrivateDir } from "../console-core/private-dirs.mjs";
 
-export class BridgeAlreadyRunningError extends Error {
+class BridgeAlreadyRunningError extends Error {
   constructor(stateDir, cause = null) {
     super(`Telegram bridge уже запущен для stateDir: ${resolve(stateDir)}`, cause ? { cause } : undefined);
     this.name = "BridgeAlreadyRunningError";

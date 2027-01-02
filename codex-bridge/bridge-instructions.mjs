@@ -57,24 +57,22 @@ export async function buildInstructions(bridge) {
   const consoleInstructions = process.env.AGENT_CONSOLE_EXTRA_INSTRUCTIONS?.trim() ?? "";
   // Агент на локальной модели: вместо правил доставки и памятки — короткая памятка (спайк 2:
   // полный промпт 13,4k токенов слабая модель не тянет, урезанный — 3,5k).
+  const slimInstructions = slimProfile ? [roleInstructions, localModel.localMemo({
+    agentId: localAgentId, projectId: process.env.AGENT_CONSOLE_PROJECT_ID?.trim(), projectDir: workspace, outboxDir,
+  }), SLIM_GROUP_RULES] : null;
   const developerInstructions = (slimProfile
-    ? [roleInstructions, localModel.localMemo({
-      agentId: localAgentId, projectId: process.env.AGENT_CONSOLE_PROJECT_ID?.trim(), projectDir: workspace, outboxDir,
-    }), SLIM_GROUP_RULES]
+    ? slimInstructions
     : [roleInstructions, deliveryInstructions, consoleInstructions]).filter(Boolean).join("\n\n");
-
 
   // Отпечаток инструкций. По нему видно, что роль, памятка или правила доставки изменились с
   // прошлого запуска: thread хранит те developerInstructions, с которыми был СОЗДАН, а
-  // thread/resume и thread/fork новые принимают молча и не применяют (поймано исполнением
-  // 19.08.2026: агент отработал по старой роли и ничем этого не показал). Поэтому новые мост
+  // thread/resume и thread/fork новые принимают молча и не применяют (проверено
+  // исполнением: агент работает по старой роли и ничем этого не показывает). Поэтому новые мост
   // дописывает в поток сам (applyInstructions).
   const instructionsFingerprint = createHash("sha256").update(developerInstructions).digest("hex").slice(0, 16);
   // Указания ограниченного профиля «сессии на чат»: роль и доставка без outbox и памятки владельца.
   const restrictedInstructions = (slimProfile
-    ? [roleInstructions, localModel.localMemo({
-      agentId: localAgentId, projectId: process.env.AGENT_CONSOLE_PROJECT_ID?.trim(), projectDir: workspace, outboxDir,
-    }), SLIM_GROUP_RULES, RESTRICTED_RULES]
+    ? [...slimInstructions, RESTRICTED_RULES]
     : [roleInstructions, deliveryRules(true), RESTRICTED_RULES]).filter(Boolean).join("\n\n");
   const restrictedFingerprint = createHash("sha256").update(restrictedInstructions).digest("hex").slice(0, 16);
 

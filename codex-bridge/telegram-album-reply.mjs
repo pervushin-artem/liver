@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { basename, isAbsolute } from "node:path";
 
 import { TELEGRAM_CAPTION_LIMIT } from "../console-core/telegram-text.mjs";
+import { formatError } from "./bridge-util.mjs";
 import { fingerprintTelegramEffect, fingerprintTelegramPayload, TELEGRAM_RECEIPT_STATES } from "./telegram-receipt-store.mjs";
 import {
   ALBUM_MAX_ITEMS, MAX_FILES_PER_TURN, ensureTurnMatches, initializeDeliveryState, isAlbumPhoto, normalizePreparedFile,
@@ -43,7 +44,6 @@ export const TELEGRAM_ALBUM_REPLY_TOOL = Object.freeze({
     additionalProperties: false,
   },
 });
-
 
 /**
  * TelegramAlbumReply: несколько картинок одним сообщением. Альбом — одно действие с
@@ -177,7 +177,7 @@ export async function executeTelegramAlbumReply({
       networkStarted = true;
       telegramResult = await sendAlbum(context.chatId, preparedFiles, context.replyTo, caption);
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
+      const reason = formatError(error);
       if (networkStarted && deliveryMayBeUncertain(error)) {
         if (durableReference) await receiptStore.markIndeterminate(durableReference, { reason }).catch(receiptMarkFailed);
         throw uncertain(`Telegram не подтвердил результат отправки альбома: ${reason}`);
@@ -202,7 +202,7 @@ export async function executeTelegramAlbumReply({
       try {
         await receiptStore.markSent(durableReference, { telegramMessageId: ids[0] });
       } catch (error) {
-        const reason = `Telegram подтвердил альбом, но durable receipt не сохранён: ${error instanceof Error ? error.message : String(error)}`;
+        const reason = `Telegram подтвердил альбом, но durable receipt не сохранён: ${formatError(error)}`;
         await receiptStore.markIndeterminate(durableReference, { reason }).catch(receiptMarkFailed);
         throw uncertain(reason);
       }

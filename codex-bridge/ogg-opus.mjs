@@ -4,7 +4,7 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 
-export const TARGET_RATE = 16000;
+const TARGET_RATE = 16000;
 const OPUS_RATE = 48000; // Opus всегда декодируется в 48 кГц
 
 /** Пакеты Ogg по порядку (пакет может тянуться через несколько страниц). */

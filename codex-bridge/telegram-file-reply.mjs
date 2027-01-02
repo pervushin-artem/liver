@@ -1,6 +1,7 @@
 import { isAbsolute } from "node:path";
 
 import { TELEGRAM_CAPTION_LIMIT } from "../console-core/telegram-text.mjs";
+import { formatError } from "./bridge-util.mjs";
 import {
   fingerprintTelegramEffect,
   fingerprintTelegramPayload,
@@ -210,7 +211,7 @@ export async function executeTelegramFileReply({
           await receiptStore.markSending(durableReference);
         } catch (error) {
           await receiptStore.markFailedBeforeSend(durableReference, {
-            reason: error instanceof Error ? error.message : String(error),
+            reason: formatError(error),
           }).catch(receiptMarkFailed);
           throw error;
         }
@@ -218,7 +219,7 @@ export async function executeTelegramFileReply({
           ensureTurnMatches(params, context);
         } catch (error) {
           await receiptStore.markFailedBeforeSend(durableReference, {
-            reason: error instanceof Error ? error.message : String(error),
+            reason: formatError(error),
           }).catch(receiptMarkFailed);
           throw error;
         }
@@ -235,13 +236,13 @@ export async function executeTelegramFileReply({
       if (!networkStarted) {
         if (durableReference) {
           await receiptStore.markFailedBeforeSend(durableReference, {
-            reason: error instanceof Error ? error.message : String(error),
+            reason: formatError(error),
           }).catch(receiptMarkFailed);
         }
         throw error;
       }
       if (deliveryMayBeUncertain(error)) {
-        const reason = error instanceof Error ? error.message : String(error);
+        const reason = formatError(error);
         if (durableReference) {
           await receiptStore.markIndeterminate(durableReference, { reason }).catch(receiptMarkFailed);
         }
@@ -260,7 +261,7 @@ export async function executeTelegramFileReply({
       }
       if (durableReference) {
         await receiptStore.markFailedBeforeSend(durableReference, {
-          reason: error instanceof Error ? error.message : String(error),
+          reason: formatError(error),
         }).catch(receiptMarkFailed);
       }
       throw error;
@@ -295,7 +296,7 @@ export async function executeTelegramFileReply({
         await receiptStore.markSent(durableReference, { telegramMessageId });
       } catch (error) {
         const reason = `Telegram подтвердил message_id, но durable receipt не сохранён: ${
-          error instanceof Error ? error.message : String(error)
+          formatError(error)
         }`;
         await receiptStore.markIndeterminate(durableReference, { reason }).catch(receiptMarkFailed);
         rememberUncertain(

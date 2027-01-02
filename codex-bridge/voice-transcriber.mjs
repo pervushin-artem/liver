@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { AUDIO_INPUT_ARGS } from "../console-core/media-input.mjs";
 import { bundledPath } from "../console-core/platform/bundled.mjs";
 import { pidAlive } from "../console-core/platform/processes.mjs";
+import { delay } from "./bridge-util.mjs";
 import { childEnv } from "./child-env.mjs";
 
 export const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "transcribe_voice.py");
@@ -252,7 +253,7 @@ export async function takeLock(file, { waitMs = TIMEOUT_MS, staleMs = TIMEOUT_MS
     const age = held?.at ? now() - held.at : (() => { try { return now() - statSync(file).mtimeMs; } catch { return 0; } })();
     if ((held?.pid && !pidAlive(held.pid)) || age > staleMs) { rmSync(file, { force: true }); continue; }
     if (now() >= until) throw new Error("расшифровка занята другим голосовым дольше обычного");
-    await new Promise((ok) => setTimeout(ok, pollMs));
+    await delay(pollMs);
   }
 }
 

@@ -25,8 +25,8 @@ export function attachLogFile(file, target = console) {
 /**
  * Журнал с уровнем: log(m) — ход работы («сессия поднята», «засыпает»), log.warn(m) —
  * необычное, но не сбой, log.error(m) — сбой. В файл — «[время] info: …», «warn: …»,
- * «error: …»: обычное событие не выглядит ошибкой (роутер писал всё как error).
- * В stderr строка уходит как раньше — её видит launch.log агента.
+ * «error: …»: обычное событие не выглядит ошибкой.
+ * В stderr строка уходит без уровня — её видит launch.log агента.
  */
 export function createLevelLog(file, prefix, { stream = process.stderr } = {}) {
   const write = (level) => (message) => {

@@ -113,7 +113,6 @@ export async function readBridgeConfig() {
   // isolationNoticed — владельцу уже сказано, что изоляция при подъёме не подтвердилась.
   const restart = { timer: null, running: false, gaveUp: false, isolationNoticed: false };
 
-
   if (!token) throw new Error("TELEGRAM_BOT_TOKEN is required");
   // Агент только для групп (личка пуста) поднимается, как агент Claude с тем же access.json: отчёты
   // моста владельцу тогда — только в журнал. Ни лички, ни групп — слушать некого.
@@ -131,8 +130,7 @@ export async function readBridgeConfig() {
   // Лестница усилия рассуждения, которую отдаёт сам Codex: `model/list` возвращает
   // supportedReasoningEfforts для каждой модели. У gpt-5.6-sol и gpt-6.2-sol это low → medium →
   // high → xhigh → max → ultra. Верхняя ступень `ultra` — не значение API: сервер
-  // принимает только none…max (проверено отказом на заведомо неверном значении,
-  // 19.08.2026), а `ultra` Codex разворачивает у себя в максимальную глубину плюс
+  // принимает только none…max (проверено отказом на заведомо неверном значении), а `ultra` Codex разворачивает у себя в максимальную глубину плюс
   // автоматическое делегирование подзадач.
   if (!EFFORT_LADDER.includes(effort)) {
     throw new Error(`Unsupported CODEX_TELEGRAM_EFFORT: ${effort}`);

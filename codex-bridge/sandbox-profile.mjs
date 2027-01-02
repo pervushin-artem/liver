@@ -9,7 +9,7 @@
 // `sandbox`/`sandboxPolicy` — так этот механизм устроен в Codex 0.166 (схема
 // app-server, `generate-json-schema --experimental`).
 //
-// Что проверено исполнением 31.10.2026 (Codex 0.166, Windows, elevated sandbox):
+// Что проверено исполнением (Codex 0.166, Windows, elevated sandbox):
 // - "none" — запрет ОС: `type`, Get-Content и dir под песочницей получают «Отказано
 //   в доступе»; свои "write"-папки читаются и пишутся;
 // - "write" выдаётся конкретной песочнице: другая песочница в ту же папку писать
@@ -27,6 +27,7 @@ import { statSync } from "node:fs";
 
 import { listDirCommand, readFileCommand } from "../console-core/platform/shell.mjs";
 import { translator } from "../console-core/i18n.mjs";
+import { formatError, tomlString } from "./bridge-util.mjs";
 
 /**
  * Проблема изоляции — ключ словаря (locales/<язык>/core-isolation.json) с подстановками:
@@ -34,7 +35,6 @@ import { translator } from "../console-core/i18n.mjs";
  */
 export const issue = (key, params = {}) => ({ key: `isolation.problem.${key}`, params });
 export const issueText = (item, t = translator("ru")) => t(item.key, item.params);
-const errorText = (error) => (error instanceof Error ? error.message : String(error));
 
 export const PERMISSION_PROFILE_ID = "agentconsole";
 const MODES = ["read", "write", "none"];
@@ -61,10 +61,6 @@ export function parsePermissions(json) {
   }
   return { filesystem, network: parsed.network === true };
 }
-
-// Строка TOML basic string совпадает с JSON-строкой по экранированию (\\ \" \n
-// \uXXXX), кириллица допустима как есть — проверено исполнением.
-const tomlString = (value) => JSON.stringify(value);
 
 /** Аргументы `codex app-server`, объявляющие профиль. */
 export function appServerPermissionArgs(permissions) {
@@ -118,14 +114,14 @@ export async function checkIsolation({ request, permissions, workspace, existing
     const own = await run(workspace);
     if (own?.exitCode !== 0) problems.push(issue("workspace_unreadable", { code: String(own?.exitCode) }));
   } catch (error) {
-    problems.push(issue("workspace_check_failed", { error: errorText(error) }));
+    problems.push(issue("workspace_check_failed", { error: formatError(error) }));
   }
   for (const path of denied) {
     try {
       const result = await run(path);
       if (result?.exitCode === 0) problems.push(issue("denied_readable", { path }));
     } catch (error) {
-      problems.push(issue("deny_check_failed", { path, error: errorText(error) }));
+      problems.push(issue("deny_check_failed", { path, error: formatError(error) }));
     }
   }
   return { ok: problems.length === 0, checked: denied.length, issues: problems };

@@ -25,14 +25,15 @@ import { readDeepseekCatalog } from "../console-core/deepseek.mjs";
 import { TURN_CLASS_PATH } from "../console-core/model-gateway/index.mjs";
 import { codexUsesWindowsSandbox } from "../console-core/platform/codex-binary.mjs";
 import { pathFlavor } from "../console-core/platform/paths.mjs";
+import { tomlString } from "./bridge-util.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
 /** Имя провайдера в `-c model_providers.<имя>` и переменная его ключа. */
-export const LOCAL_PROVIDER = "liver_local";
+const LOCAL_PROVIDER = "liver_local";
 export const LOCAL_KEY_ENV = "LIVER_LOCAL_KEY";
 /** Провайдер Codex по движку агента: имя в `-c model_providers.<имя>` и подпись. */
-export const PROVIDERS = Object.freeze({
+const PROVIDERS = Object.freeze({
   local: Object.freeze({ id: LOCAL_PROVIDER, name: "Liver local model" }),
   deepseek: Object.freeze({ id: "liver_deepseek", name: "Liver DeepSeek" }),
 });
@@ -42,7 +43,7 @@ export const PROVIDERS = Object.freeze({
  * подсказки — тысячи токенов промпта, а слабой модели они только мешают. Проверено
  * исполнением на Codex 0.179: `-c features.<имя>=false` app-server принимает.
  */
-export const LOCAL_FEATURES_OFF = Object.freeze([
+const LOCAL_FEATURES_OFF = Object.freeze([
   "goals", "view_image", "apps", "image_generation", "plugins", "tool_suggest", "computer_use", "browser_use",
   "sleep_tool", "hooks", "multi_agent",
 ]);
@@ -52,13 +53,13 @@ export const LOCAL_FEATURES_OFF = Object.freeze([
  * DeepSeek нет генерации картинок и управления компьютером через Codex, а картинки модели шлюз
  * заменяет пометкой; подагенты умножили бы расход денег.
  */
-export const CLOUD_FEATURES_OFF = Object.freeze(["view_image", "image_generation", "computer_use", "browser_use", "multi_agent"]);
+const CLOUD_FEATURES_OFF = Object.freeze(["view_image", "image_generation", "computer_use", "browser_use", "multi_agent"]);
 
 /** Инструменты панели урезанной сборки: файл в Telegram, письмо агенту, таймеры (спайк 2). */
 export const SLIM_PANEL_TOOLS = Object.freeze(["TelegramFileReply", "AgentMessage", "PanelTimers"]);
 
 /** Доля окна, после которой Codex сжимает разговор (PLAN 5.5: ≈ 60 %). */
-export const AUTO_COMPACT_SHARE = 0.6;
+const AUTO_COMPACT_SHARE = 0.6;
 
 /**
  * Где шлюз сервера моделей сейчас. → { ok: true, port, modelId, contextWindow, backend } |
@@ -93,8 +94,6 @@ export function readLocalGateway(env = process.env, engine = "local") {
 
 /** Каталог Codex агента на локальной модели: свой, рядом с state (не ~/.codex владельца). */
 export const localCodexHome = (stateDir) => join(dirname(stateDir), "codex-home");
-
-const tomlString = (value) => JSON.stringify(String(value));
 
 /**
  * Аргументы `codex app-server` для агента на локальной модели — ключами `-c`, как
@@ -169,7 +168,7 @@ export function localMemo({ agentId = "", projectId = "", projectDir = "", outbo
 /**
  * Класс хода для очереди шлюза: личка владельца — первой (PLAN 5.10, вопрос 1). Таймеры, письма,
  * группы и личка других людей — «other». chatKey — ключ чата хода (dm-<id> | grp-<id>), ownerKey —
- * личка владельца из 2FA; владелец не задан — первой идёт любая личка, как было до групп.
+ * личка владельца из 2FA; владелец не задан — первой идёт любая личка.
  */
 export function turnClassOf(messageId, { chatKey = "", ownerKey = "" } = {}) {
   if (String(messageId).startsWith("schedule-")) return "other";

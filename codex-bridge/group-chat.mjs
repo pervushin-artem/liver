@@ -27,7 +27,7 @@ export const isGroupChatId = (chatId) => /^-\d{1,20}$/.test(String(chatId ?? "")
 export const chatKeyOfId = (chatId) => chatKeyOf({ id: String(chatId), type: isGroupChatId(chatId) ? "supergroup" : "private" });
 
 /** Чужое имя или текст одной строкой: без переводов строки и квадратных скобок (строку моста не подделать). */
-export function plainLine(value, limit = LINE_LIMIT) {
+function plainLine(value, limit = LINE_LIMIT) {
   const text = String(value ?? "").replace(/[\[\]]+/g, " ").replace(/[\s\u0085\u2028\u2029]+/g, " ").trim();
   return text.length > limit ? `${text.slice(0, limit)}…` : text;
 }

@@ -3,6 +3,7 @@
 import { basename } from "node:path";
 
 import { telegramFileRejected } from "../console-core/telegram-delivery.mjs";
+import { formatError } from "./bridge-util.mjs";
 import { fingerprintTelegramEffect, fingerprintTelegramPayload, TELEGRAM_RECEIPT_STATES } from "./telegram-receipt-store.mjs";
 import {
   ALBUM_MAX_ITEMS, isAlbumPhoto, normalizePreparedFile, preparedFileIdentity, receiptMarkFailed, receiptReference,
@@ -22,7 +23,7 @@ export async function deliverPendingFiles({
   replyTo,
   threadId,
   onError = () => {},
-  safeError = (error) => (error instanceof Error ? error.message : String(error)),
+  safeError = formatError,
   deliveryMayBeUncertain = telegramDeliveryMayBeUncertain,
   receiptStore = null,
   idempotencyKeyForFile = null,

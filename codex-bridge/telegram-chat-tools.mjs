@@ -9,7 +9,7 @@ import { assertHtmlFile, editOwnMessage, pdfTitle, reactionOf } from "../console
 import { TELEGRAM_CAPTION_LIMIT, TELEGRAM_TEXT_LIMIT } from "../console-core/telegram-text.mjs";
 import { POLL_DESCRIPTION, POLL_PROPERTIES, STOP_POLL_DESCRIPTION, pollPayload, pollResultText, pollSentText } from "../console-core/telegram-poll.mjs";
 
-export const TELEGRAM_REACT_TOOL = Object.freeze({
+const TELEGRAM_REACT_TOOL = Object.freeze({
   type: "function",
   name: "TelegramReact",
   description: "Поставить реакцию на сообщение этого чата. Без messageId — на сообщение, на которое ты сейчас отвечаешь. Telegram принимает только свой набор эмодзи (👍 👎 ❤ 🔥 👀 🎉 и т. п.); пустой emoji снимает твою реакцию.",
@@ -24,7 +24,7 @@ export const TELEGRAM_REACT_TOOL = Object.freeze({
   },
 });
 
-export const TELEGRAM_EDIT_TOOL = Object.freeze({
+const TELEGRAM_EDIT_TOOL = Object.freeze({
   type: "function",
   name: "TelegramEditMessage",
   description: "Изменить текст своего сообщения, которое уже в чате, или подпись к своему файлу. Правка приходит без уведомления: итог работы шли обычным ответом.",
@@ -40,7 +40,7 @@ export const TELEGRAM_EDIT_TOOL = Object.freeze({
   },
 });
 
-export const MAKE_PDF_TOOL = Object.freeze({
+const MAKE_PDF_TOOL = Object.freeze({
   type: "function",
   name: "MakePdf",
   description: "Собрать PDF из HTML-файла, который ты написал в outbox или папку проекта. Возвращает путь PDF — отправь его TelegramFileReply. Печатает браузер: CSS работает, скрипты — нет; картинки и шрифты — только встроенные (data:).",
@@ -55,14 +55,14 @@ export const MAKE_PDF_TOOL = Object.freeze({
   },
 });
 
-export const TELEGRAM_POLL_TOOL = Object.freeze({
+const TELEGRAM_POLL_TOOL = Object.freeze({
   type: "function",
   name: "TelegramPoll",
   description: POLL_DESCRIPTION.replace("в чат или канал", "в этот чат").replace("stop_poll", "TelegramStopPoll"),
   inputSchema: { type: "object", properties: POLL_PROPERTIES, required: ["question", "options"], additionalProperties: false },
 });
 
-export const TELEGRAM_STOP_POLL_TOOL = Object.freeze({
+const TELEGRAM_STOP_POLL_TOOL = Object.freeze({
   type: "function",
   name: "TelegramStopPoll",
   description: STOP_POLL_DESCRIPTION,

@@ -5,11 +5,12 @@ import { basename } from "node:path";
 
 import { fileKindOf } from "../console-core/telegram-chat-actions.mjs";
 import { telegramNotSent } from "../console-core/telegram-delivery.mjs";
+import { formatError } from "./bridge-util.mjs";
 
 // Отметка квитанции — то, что не даёт отправить файл дважды; не записалась — строка в
-// журнале, а не тишина (ход идёт дальше, как и прежде).
+// журнале, а не тишина; ход идёт дальше.
 export function receiptMarkFailed(error) {
-  console.warn(`[файлы] отметка отправки не записана: ${error instanceof Error ? error.message : String(error)}`);
+  console.warn(`[файлы] отметка отправки не записана: ${formatError(error)}`);
 }
 
 // Альбом — сообщение из нескольких фото (sendMediaGroup). Telegram берёт от 2 до 10 штук.
@@ -22,7 +23,6 @@ export const MAX_FILES_PER_TURN = 30;
 export function isAlbumPhoto(fileName) {
   return fileKindOf(fileName) === "photo";
 }
-
 
 export function telegramReplyMessageId(value) {
   return Number.isInteger(value) && value > 0 ? value : null;

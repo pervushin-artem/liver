@@ -18,6 +18,7 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { formatError } from "./bridge-util.mjs";
 
 const WINDOWS = ["five_hour", "seven_day"];
 
@@ -47,6 +48,6 @@ export function mirrorUsage(sourceFile, stateDir) {
     renameSync(temporary, target);
     return { outcome: "copied" };
   } catch (error) {
-    return { outcome: "failed", error: error instanceof Error ? error.message : String(error) };
+    return { outcome: "failed", error: formatError(error) };
   }
 }

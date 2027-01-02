@@ -1,8 +1,8 @@
 // Слоты чатов моста Codex (docs/CODEX.md, «Сессия на чат»): у каждого слота свой поток
 // Codex и свой идущий ход. Один app-server ведёт несколько потоков сразу — проверено
-// исполнением (tests/test-codex-multithread-live.mjs, B1–B9).
+// исполнением (tests/test-codex-multithread-live.mjs).
 //
-// Ключ слота — "shared" (общий режим: все чаты агента в одном потоке, как было всегда) или
+// Ключ слота — "shared" (общий режим: все чаты агента в одном потоке) или
 // ключ чата dm-<id> | grp-<id> («сессия на чат»). Где лежит поток слота:
 // - общий слот — верхние поля state.json (threadId, activeTurnId…): у прежних агентов это их
 //   нынешняя беседа, переносить ничего не нужно;
@@ -49,7 +49,7 @@ export function parseThreadRecord(parsed = {}) {
 /**
  * Лимит подписки, в который упёрся чат ({ at, until }): в thread.json чата, чтобы после перезапуска
  * моста чат по-прежнему был «ЛИМИТ», пока срок не прошёл. Неверное — null. У общего слота поля нет:
- * там лимит — state.usageLimit, как было всегда.
+ * там лимит — state.usageLimit.
  */
 export function parseChatLimit(value) {
   if (!value || typeof value !== "object") return null;

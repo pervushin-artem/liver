@@ -135,7 +135,7 @@ const {
   workspace,
 } = config;
 
-// До первой записи: раньше агент мог писать во весь state и оставить там ссылки.
+// До первой записи: ссылка, подложенная в state, увела бы её куда угодно (state-safety.mjs).
 assertNoPlantedLinks(stateDir);
 await Promise.all([
   mkdir(imagesDir, { recursive: true }),

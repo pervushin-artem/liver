@@ -13,8 +13,8 @@
 // окно.
 
 export const RESTART_DELAYS_MS = Object.freeze([1000, 5000, 30000]);
-export const STABLE_UPTIME_MS = 60_000;
-export const RESTART_WINDOW_MS = 10 * 60_000;
+const STABLE_UPTIME_MS = 60_000;
+const RESTART_WINDOW_MS = 10 * 60_000;
 export const RESTART_WINDOW_MAX = 5;
 // Самый долгий законный запрос — thread/resume большого потока или проверка изоляции
 // (command/exec) — укладывается в секунды; ход идёт уведомлениями, turn/start отвечает сразу.
@@ -22,7 +22,7 @@ export const REQUEST_TIMEOUT_MS = 120_000;
 // Запросы, на которые Codex вправе отвечать долго: turn/interrupt он может подтвердить только
 // после того, как ход действительно прервётся. Их предел — отказ самого запроса, но не признак
 // зависшего процесса.
-export const SLOW_ANSWER_METHODS = Object.freeze(["turn/interrupt"]);
+const SLOW_ANSWER_METHODS = Object.freeze(["turn/interrupt"]);
 // Столько запросов подряд без ответа (ни одного ответа между ними) — процесс завис, даже если
 // ходы идут.
 export const STUCK_AFTER_TIMEOUTS = 2;

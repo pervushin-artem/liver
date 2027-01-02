@@ -227,7 +227,6 @@ export function createAppServerLifecycle(bridge) {
     return run;
   }
 
-
   /** Запрос к app-server. Его нет (завершился, ещё поднимается) — понятный отказ, а не TypeError. */
   function rpc(method, params) {
     if (!runtime.appServer) return Promise.reject(appServerError("down", `${method}: Codex app-server не запущен`));

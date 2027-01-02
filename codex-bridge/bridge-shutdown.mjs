@@ -149,7 +149,6 @@ export function createShutdown(bridge) {
     }
   }
 
-
   function runLifecycleTransition(task) {
     const run = lifecycleTransitionChain.catch(() => {}).then(task);
     lifecycleTransitionChain = run.catch(() => {});

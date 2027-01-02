@@ -6,6 +6,7 @@
 import { colleagueLine, listColleagues, mailResultText } from "../console-core/agent-mail.mjs";
 import { sendAgentMessageShown } from "../console-core/agent-mail-copy.mjs";
 import { translator } from "../console-core/i18n.mjs";
+import { formatError } from "./bridge-util.mjs";
 
 export const AGENT_MESSAGE_TOOL = Object.freeze({
   type: "function",
@@ -43,6 +44,6 @@ export async function executeAgentMessage(args, { env = process.env, agentId = e
     }
     throw new Error("action: list или send");
   } catch (error) {
-    return { success: false, text: error instanceof Error ? error.message : String(error) };
+    return { success: false, text: formatError(error) };
   }
 }
