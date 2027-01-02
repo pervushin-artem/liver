@@ -16,6 +16,7 @@ function plainObject(value) {
 }
 
 const text = (value) => (typeof value === "string" ? value : null);
+const updateIds = (value) => [...new Set((Array.isArray(value) ? value : []).filter((id) => Number.isSafeInteger(id) && id >= 0))];
 const strings = (value) => [...new Set((Array.isArray(value) ? value : []).filter((item) => typeof item === "string" && item))];
 
 /** Состояние моста из прочитанного JSON; неверные поля — пусто, нет ничего — с чистого листа. */
@@ -42,9 +43,8 @@ export function parseBridgeState(parsed) {
     // Лимит подписки — тоже: {at, until, message}; снимается успешным ходом или сроком.
     usageLimit: source.usageLimit && typeof source.usageLimit === "object" ? source.usageLimit : null,
     finalizingTurnIds: strings(source.finalizingTurnIds),
-    pendingDispatchUpdateIds: Array.isArray(source.pendingDispatchUpdateIds)
-      ? [...new Set(source.pendingDispatchUpdateIds.filter((value) => Number.isSafeInteger(value) && value >= 0))]
-      : [],
+    pendingDispatchUpdateIds: updateIds(source.pendingDispatchUpdateIds),
+    commandUpdateIds: updateIds(source.commandUpdateIds), // команды владельца, исполненные раньше очереди (telegram-poll.mjs)
     pendingScheduleDispatchIds: strings(source.pendingScheduleDispatchIds),
     queuedInputs: parseQueued(source.queuedInputs),
     startingInput: parseItem(source.startingInput),

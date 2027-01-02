@@ -353,7 +353,7 @@ test("подключено у каждого приёмника: роутер, �
   assert.ok(routerSource.indexOf("isCommand(message, botUsername)") > 0 && routerSource.indexOf("isCommand(message, botUsername)") < routerSource.indexOf("const described = describeMessage(message);"), "до очереди чата");
   assert.match(routerSource, /panelCommands\.menu\(\["start", "help", "status"\]\)/);
   assert.match(routerSource, /panelCommands\.resume\(\)/);
-  assert.match(bridgeSource, /if \(panelCommands\?\.isCallback\(update\.callback_query\)\) await panelCommands\.callback\(update\.callback_query\);/);
+  assert.match(bridgeSource, /if \(panelCommands\?\.isCallback\(update\.callback_query\)\) return \(\) => panelCommands\.callback\(update\.callback_query\);/);
   assert.ok(bridgeSource.indexOf("isCommand(message, runtime.botUsername)") > 0 && bridgeSource.indexOf("isCommand(message, runtime.botUsername)") < bridgeSource.indexOf("if (accessGate.gate(message, runtime.botUsername) !== \"deliver\")"), "до проверки доступа и хода Codex");
   assert.match(bridgeSource, /allowed_updates: \[\.\.\.CHAT_UPDATES, "callback_query"\]/);
   assert.match(bridgeSource, /panelCommands\.menu\(\["status", "new", "help"\]\)/);

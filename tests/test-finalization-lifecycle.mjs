@@ -392,7 +392,7 @@ check("pending dispatch пишется до advance offset",
   dispatchStart >= 0 && dispatchBlock.indexOf("await saveState()") >= 0
     && dispatchBlock.indexOf("await saveState()") < dispatchBlock.indexOf("state.updateOffset = updateId + 1"));
 check("Telegram update и shutdown идут через один mutex",
-  bridgeFile("bridge.mjs").includes("runLifecycleTransition(() => dispatchTelegramUpdate(update))")
+  bridgeFile("telegram-poll.mjs").includes("runLifecycleTransition(() => (runtime.stopping ? undefined : dispatchTelegramUpdate(update, claimed)))")
     && shutdown.includes("await runLifecycleTransition(async () =>"));
 check("scheduled wake использует тот же mutex и durable start marker",
   bridgeFile("schedule-glue.mjs").includes("() => dispatchScheduledWake({ kind, id, prompt })")

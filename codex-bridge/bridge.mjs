@@ -1,6 +1,6 @@
 // Мост Telegram ↔ Codex app-server (docs/CODEX.md) — корень сборки: читает настройки, создаёт
 // общие службы (состояние, слоты чатов, очередь, доступ, сторож групп), собирает модули моста
-// в один объект bridge и запускает опрос Telegram (main). Сами дела — в модулях:
+// в один объект bridge и запускает их (main). Сами дела — в модулях:
 //   bridge-config.mjs        — настройки запуска и их проверка;
 //   bridge-instructions.mjs  — указания агенту, схема финального ответа;
 //   chat-queue.mjs           — слоты чатов и очередь сообщений;
@@ -14,6 +14,7 @@
 //   turn-limits.mjs          — предел хода локальной модели: подсказать или прервать;
 //   turn-console.mjs         — ход в консоли моста;
 //   turn-finalization.mjs    — доставка финального ответа под отметкой в state.json;
+//   telegram-poll.mjs        — опрос Telegram: сообщения по порядку, команды владельца сразу;
 //   telegram-dispatch.mjs    — входящее: отметка обновления в state.json, доступ, кому сообщение;
 //   private-inbound.mjs      — личка: /status, /help, /new или ввод агенту;
 //   group-inbound.mjs        — группа: ход агента или контекст к следующему ходу;
@@ -34,7 +35,6 @@ import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { createLoopGuard } from "../claude-router/loop-guard.mjs";
 import { OWNER_TOOL_DEFS } from "../claude-router/owner-history.mjs";
 import { busyText, createBusyNotice, startBusyTicks } from "../console-core/busy-notice.mjs";
-import { CHAT_UPDATES } from "../console-core/chat-log.mjs";
 import { createGroupAddressing } from "../console-core/group-addressing.mjs";
 import { readTotpConfig } from "../console-core/guard.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
@@ -54,7 +54,7 @@ import { buildInstructions } from "./bridge-instructions.mjs";
 import { createShutdown } from "./bridge-shutdown.mjs";
 import { loadBridgeState } from "./bridge-state.mjs";
 import { tr } from "./bridge-texts.mjs";
-import { delay, formatError, renameWithRetry } from "./bridge-util.mjs";
+import { formatError, renameWithRetry } from "./bridge-util.mjs";
 import { CHAT_HISTORY_TOOL } from "./chat-history-tool.mjs";
 import { chatKeysOnDisk, createChatStatus } from "./chat-router-status.mjs";
 import { createChatQueue } from "./chat-queue.mjs";
@@ -77,6 +77,7 @@ import { createStreamedItems } from "./streamed-items.mjs";
 import { CHAT_TOOLS } from "./telegram-chat-tools.mjs";
 import { createBridgeTelegramApi } from "./telegram-client.mjs";
 import { createTelegramDispatch } from "./telegram-dispatch.mjs";
+import { createTelegramPoll } from "./telegram-poll.mjs";
 import { TELEGRAM_ALBUM_REPLY_TOOL, TELEGRAM_FILE_REPLY_TOOL } from "./telegram-file-reply.mjs";
 import { createTelegramInbound } from "./telegram-inbound.mjs";
 import { createTelegramOutbound } from "./telegram-outbound.mjs";
@@ -119,8 +120,8 @@ const runtime = {
   chatTimer: null,
 };
 const {
-  chatStatusSnapshot, checkStopRequest, dispatchTelegramUpdate, ensureLocalBackend, handleChatControls,
-  initializeCodexThread, noteGroupPrivacy, pumpInputs, reportInterruptedDispatches,
+  chatStatusSnapshot, checkStopRequest, ensureLocalBackend, handleChatControls,
+  initializeCodexThread, noteGroupPrivacy, pollTelegram, pumpInputs, reportInterruptedDispatches,
   reportInterruptedFinalizations, reportInterruptedScheduleDispatches, requestShutdown,
   runLifecycleTransition, runPanelTool, sendText, slotKeyFor, startCodexBackend,
   startControlWatcher, startScheduleTimer, telegram, toolNamesOf,
@@ -245,7 +246,7 @@ Object.assign(bridge, {
 const { slots, inputQueue } = Object.assign(bridge, createChatQueue(bridge));
 bridge.AppServerClient = defineAppServerClient(bridge);
 for (const create of [createAppServerLifecycle, createCodexThreads, createTurns, createTurnEvents, createTurnItems, createLimitActions,
-  createTurnConsole, createTurnFinalization, createTelegramDispatch, createPrivateInbound, createGroupInbound, createAgentInput,
+  createTurnConsole, createTurnFinalization, createTelegramPoll, createTelegramDispatch, createPrivateInbound, createGroupInbound, createAgentInput,
   createTelegramInbound, createTelegramOutbound, createGroupSend, createPanelToolCalls, createChatSessions, createScheduleGlue,
   createShutdown, createOwnerErrors]) Object.assign(bridge, create(bridge));
 assertWired(bridge, WIRING);
@@ -330,23 +331,7 @@ async function main() {
   process.on("SIGINT", () => void requestShutdown("Ctrl+C", "interrupt"));
   process.on("SIGTERM", () => void requestShutdown("сигнал завершения", "interrupt"));
 
-  while (!runtime.stopping) {
-    try {
-      const updates = await telegram("getUpdates", {
-        offset: state.updateOffset,
-        timeout: 25,
-        allowed_updates: [...CHAT_UPDATES, "callback_query"],
-      });
-
-      for (const update of updates.result) {
-        if (runtime.stopping) break;
-        await runLifecycleTransition(() => dispatchTelegramUpdate(update));
-      }
-    } catch (error) {
-      console.error(`[poll] ${formatError(error)}`);
-      await delay(2000);
-    }
-  }
+  await pollTelegram();
 
   if (runtime.shutdownPromise) {
     await runtime.shutdownPromise;

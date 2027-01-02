@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { translator } from "../console-core/i18n.mjs";
 import { isServiceText, serviceText } from "../console-core/service-text.mjs";
 import { startFakeBotApi } from "./fixtures/fake-bot-api.mjs";
+import { killAndWait } from "./helpers/cleanup.mjs";
 import { bridgeUp, closeBridges, requests, startBridge as launchBridge, turnText, until } from "./helpers/codex-bridge.mjs";
 
 const OWNER = "111";
@@ -37,8 +38,8 @@ function setup(t) {
   return s;
 }
 
-function startBridge(s, bot) {
-  return launchBridge(s, bot, [{ match: "", steps: [{ final: { message: "ответ агента" } }] }], { routing: { mode: "shared", unaddressed: "all" } });
+function startBridge(s, bot, rules = []) {
+  return launchBridge(s, bot, [...rules, { match: "", steps: [{ final: { message: "ответ агента" } }] }], { routing: { mode: "shared", unaddressed: "all" } });
 }
 
 const turnInputs = (s) => requests(s, "turn/start").map(turnText);
@@ -90,6 +91,34 @@ test("мост Codex: /restart — меню у владельца, отказы,
   const second = startBridge(s, bot);
   const done = await until(() => sentTo(bot, OWNER).find((b) => b.reply_parameters?.message_id === request.messageId), { what: () => `итог перезапуска\n${second.output()}` });
   assert.ok(texts("restart.telegram.done").includes(done.text), done.text);
+  assert.equal(commands().length, 1, "второй команды нет");
+});
+
+test("мост Codex: ход завис — /restart и кнопка работают; после перезапуска ждавшее сообщение исполнено, вопрос не повторён", { timeout: 180_000 }, async (t) => {
+  const s = setup(t);
+  const bot = await startFakeBotApi({ username: ME });
+  const first = startBridge(s, bot, [{ match: "завис", hangTurnStart: true }]);
+  await bridgeUp(first);
+  bot.push(message(OWNER, OWNER, "завис"));
+  await until(() => turnInputs(s).some((text) => text.includes("завис")), { what: () => `ход без ответа\n${first.output()}` });
+  bot.push(message(OWNER, OWNER, "ждавшее"));
+  bot.push(message(OWNER, OWNER, "/restart"));
+  const questions = () => sentTo(bot, OWNER).filter((b) => b.reply_markup);
+  const asked = await until(() => questions()[0], { what: () => `вопрос с кнопками\n${first.output()}` });
+  const request = await until(() => { try { return JSON.parse(readFileSync(join(s.stateDir, "panel-restart.json"), "utf8")); } catch { return null; } }, { what: "запрос перезапуска" });
+  bot.push({ callback_query: { id: "h1", from: { id: Number(OWNER) }, data: asked.reply_markup.inline_keyboard[0][0].callback_data, message: { message_id: request.messageId, date: 1, chat: { id: Number(OWNER), type: "private" } } } });
+  const commandsDir = join(s.home, "runtime", "commands");
+  const commands = () => (existsSync(commandsDir) ? readdirSync(commandsDir).filter((n) => n.endsWith(".json")) : []);
+  await until(() => commands().length, { what: () => `команда супервизору\n${first.output()}` });
+  assert.ok(!turnInputs(s).some((text) => text.includes("ждавшее")), "сообщение за зависшим ходом ещё ждёт");
+
+  // Зависший мост сам не выходит — супервизор его снимает.
+  await killAndWait(first.child, { signal: "SIGKILL", what: "зависший мост" });
+  const second = startBridge(s, bot);
+  await until(() => turnInputs(s).some((text) => text.includes("ждавшее")), { what: () => `ждавшее исполнено\n${second.output()}` });
+  const last = bot.push(message(OWNER, OWNER, "после"));
+  await until(() => bot.calls.some((c) => c.method === "getUpdates" && c.body.offset > last.update_id), { what: () => `всё принято\n${second.output()}` });
+  assert.equal(questions().length, 1, "второго вопроса нет");
   assert.equal(commands().length, 1, "второй команды нет");
 });
 

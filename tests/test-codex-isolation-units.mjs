@@ -179,7 +179,7 @@ test("мост: изоляция проверяется до первого хо
   assert.ok(backend.indexOf("await checkIsolationOrStop(client)") > backend.indexOf("await client.start()"), "проверка — на запущенном app-server");
   assert.ok(backend.indexOf("await checkIsolationOrStop(client)") < backend.indexOf("publishBackend(client)"), "готов — только после проверки");
   assert.ok(at("await startCodexBackend()") > 0 && at("await startCodexBackend()") < at("await initializeCodexThread("), "до создания thread");
-  assert.ok(at("await startCodexBackend()") < at('telegram("getUpdates"'), "до приёма сообщений");
+  assert.ok(at("await startCodexBackend()") < at("await pollTelegram()"), "до приёма сообщений");
   const dispatch = bridgeFile("telegram-dispatch.mjs");
   const handle = dispatch.slice(dispatch.indexOf("async function handleUpdate"), dispatch.indexOf("async function reportInterruptedDispatches"));
   // Личка и группы — одно правило плагина (gateMessage): список, «только по упоминанию».

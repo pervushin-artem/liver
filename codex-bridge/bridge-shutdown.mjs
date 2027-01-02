@@ -13,7 +13,7 @@ export function createShutdown(bridge) {
   const {
     inputQueue, pidFile, restart, runtime, slots, state, stateDir, stateWriter, stopRequestFile,
   } = bridge;
-  const { anyActiveTurn, rpc, waitForFinalizations, waitForIdle, waitForScheduleTicks } = late(bridge, "мост Codex");
+  const { anyActiveTurn, panelCommandsSettled, rpc, waitForFinalizations, waitForIdle, waitForScheduleTicks } = late(bridge, "мост Codex");
 
   let controlWatcher = null;
   let takeStopRequest = null;
@@ -77,6 +77,7 @@ export function createShutdown(bridge) {
       // lifecycle mutex, otherwise shutdown could overtake a later wake from the
       // same tick (or deadlock while holding the mutex it needs).
       await waitForScheduleTicks();
+      await panelCommandsSettled();
       await runLifecycleTransition(async () => {
         console.log(`\nОстанавливаю Telegram-мост (${reason})…`);
 

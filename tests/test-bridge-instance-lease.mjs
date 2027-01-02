@@ -131,7 +131,7 @@ try {
   const bridgeSource = await import("node:fs/promises").then(({ readFile }) =>
     readFile(new URL("../codex-bridge/bridge.mjs", import.meta.url), "utf8"));
   const acquireAt = bridgeSource.indexOf("await acquireBridgeInstanceLease(stateDir)");
-  const pollingAt = bridgeSource.indexOf('telegram("getUpdates"');
+  const pollingAt = bridgeSource.indexOf("await pollTelegram()");
   check("bridge acquires lease before Telegram polling", acquireAt >= 0 && acquireAt < pollingAt);
 } finally {
   if (ownerChild) await killAndWait(ownerChild, { what: "владелец замка" });
