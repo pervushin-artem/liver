@@ -138,17 +138,57 @@ test("в отслеживаемых файлах нет личных данны�
   assert.deepEqual(problems, [], `найдены личные данные:\n${problems.join("\n")}`);
 });
 
+/**
+ * Описания, которые уже не исправить (они в main), — полный sha → почему находка не данные человека. Запись, на
+ * которой больше ничего не находится, — ошибка.
+ */
+const KNOWN_COMMITS = new Map(Object.entries({}));
+
+/** Кто сделал коммит: автор, коммитер и подписи описания («Co-authored-by:», «Signed-off-by:» и другие «…-by:»). */
+const SIGNED = /^[\w-]+-by:/i;
+const MAIL = /[^\s<>"]+@[^\s<>"]+/g;
+
+/**
+ * Находки в коммите. Почта того, кто его сделал, — не находка: человек публикует её сам, и чужой запрос на слияние
+ * краснел бы всегда. Личные маркеры владельца (owner) почту там проверяют: свою настоящую он выдал бы случайно.
+ * Остальное в этих строках и всё описание — общими шаблонами.
+ */
+export function commitFindings(text, owner = []) {
+  return text.split("\n").flatMap((line, index) => {
+    const signed = index < 2 || SIGNED.test(line);
+    const hits = findMarkers(signed ? line.replace(MAIL, "") : line);
+    if (signed) hits.push(...findMarkers((line.match(MAIL) ?? []).filter((mail) => !SAFE_MAIL.test(mail)).join(" "), owner));
+    return hits.map(({ marker }) => ({ line: index + 1, marker }));
+  });
+}
+
 /** Коммиты этой копии репозитория: [{ id, text }] — авторы и описание. */
 function commits() {
-  const out = execFileSync("git", ["-C", root, "log", "--format=%h%n%an <%ae>%n%cn <%ce>%n%B%x00", "HEAD"], { windowsHide: true, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  const out = execFileSync("git", ["-C", root, "log", "--format=%H%n%an <%ae>%n%cn <%ce>%n%B%x00", "HEAD"], { windowsHide: true, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
   return out.split("\0").map((entry) => entry.trim()).filter(Boolean).map((entry) => ({ id: entry.slice(0, entry.indexOf("\n")), text: entry.slice(entry.indexOf("\n") + 1) }));
 }
 
 test("в описаниях и авторах коммитов нет личных данных", () => {
   const all = commits();
   assert.ok(all.length > 0 && all.every(({ text }) => /<[^>]*@[^>]*>/.test(text.split("\n")[0])), "коммиты прочитаны");
-  const problems = all.flatMap(({ id, text }) => findMarkers(text).map((hit) => `коммит ${id}, ${hit.line > 2 ? `строка ${hit.line - 2} описания` : "автор"} — ${hit.marker}`));
+  const owner = loadOwnerMarkers();
+  const found = all.map(({ id, text }) => ({ id, hits: commitFindings(text, owner) })).filter(({ hits }) => hits.length);
+  const problems = found.filter(({ id }) => !KNOWN_COMMITS.has(id)).flatMap(({ id, hits }) => hits.map((hit) => `коммит ${id}, ${hit.line > 2 ? `строка ${hit.line - 2} описания` : "автор"} — ${hit.marker}`));
   assert.deepEqual(problems, [], `найдены личные данные, исправить до отправки в main (git commit --amend, git rebase):\n${problems.join("\n")}`);
+  const here = new Set(all.map(({ id }) => id));
+  assert.deepEqual([...KNOWN_COMMITS.keys()].filter((id) => here.has(id) && !found.some((commit) => commit.id === id)), [], "исключение больше не нужно");
+  assert.ok([...KNOWN_COMMITS].every(([id, why]) => /^[0-9a-f]{40}$/.test(id) && why.trim()), "исключение — полный sha и причина");
+});
+
+test("почта автора и подписей — не находка, в описании — находка; свою настоящую почту владелец не выдаст", () => {
+  const mail = `${"ivan.petrov"}@${"mail"}.ru`;
+  const commit = (...lines) => [`Иван <${mail}>`, `${mail} <${mail}>`, "fix: правка", "", ...lines].join("\n");
+  assert.deepEqual(commitFindings(commit(`Co-authored-by: Иван <${mail}>`, `Signed-off-by: Иван <${mail}>`, `Reviewed-by: ${mail}`)), []);
+  assert.deepEqual(commitFindings(commit(`написать на ${mail}`)), [{ line: 5, marker: "почтовый адрес" }]);
+  assert.deepEqual(commitFindings(commit(`Signed-off-by: C:\\Users\\${"Ivan"}\\x <${mail}>`)), [{ line: 5, marker: "путь профиля с настоящим именем" }]);
+  const owner = [{ name: "личный маркер №1", test: (line) => line.includes("petrov") }];
+  assert.deepEqual(commitFindings(commit(`Co-authored-by: petrov <${mail}>`), owner).map(({ line }) => line), [1, 2, 5]);
+  assert.deepEqual(commitFindings("petrov <1+petrov@users.noreply.github.com>\npetrov <noreply@github.com>\nfix", owner), [], "служебный адрес GitHub — не почта человека");
 });
 
 const IMAGE = /\.(png|apng|ico|jpe?g|jfif|webp|gif|bmp|tiff?|avif|hei[cf]|psd|icns|jxl)$/i;
