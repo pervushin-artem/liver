@@ -57,7 +57,8 @@ async function onPage(width, work) {
       const center = (selector) => page.run(`(() => {
         const el = [...document.querySelectorAll(${JSON.stringify(selector)})].find((x) => x.getClientRects().length);
         if (!el) return null;
-        el.scrollIntoView({ block: "center" });
+        // На высоту, где строку не закроет и высокая консоль.
+        if (!el.closest("#agent-card, #term-dock")) window.scrollBy(0, el.getBoundingClientRect().y - 250);
         const r = (el.matches(".row") ? el.querySelector(".nm b") : el).getBoundingClientRect();
         const at = [r.x + Math.min(r.width / 2, 40), r.y + r.height / 2];
         return el.contains(document.elementFromPoint(...at)) ? at : null;
@@ -178,9 +179,9 @@ for (const width of [1600, 1180, 820]) test(`${width} px: консоль тян�
     await expect("и обратно вниз", { height: own });
     // Окно ниже — поджата, прежнее окно — прежняя; щелчок по ручке без сдвига её не портит.
     await page.resize(width, 420);
-    const { top, height } = await look();
-    if (height >= own || top < 100) wrong.push(`низкое окно: консоль ${height}, верх ${top}`);
-    await page.mouse([width / 2, top]);
+    const low = 420 - (await page.run('document.querySelector(".top").offsetHeight')) - 72;
+    await expect("низкое окно: поджата", { height: low });
+    await page.mouse([width / 2, (await look()).top]);
     await page.resize(width, HEIGHT);
     await expect("окно вернулось", { height: own });
     await page.run("location.reload()");

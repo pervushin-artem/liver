@@ -49,8 +49,8 @@ jobs:
         run: |
           r=0; LIVER_OPEN_CLOSE_SHOTS="${{ runner.temp }}/walk/oc-after" node --import ./tests/helpers/sandbox.mjs --test tests/test-web-open-close.mjs || r=1
           git fetch -q --depth 1 origin 851f16d0c1 2>/dev/null || git fetch -q --depth 1 origin main
-          git checkout -q FETCH_HEAD -- web-panel locales console-core
-          LIVER_OPEN_CLOSE_SHOTS="${{ runner.temp }}/walk/oc-before" node --import ./tests/helpers/sandbox.mjs --test tests/test-web-open-close.mjs > /dev/null || true
+          git checkout -q FETCH_HEAD -- web-panel/public locales
+          LIVER_OPEN_CLOSE_SHOTS="${{ runner.temp }}/walk/oc-before" node --import ./tests/helpers/sandbox.mjs --test tests/test-web-open-close.mjs | tail -60 || true
           git checkout -q HEAD -- .; exit $r
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

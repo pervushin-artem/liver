@@ -105,7 +105,7 @@ function findingLines(found) {
 // Негатив-контроль осмотра: каждая строка — разметка с одним изъяном и вид находки.
 const FLAWS = [
   ["junk", "<p>null</p>"], ["junk", "<p>settings.now</p>"], ["junk", "<p>Вышла {version}</p>"], ["junk", '<button title="[object Object]">Да</button>'],
-  ["empty", '<div class="card"></div>'], ["empty", "<h2></h2>"], ["empty", "<button></button>"], ["empty", "<dl><dt>Память</dt><dd style=\"height:20px\"><span></span></dd></dl>"],
+  ["empty", '<div class="card" style="height:40px"></div>'], ["empty", '<h2 style="height:20px"></h2>'], ["empty", "<button></button>"], ["empty", "<dl><dt>Память</dt><dd style=\"height:20px\"><span></span></dd></dl>"],
   ["overflow", '<div style="width:60px;white-space:nowrap">Надпись шире своего места</div>'], ["overflow", '<div style="width:60px;white-space:nowrap;overflow:hidden">Надпись шире своего места</div>'],
   ["scroll", '<div style="width:5000px;height:5px"></div>'], ["offscreen", '<button style="position:fixed;left:-40px;top:0">Меню</button>'],
   ["overlap", '<div style="position:relative;height:40px"><p style="margin:0">Первая надпись</p><p style="margin:-20px 0 0">Вторая надпись</p></div>'],

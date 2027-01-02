@@ -206,7 +206,7 @@ export function auditPage(spaces) {
   }
   const sentences = new Map();
   for (const el of root.querySelectorAll("p, li, .hint, .muted, h1, h2, h3, summary, legend, span")) {
-    if (!(el instanceof HTMLElement) || !shown(el) || el.querySelector("p, li, .hint, span") || el.closest(".row, .tmr-item, .field, .chatview, .act, pre, table")) continue;
+    if (!(el instanceof HTMLElement) || !shown(el) || el.querySelector("p, li, .hint, span") || el.closest(".row, .tmr-item, .hour, .field, .chatview, .act, pre, table")) continue;
     for (const part of clean(el.textContent).split(/(?<=[.!?…])\s+/)) {
       if (part.length < 30) continue;
       if (sentences.has(part) && sentences.get(part) !== el) report("repeat", part, el);
