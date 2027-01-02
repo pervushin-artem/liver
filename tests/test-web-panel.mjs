@@ -1016,20 +1016,55 @@ function fakeSnapshot(env, agents) {
   }));
 }
 
-test("память агентов (GET /api/memory): за входом, по корням из статуса флота, без секретов командной строки", async () => {
+test("память агентов (GET /api/live, часть memory): за входом, по корням из статуса флота, без секретов командной строки", async () => {
   const MB = 1024 * 1024;
-  const snapshots = { close() {}, take: async () => ({ metric: "private", costMs: 1,
+  const snapshots = { take: async () => ({ metric: "private", costMs: 1,
     rows: [{ pid: 9, ppid: 1, created: null, name: "claude.exe" }, { pid: 10, ppid: 9, created: null, name: "bun.exe" }, { pid: 11, ppid: 1, created: null, name: "other.exe" }],
     measure: (pids) => new Map(pids.map((p) => [p, { bytes: p * 100 * MB, command: `x --token ${TOKEN}` }])) }) };
   await withPanelOptions({ memory: { snapshots } }, async ({ port, env }) => {
-    assert.equal((await call(port, "GET", "/api/memory")).status, 401);
+    assert.equal((await call(port, "GET", "/api/live?memory=")).status, 401);
     const s = await login(port);
     fakeSnapshot(env, [{ key: "claude:a", kind: "claude", name: "a", state: "working", label: "работает", pid: 9, rootPids: [9, "x", -1] }]);
-    const report = (await s.get("/api/memory")).json;
+    const { tag, data: report } = (await s.get("/api/live?memory=")).json.memory;
+    assert.ok(tag);
     assert.deepEqual(report.agents.map((a) => [a.key, a.mb, a.processes.map((p) => p.name)]), [["claude:a", 1900, ["bun.exe", "claude.exe"]]]);
     assert.equal(report.totalMb, 1900);
     assert.ok(report.machine.totalMb > 0);
     assert.ok(!JSON.stringify(report).includes(TOKEN), "токен в командной строке скрыт");
+  });
+});
+
+test("живое состояние (GET /api/live): метка прямого ответа — точка отсчёта, перемена приходит в ожидающий запрос, вход кончился — ответ и 401", async () => {
+  await withPanelOptions({}, async ({ port, env }) => {
+    const s = await login(port);
+    fakeSnapshot(env, [{ key: "claude:a", kind: "claude", name: "a", state: "idle", label: "простаивает" }]);
+    const { tag } = (await s.get("/api/status")).json;
+    let answered = false;
+    const waiting = s.get(`/api/live?status=${tag}`).then((answer) => { answered = true; return answer; });
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(answered, false, "то же самое — запрос ждёт");
+    fakeSnapshot(env, [{ key: "claude:a", kind: "claude", name: "a", state: "working", label: "работает" }]);
+    const { status } = (await waiting).json;
+    assert.equal(status.data.agents[0].state, "working");
+    // Та же служба с новым временем — не перемена.
+    fakeSnapshot(env, [{ key: "claude:a", kind: "claude", name: "a", state: "working", label: "работает", memoryMb: 77 }]);
+    const before = status.data.supervisor;
+    writeFileSync(join(env.AGENT_CONSOLE_HOME, "runtime", "status.json"), JSON.stringify({ version: 1, supervisor: { pid: process.pid, mode: before.mode, startedAt: before.startedAt },
+      writtenAt: new Date(Date.now() + 1000).toISOString(), sleepEnabled: true, agents: [{ key: "claude:a", kind: "claude", name: "a", state: "working", label: "работает", memoryMb: 77 }] }));
+    const same = (await s.get("/api/status")).json;
+    assert.equal(same.tag, status.tag);
+    assert.notEqual(same.supervisor.writtenAt, before.writtenAt);
+    assert.equal((await call(port, "GET", `/api/live?status=${tag}`, { headers: { Cookie: s.cookie } })).status, 403, "одной cookie мало");
+    assert.equal((await s.get("/api/live")).status, 404, "ни одной части");
+    // Сессия живёт 12 часов: срок вышел посреди ожидания.
+    const real = Date.now;
+    const held = s.get(`/api/live?status=${same.tag}`);
+    await new Promise((r) => setTimeout(r, 300));
+    try {
+      Date.now = () => real() + 13 * 3600_000;
+      assert.equal((await held).status, 200);
+      assert.equal((await s.get(`/api/live?status=${same.tag}`)).status, 401);
+    } finally { Date.now = real; }
   });
 });
 

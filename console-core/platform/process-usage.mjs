@@ -46,6 +46,18 @@ export function parseWindowsUsage(text) {
   return rows;
 }
 
+/**
+ * Процессор программ, которые этот процесс запускал и дождался, мс с его запуска (Linux, cutime + cstime).
+ * Windows такого счёта не ведёт, но у её помощников он и не нужен: они живут долго и видны в снимке — 0.
+ * macOS его не отдаёт — null.
+ */
+export function exitedChildrenCpuMs({ platform = process.platform, stat = () => readFileSync("/proc/self/stat", "utf8") } = {}) {
+  if (platform !== "linux") return platform === "win32" ? 0 : null;
+  const text = stat();
+  const fields = text.slice(text.lastIndexOf(")") + 2).split(" ");
+  return Math.round((int(fields[13]) + int(fields[14])) * 1000 / USER_HZ);
+}
+
 /** /proc/<pid>/stat и status → {ppid, bytes, cpuMs}; имя в скобках может содержать пробелы и скобки. */
 export function parseLinuxUsage(stat, status) {
   const s = String(stat ?? "");

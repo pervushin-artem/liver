@@ -66,14 +66,16 @@ app.whenReady().then(async () => {
     }).catch((error) => errors.push(`pixels: ${error && error.message || error}`));
   });
   win.webContents.on("render-process-gone", (_e, details) => errors.push(`renderer gone: ${details.reason}`));
-  // Запросы страницы к панели, которые ещё без ответа. Поток консоли (…/stream) не кончается — не в счёт.
+  // Запросы страницы к панели, которые ещё без ответа. Не в счёт: поток консоли (…/stream) не кончается, а запрос живого
+  // состояния (/api/live), у которого есть метка каждой части, ждёт перемены — всё, что есть, страница уже получила.
+  const waits = (url) => /\/stream(?:$|\?)/.test(url) || (/\/api\/live\?/.test(url) && !/=(?:&|$)/.test(url));
   const pending = new Set();
   let quietSince = Date.now();
   const done = ({ id }) => { if (pending.delete(id)) quietSince = Date.now(); };
   let failOnce = job.failOnce;
   win.webContents.session.webRequest.onBeforeRequest((details, callback) => {
     if (failOnce && new URL(details.url).pathname === failOnce) { failOnce = null; callback({ cancel: true }); return; }
-    if (/^https?:/.test(details.url) && !/\/stream(?:$|\?)/.test(details.url)) pending.add(details.id);
+    if (/^https?:/.test(details.url) && !waits(details.url)) pending.add(details.id);
     callback({});
   });
   // Скрипт или стиль, которого страница не получила, Chromium сам в console-message не сообщает: видно было бы

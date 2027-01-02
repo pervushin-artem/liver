@@ -106,6 +106,14 @@ test("опрос: следующий раз — после конца преды
   assert.equal(left, 0, "false — опрос кончился сам");
   assert.equal(polls.size, 0);
 
+  // Число — свой срок следующего раза: 0 — сразу.
+  const at = [], waits = [0, 500, 1000];
+  const own = polls.every(1000, () => { at.push(state.clock); return waits.shift(); });
+  const began = state.clock;
+  await run(3500);
+  assert.deepEqual(at.map((time) => time - began), [1000, 1000, 1500, 2500, 3500]);
+  own.stop();
+
   let failing = 0;
   const broken = polls.every(1000, () => { failing += 1; throw new Error("сеть"); });
   await run(3000);

@@ -6,9 +6,9 @@
 //   node tools/measure-window.mjs [--root <папка app Liver>] [--idle <секунд>] [--label <имя>]
 //        [--package <файл или папка>]… [--tray] [--shell | -- <программа окна> <аргументы>…]   LIVER_TEST_SHOW=1 — на экране
 //
-// Данные — временная папка (профиль, AGENT_CONSOLE_*), не настоящие. Сервер панели — в этом же
-// процессе (web-panel/server.mjs из --root, как в тестах): его процессор и память не в счёт,
-// окно получает ссылку входа от open.mjs, как обычно. Служба «работает» (свежий снимок с номером
+// Данные — временная папка (профиль, AGENT_CONSOLE_*), не настоящие: шесть агентов, у двух — живой процесс.
+// Сервер панели — в этом же процессе (web-panel/server.mjs из --root, как в тестах): в счёт окна он не идёт, его
+// процессор за то же время, программы, которые он запускал, и запросы окна — отдельной строкой (server …). Окно получает ссылку входа от open.mjs, как обычно. Служба «работает» (свежий снимок с номером
 // этого процесса): open.mjs не поднимает настоящую. Окно — по умолчанию Electron из
 // <root>/desktop; --shell — своя оболочка: собранная в <root>/shell, а в установке — из <root>/runtime/shell; другая — командой после «--». Ей то же окружение:
 // LIVER_TEST_REPORT=<файл> — свой профиль, на экран не выходить, строки JSON о загрузках
@@ -28,6 +28,7 @@
 // Итог — одна строка на состояние в журнал задания и строка таблицы в $GITHUB_STEP_SUMMARY.
 
 import { spawn } from "node:child_process";
+import { subscribe } from "node:diagnostics_channel";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -38,7 +39,7 @@ import { isMain } from "../console-core/platform/is-main.mjs";
 import { PAGE_RELEASE_MS, electronBinary, shellBinary } from "../console-core/platform/desktop.mjs";
 import { placedShell } from "../console-core/window-shell.mjs";
 import { killTree, prepareTree, spawnTree, wrapperPid } from "../console-core/platform/process-tree.mjs";
-import { detachedWebServices, ownMemory, processUsage, treeOf } from "../console-core/platform/process-usage.mjs";
+import { detachedWebServices, exitedChildrenCpuMs, ownMemory, processUsage, treeOf } from "../console-core/platform/process-usage.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
 const MB = 1024 * 1024;
@@ -118,6 +119,20 @@ export function idleUsage(before, after, root, skip = null, extra = []) {
   return { processes: tree.size, bytes, cpuMs, unknown };
 }
 
+/** Процессор ещё работающих программ сервера за время между снимками: дети self, кроме чужих деревьев roots. */
+export function helperCpuMs(before, after, self, roots) {
+  const start = new Map(before.map((r) => [r.pid, r.cpuMs]));
+  const others = new Set(roots.flatMap((root) => [...treeOf(after, root)]));
+  // Программа, которой в начале не было, — в том числе сам второй снимок: не в счёт.
+  return after.filter((r) => r.pid !== self && treeOf(after, self).has(r.pid) && !others.has(r.pid) && start.has(r.pid))
+    .reduce((sum, r) => sum + Math.max(0, (r.cpuMs ?? 0) - (start.get(r.pid) ?? 0)), 0);
+}
+
+/** Сервер панели за то же время. */
+export function serverLine({ label, idleS, server }) {
+  return `server ${label}: CPU ${(server.cpuMs / 1000).toFixed(2)} s, programs it started ${server.programs} (${server.programsMs === null ? "CPU unknown" : `${(server.programsMs / 1000).toFixed(2)} s`}), ${server.requests} requests over ${idleS} s`;
+}
+
 /** Размер файла или папки целиком, байты. */
 export function sizeOf(path) {
   const st = statSync(path);
@@ -176,10 +191,26 @@ function shellProgram(root, folder) {
   return program;
 }
 
+// Живой агент без дела: процесс, память которого немного дрожит.
+const AGENT = "let junk; setInterval(() => { junk = Buffer.alloc(Math.random() * 2 ** 21, 1); }, 1000)";
+
+/** Реестр из шести агентов и их процессы: [{ key, kind, name, state, pid }]. */
+async function addAgents(from, env, started) {
+  const { createAgent, createProject } = await from("console-core/provision.mjs");
+  createProject({ id: "home", name: "Home", workDir: join(env.HOME, "work") }, { env });
+  return Array.from({ length: 6 }, (_, i) => {
+    const kind = i < 4 ? "claude" : "codex", name = `agent-${i + 1}`;
+    createAgent({ id: name, engine: kind, project: "home", purpose: `Agent ${i + 1}`, token: `${100000000 + i}:${"A".repeat(35)}`, allowedUsers: ["42"], prompt: "role" }, { env, writeToken: () => {} });
+    if (i < 2) started.push(spawn(process.execPath, ["-e", AGENT], { stdio: "ignore", windowsHide: true }));
+    return { key: `${kind}:${name}`, kind, name, state: i < 2 ? "idle" : "sleeping", label: i < 2 ? "idle" : "sleeping", pid: started[i]?.pid ?? null, rootPids: i < 2 ? [started[i].pid] : [] };
+  });
+}
+
 /** Замеры по порядку: [{label, usage, own, idleS, packages}]. */
 async function measure(options) {
   const home = mkdtempSync(join(tmpdir(), "liver-measure-"));
   const env = measureEnv(home);
+  const agentProcesses = [];
   let serviceTimer = null, server = null, app = null, stderr = "", exited = null;
   try {
     // Код сервера панели кое-где берёт process.env сам: и он — на временных данных.
@@ -189,10 +220,14 @@ async function measure(options) {
     mkdirSync(join(panelHome, "runtime"), { recursive: true });
     for (const dir of [env.APPDATA, env.LOCALAPPDATA, env.XDG_CONFIG_HOME]) mkdirSync(dir, { recursive: true });
     writeFileSync(join(panelHome, "settings.json"), JSON.stringify({ language: "en" }));
-    const service = () => writeFileSync(join(panelHome, "runtime", "status.json"), JSON.stringify({ version: 1, supervisor: { pid: process.pid, mode: "headless", startedAt: new Date().toISOString() }, writtenAt: new Date().toISOString(), agents: [] }));
+    const from = (rel) => import(pathToFileURL(join(options.root, rel)).href);
+    const startedAt = new Date().toISOString();
+    const agents = (await addAgents(from, env, agentProcesses)).map((agent) => ({ ...agent, since: startedAt, lastActivity: startedAt }));
+    // Как настоящая служба: раз в 5 с тот же снимок с новым временем и памятью живых агентов.
+    const service = () => writeFileSync(join(panelHome, "runtime", "status.json"), JSON.stringify({ version: 1, supervisor: { pid: process.pid, mode: "headless", startedAt }, writtenAt: new Date().toISOString(),
+      agents: agents.map((agent) => ({ ...agent, memoryMb: agent.pid ? 200 + Math.round(Math.random() * 9) : 0 })) }));
     service();
     serviceTimer = setInterval(service, 5000);
-    const from = (rel) => import(pathToFileURL(join(options.root, rel)).href);
     const { panelSettingsPath } = await from("web-panel/settings.mjs");
     const { startServer } = await from("web-panel/server.mjs");
     // Аккаунты не подключены, обновлений нет: сервер не спрашивает ни сеть, ни git. Модели на этом
@@ -203,6 +238,9 @@ async function measure(options) {
     const secret = randomBytes(32).toString("base64url");
     server = await startServer({ env, port: 0, secret, startSupervisor: async () => {}, accounts, updater });
     writeFileSync(panelSettingsPath(env), JSON.stringify({ port: server.port, secret }));
+    let requests = 0, programs = 0;
+    server.server.on("request", (request) => { if (request.url.startsWith("/api/")) requests += 1; });
+    subscribe("child_process", () => { programs += 1; });
     const folder = join(options.root, options.shell ? "shell" : "desktop");
     const [program, ...args] = options.command ?? [options.shell ? shellProgram(options.root, folder) : electronBinary(folder), folder];
     await prepareTree({ panelEnv: env });
@@ -225,14 +263,20 @@ async function measure(options) {
     /** Память и процессор всех процессов окна за idleS секунд без дела. */
     const state = async (label, idleS, packages = []) => {
       const before = await processUsage();
+      const exitedBefore = exitedChildrenCpuMs(), cpuBefore = process.cpuUsage();
+      [requests, programs] = [0, 0];
       await sleep(idleS * 1000);
+      const cpu = process.cpuUsage(cpuBefore);
+      const seen = { cpuMs: (cpu.user + cpu.system) / 1000, requests, programs, programsMs: exitedBefore === null ? null : exitedChildrenCpuMs() - exitedBefore };
       if (exited !== null) throw new Error(`the window exited (${exited}) while measuring`);
       const after = await processUsage();
       const extra = (await webServices()).filter((pid) => !servicesBefore.includes(pid));
       const usage = idleUsage(before, after, app.pid, wrapperPid(app), extra);
       const memory = await ownMemory([...windowTree(after, app.pid, wrapperPid(app), extra)]);
       const own = [...memory.values()].reduce((sum, { bytes }) => sum + bytes, 0);
+      const programsMs = seen.programsMs === null ? null : seen.programsMs + helperCpuMs(before, after, process.pid, [app.pid, ...agentProcesses.map(({ pid }) => pid)]);
       console.log(eachLine(label, memory, before, after));
+      console.log(serverLine({ label, idleS, server: { ...seen, programsMs } }));
       return { label, usage, own, idleS, packages };
     };
     await sleep(SETTLE_MS);
@@ -259,7 +303,11 @@ async function measure(options) {
     await sleep(Math.max(0, closed + PAGE_RELEASE_MS + SETTLE_MS - Date.now()));
     results.push(await state(`${options.label}, tray after ${PAGE_RELEASE_MS / 1000} s`, options.idleS));
     const seen = new Promise((done) => {
-      server.server.on("request", (request, response) => { if (request.url.startsWith("/api/status")) response.once("finish", () => done(Date.now())); });
+      // Страница загружена заново — первый снимок; осталась — спрашивает о переменах, а прежнее на ней и так.
+      server.server.on("request", (request, response) => {
+        if (request.url.startsWith("/api/live")) done(Date.now());
+        else if (request.url.startsWith("/api/status")) response.once("finish", () => done(Date.now()));
+      });
     });
     const openedAt = await command("open");
     const readyAt = await Promise.race([seen, sleep(START_TIMEOUT_MS).then(() => null)]);
@@ -273,6 +321,7 @@ async function measure(options) {
   } finally {
     if (app) await tidy(() => killTree(app), "stop the window");
     clearInterval(serviceTimer);
+    for (const child of agentProcesses) child.kill();
     if (server) await tidy(() => { server.server.closeAllConnections?.(); return new Promise((r) => server.server.close(r)); }, "stop the panel server");
     await sleep(1000);
     await tidy(() => rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }), "remove the temporary folder");

@@ -44,6 +44,8 @@ function api(method, path, body) {
 }
 
 let asks = 0;
+/** Номер вопроса: по нему видно, какой из ответов свежее. */
+function nextAsk() { return ++asks; }
 /** Путь снимка → самый свежий ответ: { asked — номер вопроса, answer }. */
 const newestAnswers = new Map();
 /**
@@ -52,21 +54,22 @@ const newestAnswers = new Map();
  * прошлое — вместо него возвращается тот, что свежее.
  */
 async function newest(path) {
-  const asked = ++asks;
+  const asked = nextAsk();
   const answer = await api("GET", path);
   const known = newestAnswers.get(path);
   if (known?.asked > asked) return known.answer;
   newestAnswers.set(path, { asked, answer });
+  liveState.learned(path, answer.tag);   // app-state.js
   return answer;
 }
 
-async function request(method, path, body) {
+async function request(method, path, body, signal) {
   const session = sessionNumber;
   const response = await fetch(path, {
     method,
     headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
     body: body === undefined ? undefined : JSON.stringify(body),
-    credentials: "same-origin",
+    credentials: "same-origin", signal,
   });
   const data = await response.json().catch(() => ({}));
   if (response.status === 401 && session === sessionNumber) relogin();

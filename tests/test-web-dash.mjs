@@ -49,7 +49,7 @@ function rowPerState(states) {
 test("страница грузит вычисления до своего кода", () => {
   const html = read("web-panel/public/index.html");
   const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(scripts, ["page-load.js", "xterm.js", "xterm-addon-fit.js", "polls.js", "unfinished.js", "i18n.js", "dash.js", "dash-agent.js", "memory.js", "welcome.js", "app-api.js", "window-view.js", "app-i18n.js", "app-dom.js", "app-guard.js", "app-state.js", "app-overview.js", "app-lifecycle.js", "app-agent.js", "app-wizard.js", "app-settings.js", "app-local-models.js", "app-elevation.js", "app-window.js", "app-disk.js", "app.js", "pause.js", "timers.js", "chatview.js", "activity.js", "card.js", "terminals.js"],
+  assert.deepEqual(scripts, ["page-load.js", "xterm.js", "xterm-addon-fit.js", "polls.js", "live.js", "unfinished.js", "i18n.js", "dash.js", "dash-agent.js", "memory.js", "welcome.js", "app-api.js", "window-view.js", "app-i18n.js", "app-dom.js", "app-guard.js", "app-state.js", "app-overview.js", "app-lifecycle.js", "app-agent.js", "app-wizard.js", "app-settings.js", "app-local-models.js", "app-elevation.js", "app-window.js", "app-disk.js", "app.js", "pause.js", "timers.js", "chatview.js", "activity.js", "card.js", "terminals.js"],
     "сначала тот, кто замечает незагруженный скрипт; терминал, опросы страницы и словарь, вычисления — до кода страницы; пауза агентов, таймеры, разговоры, лента, карточка агента и ящик «Работа агента» — после кода страницы (app-*.js, корень app.js — последним), на чьих api/h/t они стоят; части кода страницы — по порядку: имя, нужное при загрузке, объявлено раньше");
   const page = appCode() + read("web-panel/public/timers.js");
   for (const name of ["attentionItems", "shortWhen", "timerChips", "scheduleByHour", "scheduleSummary", "RUN_NOTES", "relWhen", "timerActions", "lastRunLine", "timerFormOf", "timerBodyOf"]) {
@@ -377,7 +377,7 @@ test("ящик рисует подписи после загрузки слов�
   for (const line of created) assert.doesNotMatch(line, /\bt\(/, line.trim());
   assert.match(terminals, /function paintBar\(\) \{\s*if \(!ready\) return;/, "строка ящика — только со словарём");
   assert.match(terminals, /function paint\(\) \{\s*if \(!ready\) return;/);
-  assert.match(terminals, /i18nReady\.then\(\(\) => \{\s*ready = true;\s*poll\(\);\s*\/\/[^\n]*\n\s*window\.LiverPolls\.every\(POLL_MS, poll\);/, "опрос — когда словарь загружен");
+  assert.match(terminals, /i18nReady\.then\(\(\) => \{\s*ready = true;\s*paint\(\);\s*\/\/[^\n]*\n\s*liveState\.part\("terminals", /, "список консолей — когда словарь загружен");
   assert.match(read("web-panel/public/app-i18n.js"), /translateStatic\(\);\s*i18nLoaded\(\);/);
 });
 

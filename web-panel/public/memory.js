@@ -1,5 +1,5 @@
-// Память агентов на странице: подписи и опрос /api/memory (web-panel/server-memory.mjs) — без
-// DOM. Страница берёт их из globalThis.AgentMemory, тесты (tests/test-web-memory.mjs) — тем
+// Память агентов на странице: подписи отчёта (web-panel/server-memory.mjs, приходит с живым
+// состоянием — live.js) — без DOM. Страница берёт их из globalThis.AgentMemory, тесты (tests/test-web-memory.mjs) — тем
 // же файлом через vm.
 "use strict";
 
@@ -38,26 +38,5 @@
     return metric ? tr(`mem.metric.${metric}`) : "";
   }
 
-  /**
-   * Опрос памяти: load() → отчёт, onData(отчёт) — когда он изменился. every(ms, fn) — опрос
-   * страницы (LiverPolls.every, polls.js): следующий запрос — через everyMs после ответа
-   * предыдущего, в скрытом окне — ни одного. when() — нужен ли отчёт сейчас (память видна на
-   * странице); wake() — сразу запрос (переход на такую страницу).
-   */
-  function createMemoryPoll({ load, onData, every, everyMs = 5000, when = () => true }) {
-    let last = "";
-    async function tick() {
-      if (!when()) return;
-      try {
-        const report = await load();
-        // Без времени и цены снимка; память меняется почти на каждом ответе — тогда подписи обновляются.
-        const sig = JSON.stringify({ ...report, at: null, costMs: null });
-        if (sig !== last) { last = sig; onData(report); }
-      } catch { /* сеть или сессия — следующая попытка */ }
-    }
-    const poll = every(everyMs, tick);
-    return { wake: () => poll.wake() };
-  }
-
-  root.AgentMemory = { setTranslator, memoryText, agentMemory, totalLine, metricHint, createMemoryPoll };
+  root.AgentMemory = { setTranslator, memoryText, agentMemory, totalLine, metricHint };
 })(globalThis);

@@ -5,7 +5,7 @@
 // сразу то, чей срок прошёл, пока его не было, остальное — в свой срок.
 //
 // every(ms, run) — run раз в ms; следующий раз — через ms после конца предыдущего (запросы не
-// наслаиваются). run вернул false — опрос кончился сам. later(ms, run) — один раз, но тоже только
+// наслаиваются). run вернул false — опрос кончился сам, число — следующий раз через столько мс (0 — сразу). later(ms, run) — один раз, но тоже только
 // в видимом окне (цепочки «спросить ещё раз через секунду»). watch(fn) — fn(видно ли) на каждую
 // смену видимости, для того, что не опрос (поток экрана консоли). Чистая логика без DOM: её же
 // грузят тесты в Node (tests/test-web-polls.mjs); на странице — LiverPolls.every и т. д.
@@ -28,11 +28,11 @@
         if (poll.stopped || poll.busy || !visible()) return;
         poll.busy = true;
         poll.last = now();
-        let keep = true;
+        let next = null;
         // Сбой одного раза не останавливает опрос: следующий раз — в свой срок.
-        try { keep = (await run()) !== false; } catch (error) { onError(error); }
+        try { next = await run(); } catch (error) { onError(error); }
         poll.busy = false;
-        if (keep) arm(everyMs); else handle.stop();
+        if (next === false) handle.stop(); else arm(typeof next === "number" ? next : everyMs);
       }
       poll.pause = () => { if (poll.timer !== null) { clearTimer(poll.timer); poll.timer = null; } };
       poll.resume = () => arm(poll.last + everyMs - now());

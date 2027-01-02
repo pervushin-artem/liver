@@ -1,7 +1,7 @@
 // Память агентов на странице (web-panel/public/memory.js — тем же файлом через vm, как
 // tests/test-web-dash.mjs) и на сервере (web-panel/server-memory.mjs): подписи «1,2 ГБ» на
-// обоих языках, итог над таблицей, опрос без наслоения и без запросов из скрытой вкладки,
-// один снимок на все вкладки.
+// обоих языках, итог над таблицей, какая перемена памяти — новость, сбой снимка. Опрос и один
+// снимок на все окна — tests/test-web-live.mjs.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -10,7 +10,7 @@ import { runInNewContext } from "node:vm";
 import test from "node:test";
 
 import { translator } from "../console-core/i18n.mjs";
-import { FRESH_MS, createMemory } from "../web-panel/server-memory.mjs";
+import { createMemory, settledMemory } from "../web-panel/server-memory.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const MB = 1024 * 1024;
@@ -53,96 +53,48 @@ test("итог над таблицей: агенты, свободная пам�
   assert.equal(ru.metricHint({ metric: "что-то" }), "");
 });
 
-test("опрос: следующий запрос — после ответа, скрытое окно не спрашивает, возврат — сразу запрос", async () => {
-  const mem = loadMemory("ru");
-  // Настоящий опрос страницы (polls.js) с подставными часами и таймерами.
-  const sandbox = {};
-  sandbox.globalThis = sandbox;
-  runInNewContext(readFileSync(join(root, "web-panel/public/polls.js"), "utf8"), sandbox, { filename: "polls.js" });
-  let clock = 0;
-  let visible = true;
-  const timers = new Map();
-  let nextId = 1;
-  const polls = sandbox.LiverPolls.createPolls({ visible: () => visible, now: () => clock,
-    setTimer: (fn, ms) => { const id = nextId++; timers.set(id, { fn, ms }); return id; }, clearTimer: (id) => timers.delete(id) });
-  let calls = 0;
-  let release;
-  const seen = [];
-  const poll = mem.createMemoryPoll({
-    load: () => { calls += 1; return new Promise((ok) => { release = () => ok({ ...REPORT, at: String(calls) }); }); },
-    onData: (r) => seen.push(r), every: polls.every, everyMs: 5000,
-  });
-  assert.deepEqual([...timers.values()].map((t) => t.ms), [5000], "заведён раз в 5 с");
-  const first = poll.wake();
-  poll.wake(); // запрос уже идёт — второй не начинается
-  assert.equal(calls, 1, "запросы не наслаиваются");
-  release();
-  await first;
-  assert.equal(seen.length, 1);
-  assert.deepEqual([...timers.values()].map((t) => t.ms), [5000], "следующий — через 5 с после ответа");
-  clock += 5000;
-  const [[id, next]] = [...timers];
-  timers.delete(id);
-  const second = next.fn();
-  release();
-  await second;
-  assert.equal(seen.length, 1, "тот же отчёт с новым временем — без перерисовки");
-  visible = false;
-  polls.changed();
-  assert.equal(timers.size, 0, "скрытое окно — таймер снят");
-  poll.wake();
-  assert.equal(calls, 2, "скрытое окно не спрашивает и по просьбе");
-  clock += 60_000;
-  visible = true;
-  polls.changed();
-  assert.deepEqual([...timers.values()].map((t) => t.ms), [0], "окно вернулось, срок прошёл — сразу");
-  const [[backId, back]] = [...timers];
-  timers.delete(backId);
-  const done = back.fn();
-  assert.equal(calls, 3, "вкладку открыли — сразу запрос");
-  release();
-  await done;
-});
-
-test("сервер: один снимок на все вкладки, пока он свежий; снимок, который уже снимается, ждут", async () => {
-  let now = 1_000_000;
-  let takes = 0;
-  const failed = [];
-  const snapshots = {
-    take: async () => {
-      takes += 1;
-      await new Promise((r) => setTimeout(r, 5));
-      return { metric: "rss", costMs: 5, rows: [{ pid: 7, ppid: 1, created: null, name: "claude", bytes: 300 * MB }],
-        measure: (pids) => new Map(pids.map((p) => [p, { bytes: 300 * MB, command: "claude --token 123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }])) };
-    },
-    close() {},
-  };
-  const memory = createMemory({ env: {}, clock: () => now, failed: (...a) => failed.push(a) }, {
+test("сервер: отчёт по корням из статуса флота, токен в командной строке скрыт", async () => {
+  const snapshots = { take: async () => ({ metric: "rss", costMs: 5, rows: [{ pid: 7, ppid: 1, created: null, name: "claude", bytes: 300 * MB }],
+    measure: (pids) => new Map(pids.map((p) => [p, { bytes: 300 * MB, command: "claude --token 123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }])) }) };
+  const { live } = createMemory({ env: {}, clock: () => 0, failed: () => {} }, {
     snapshots, fleet: () => ({ writtenAt: null, agents: [{ key: "claude:a", pid: 7, rootPids: [7] }] }),
     serverStatus: () => ({ pid: null }), machine: () => ({ totalBytes: 8192 * MB, freeBytes: 1024 * MB }),
   });
-  const [a, b] = await Promise.all([memory.memory(), memory.memory()]);
-  assert.equal(takes, 1, "две вкладки разом — один снимок");
-  assert.equal(a, b);
-  assert.equal(a.agents[0].mb, 300);
-  assert.ok(!JSON.stringify(a).includes("AAAAAAAA"), "токен в командной строке скрыт");
-  assert.deepEqual(a.machine, { totalMb: 8192, freeMb: 1024 });
-  now += FRESH_MS - 1;
-  await memory.memory();
-  assert.equal(takes, 1, "свежий снимок — без нового");
-  now += 2;
-  await memory.memory();
-  assert.equal(takes, 2, "устарел — новый");
-  assert.equal(memory.routes[0][1].test("/api/memory"), true);
+  const report = await live.read();
+  assert.equal(report.agents[0].mb, 300);
+  assert.ok(!JSON.stringify(report).includes("AAAAAAAA"), "токен в командной строке скрыт");
+  assert.deepEqual(report.machine, { totalMb: 8192, freeMb: 1024 });
+  assert.equal(live.everyMs, 1000 * Number(/const MEMORY_SECONDS = (\d+);/.exec(readFileSync(join(root, "web-panel/public/app-state.js"), "utf8"))[1]), "срок в подписях страницы — тот же");
+});
+
+test("перемена памяти: дрожание — не новость, заметное, новый процесс и сбой снимка — новость; малые сдвиги копятся", () => {
+  const report = ({ total = 1000, agent = 600, process = 500, pid = 1, free = 4000 } = {}) => ({ metric: "rss", totalMb: total, machine: { totalMb: 16_000, freeMb: free },
+    agents: [{ key: "claude:a", mb: agent, processes: [{ pid, name: "x", mb: process }] }], shared: [] });
+  const before = report();
+  const same = (after) => assert.equal(settledMemory(before, after), before);
+  const news = (after) => assert.equal(settledMemory(before, after), after);
+  same(report({ total: 1019, agent: 611, process: 491, free: 4150 }));
+  news(report({ total: 1021 }));
+  news(report({ process: 489 }));
+  news(report({ free: 4170 }));
+  news(report({ pid: 2 }));
+  const failed = { unavailable: true, agents: [], shared: [], totalMb: null, machine: null };
+  news(failed);
+  assert.equal(settledMemory(failed, before), before);
+  assert.equal(settledMemory(failed, { ...failed }), failed);
+  // Сравнивается с показанным, а не с прошлым снимком: медленный рост не теряется.
+  let shown = before;
+  for (let mb = 600; mb <= 660; mb += 2) shown = settledMemory(shown, report({ agent: mb }));
+  assert.ok(Math.abs(shown.agents[0].mb - 660) <= 660 * 0.02, String(shown.agents[0].mb));
 });
 
 test("сервер: снимок не удался — прочерк на странице и строка в журнале, а не 500 на каждый опрос", async () => {
   const failed = [];
-  const memory = createMemory({ env: {}, clock: () => 0, failed: (...a) => failed.push(a) }, {
-    snapshots: { take: async () => { throw new Error("helper exited"); }, close() {} },
+  const { live } = createMemory({ env: {}, clock: () => 0, failed: (...a) => failed.push(a) }, {
+    snapshots: { take: async () => { throw new Error("helper exited"); } },
     fleet: () => ({ agents: [] }), serverStatus: () => { throw new Error("нет настроек"); },
   });
-  const report = await memory.memory();
+  const report = await live.read();
   assert.equal(report.unavailable, true);
   assert.equal(loadMemory("ru").totalLine(report, "ru"), null);
   assert.equal(failed.length, 1);

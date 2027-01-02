@@ -270,7 +270,6 @@ export function createStateViews({ env, tr, platform, path, loadOrEmpty }, {
     ["GET", /^\/api\/i18n\/([a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?)$/, (_, [lang]) => i18nView(lang)],
     ["PUT", /^\/api\/language$/, (body) => ({ language: writeLanguage(env, String(body?.language ?? "")) })],
     ["GET", /^\/api\/state$/, (_, __, session) => state(session)],
-    ["GET", /^\/api\/status$/, () => fleet()],
     ["GET", /^\/api\/diagnostics$/, () => ({ shadow: readShadow(env) })],
     ["POST", /^\/api\/actions$/, async (body) => {
       const command = validateCommand({ action: body.action, target: body.target, value: body.value });
@@ -291,5 +290,9 @@ export function createStateViews({ env, tr, platform, path, loadOrEmpty }, {
     }],
   ];
 
-  return { state, fleet, routes };
+  // Часть «status» живого состояния (server-live.mjs). Время ответа и пульс службы меняются каждые
+  // несколько секунд, а memoryMb — число консольной панели: страница их не показывает.
+  const live = { everyMs: 4000, read: fleet, same: (view) => ({ ...view, now: null, supervisor: { ...view.supervisor, writtenAt: null },
+    agents: view.agents.map((agent) => ({ ...agent, memoryMb: null })) }) };
+  return { state, fleet, live, routes };
 }

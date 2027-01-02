@@ -37,11 +37,6 @@ export function createTerminalRoutes({ env, clock, tr, loadOrEmpty }, { terminal
   };
 
   const routes = [
-    ["GET", /^\/api\/terminals$/, async (_, __, session) => ({
-      // На Linux и macOS консоли и так в tmux, без окон, — режим там всегда «в Liver».
-      mode: consoleHostSupported() ? readConsolesMode(env) : "liver", platform: process.platform, supported: terminals.supported, terminals: withProjects(await terminals.list()),
-      typing: !isEnrolled(env) || (session.typingUntil ?? 0) > clock() || (session.elevatedUntil ?? 0) > clock(),
-    })],
     ["PUT", /^\/api\/consoles-mode$/, (body) => ({ mode: writeConsolesMode(env, String(body?.mode ?? "")) })],
     ["POST", /^\/api\/terminals\/([a-z0-9-]+)\/input$/, async (body, [id], session) => {
       requireInstructing(session, "server.typing_code_needed");
@@ -60,5 +55,14 @@ export function createTerminalRoutes({ env, clock, tr, loadOrEmpty }, { terminal
     }],
   ];
 
-  return { routes };
+  // Часть «terminals» живого состояния (server-live.mjs): список — общий, печать — у каждой сессии своя.
+  const live = {
+    everyMs: 4000,
+    read: async () => ({
+      // На Linux и macOS консоли и так в tmux, без окон, — режим там всегда «в Liver».
+      mode: consoleHostSupported() ? readConsolesMode(env) : "liver", platform: process.platform, supported: terminals.supported, terminals: withProjects(await terminals.list()),
+    }),
+    own: (session) => ({ typing: !isEnrolled(env) || (session.typingUntil ?? 0) > clock() || (session.elevatedUntil ?? 0) > clock() }),
+  };
+  return { live, routes };
 }

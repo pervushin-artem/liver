@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { ownMemory, parseLinuxUsage, parsePsTime, parsePsUsage, parseTopMemory, parseWebKitServices, parseWindowsUsage, processUsage, treeOf } from "../console-core/platform/process-usage.mjs";
-import { SUMMARY_HEADER, eachLine, idleUsage, measureEnv, parseArgs, sizeOf, summaryLine, summaryRow } from "../tools/measure-window.mjs";
+import { exitedChildrenCpuMs, ownMemory, parseLinuxUsage, parsePsTime, parsePsUsage, parseTopMemory, parseWebKitServices, parseWindowsUsage, processUsage, treeOf } from "../console-core/platform/process-usage.mjs";
+import { SUMMARY_HEADER, eachLine, helperCpuMs, idleUsage, measureEnv, parseArgs, serverLine, sizeOf, summaryLine, summaryRow } from "../tools/measure-window.mjs";
 
 test("снимок Windows: номер, родитель, рабочий набор, процессор (сотни нс → мс); мусор — мимо", () => {
   assert.deepEqual(parseWindowsUsage("4\t0\t1048576\t25000000\tSystem\t13400000000000\t\r\n7\t4\t1\t10000\tw.exe\t5\t--type=utility --utility-sub-type=network.mojom.NetworkService\n812\t4\t\t\tx.exe\r\nчушь\n\t\t\t\n"), [
@@ -24,6 +24,8 @@ test("снимок Linux: родитель, utime + stime в тактах, VmRSS
   assert.deepEqual(parseLinuxUsage(stat, "Name:\tx\nVmRSS:\t  20480 kB\n"), { ppid: 1200, bytes: 20480 * 1024, cpuMs: 3000 });
   assert.deepEqual(parseLinuxUsage(stat, ""), { ppid: 1200, bytes: null, cpuMs: 3000 }, "без status — память неизвестна");
   assert.equal(parseLinuxUsage("испорчено", ""), null);
+  assert.equal(exitedChildrenCpuMs({ platform: "linux", stat: () => stat.replace("250 50 0 0", "250 50 7 5") }), 120, "вышедшие дети — cutime + cstime");
+  assert.deepEqual(["win32", "darwin"].map((platform) => exitedChildrenCpuMs({ platform })), [0, null]);
 });
 
 test("снимок macOS: rss в КБ, время ps в любом виде", () => {
@@ -73,6 +75,14 @@ test("строка итога и строка таблицы", () => {
   const memory = new Map([[1, { bytes: 1024 * 1024, name: "Liver.exe" }], [2, { bytes: 2 * 1024 * 1024, name: "web.exe" }], [3, { bytes: 1, name: "late" }]]);
   assert.equal(eachLine("x", memory, rows(100), rows(200)), "window x, by process: web.exe renderer 2.0 MB 0.20 s, Liver.exe 1.0 MB 0.10 s, late 0.0 MB 0.00 s");
   assert.match(summaryLine({ ...result, packages: [], usage: { ...result.usage, unknown: 2 } }), /, 2 processes not readable$/);
+});
+
+test("сервер панели: его процессор, программы и запросы — своей строкой", () => {
+  const before = [{ pid: 1, ppid: 0, cpuMs: 5 }, { pid: 2, ppid: 1, cpuMs: 100 }, { pid: 3, ppid: 1, cpuMs: 0 }, { pid: 4, ppid: 3, cpuMs: 0 }];
+  const after = [{ pid: 1, ppid: 0, cpuMs: 900 }, { pid: 2, ppid: 1, cpuMs: 160 }, { pid: 3, ppid: 1, cpuMs: 500 }, { pid: 4, ppid: 3, cpuMs: 500 }, { pid: 5, ppid: 1, cpuMs: 300 }];
+  assert.equal(helperCpuMs(before, after, 1, [3]), 60, "без самого сервера, без дерева окна и без программы самого снимка");
+  assert.equal(serverLine({ label: "x", idleS: 60, server: { cpuMs: 1234, programs: 3, programsMs: 50, requests: 7 } }), "server x: CPU 1.23 s, programs it started 3 (0.05 s), 7 requests over 60 s");
+  assert.match(serverLine({ label: "x", idleS: 60, server: { cpuMs: 0, programs: 3, programsMs: null, requests: 7 } }), /started 3 \(CPU unknown\)/);
 });
 
 test("параметры: папка, срок, пакеты, своя команда окна после «--»; ошибки — словами", () => {

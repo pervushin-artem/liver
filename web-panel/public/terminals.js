@@ -24,7 +24,6 @@
 "use strict";
 
 (() => {
-  const POLL_MS = 4000;
   // Лента: пока её видно — раз в 2 с; свёрнутой строке хватает раза в 10 с.
   const FEED_FAST_MS = 2000;
   const FEED_SLOW_MS = 10_000;
@@ -694,13 +693,11 @@
     finally { button.disabled = false; }
   }
 
-  async function poll() {
-    const asked = wanted;
-    try {
-      list = await newest("/api/terminals");
-    } catch { return; } // связь оборвалась — следующий опрос
+  /** Новый список консолей; asked — консоль, о которой спросили: её в нём нет — вход кончился. */
+  function applyList(next, asked = "") {
+    list = next;
     if (wanted && list.terminals.some((item) => item.id === wanted)) { special = wanted; wanted = ""; setOpen(true); }
-    else if (wanted === asked) wanted = ""; // спросили уже о ней, а её нет: вход кончился
+    else if (wanted === asked) wanted = "";
     typing = Boolean(list.typing);
     if (!list.terminals.length) lastSize = "";
     paint();
@@ -751,16 +748,17 @@
 
   applyLayout();
   // Страница просит показать консоль без агента (вход в Claude на Linux и macOS): ящик
-  // разворачивается на неё со своим заголовком. Список не пришёл — покажет следующий опрос.
+  // разворачивается на неё со своим заголовком. Список не пришёл — покажет живое состояние.
   window.addEventListener("liver:open-terminal", (event) => {
-    wanted = event.detail;
-    poll();
+    const asked = wanted = event.detail;
+    newest("/api/terminals").then((next) => applyList(next, asked), () => {});
   });
 
   i18nReady.then(() => {
     ready = true;
-    poll();
-    // Опрос страницы (polls.js): в скрытом окне список консолей не спрашивается.
-    window.LiverPolls.every(POLL_MS, poll);
+    paint();
+    // Список консолей — часть живого состояния (live.js): приходит, когда изменился.
+    liveState.part("terminals", { path: "/api/terminals", when: () => !stopped, onData: (next) => applyList(next) });
+    liveState.wake();
   });
 })();

@@ -242,7 +242,7 @@ const entryOf = (name) => `${name.split(".")[0]}.*`;
 const known = (file, name) => [HELD[file], FREE[file]].some((table) => table && [name, name.split(".")[0], entryOf(name)].some((key) => key in table));
 
 test("код страницы: о каждом состоянии в памяти решено, держит ли оно страницу", () => {
-  const files = pageScripts().filter((name) => !["page-load.js", "polls.js", "unfinished.js", "dash.js", "dash-agent.js", "i18n.js", "memory.js"].includes(name));
+  const files = pageScripts().filter((name) => !["page-load.js", "polls.js", "live.js", "unfinished.js", "dash.js", "dash-agent.js", "i18n.js", "memory.js"].includes(name));
   const unknown = files.flatMap((file) => [...stateNames(read(file))].filter((name) => !known(file, name)).map((name) => `${file}: ${name}`));
   assert.deepEqual(unknown, [], "новое состояние: объявить в LiverUnfinished или назвать в таблице, почему терять нечего");
   const stale = files.flatMap((file) => {
@@ -346,7 +346,11 @@ test("обзор: начатое включение 2FA и ожидание ит
     held("", "итог пришёл");
     // Консоль входа в аккаунт (Linux и macOS): кончилась, пока окно в трее, — не держит.
     let login = [{ id: "login-claude", title: "Claude" }];
-    window.fetch = async (url, init) => (String(url) === "/api/terminals" ? new Response(JSON.stringify({ mode: "liver", supported: true, platform: "linux", typing: true, terminals: login }), { headers: { "content-type": "application/json" } })
+    // Живое состояние сервера о подставной консоли не знает: его ответ её бы стёр — молчит, пока тест не даст ответить.
+    let liveAnswer = null;
+    const liveList = () => new Response(JSON.stringify({ terminals: { tag: "login", data: { mode: "liver", supported: true, platform: "linux", typing: true, terminals: login } } }), { headers: { "content-type": "application/json" } });
+    window.fetch = async (url, init) => (String(url).startsWith("/api/live") ? new Promise((answer, fail) => { liveAnswer = () => answer(liveList()); init.signal?.addEventListener("abort", () => fail(new DOMException("", "AbortError"))); })
+      : String(url) === "/api/terminals" ? new Response(JSON.stringify({ mode: "liver", supported: true, platform: "linux", typing: true, terminals: login }), { headers: { "content-type": "application/json" } })
       : String(url).startsWith("/api/terminals/") ? new Response("{}", { status: 404 }) : real(url, init));
     // Опрос, начатый до входа, отвечает после: его список без консоли входа — уже прошлое. Посреди — обрыв связи.
     const server = window.fetch;
@@ -356,6 +360,10 @@ test("обзор: начатое включение 2FA и ожидание ит
         : late.length === 1 ? (late.push(null), Promise.reject(new TypeError("нет связи"))) : server(url, init));
     window.dispatchEvent(new CustomEvent("liver:open-terminal", { detail: "another-login" }));
     window.dispatchEvent(new CustomEvent("liver:open-terminal", { detail: "login-claude" }));
+    // Прямой вопрос о консоли оборвался — её покажет живое состояние.
+    liveState.learned("/api/terminals");
+    await until(() => liveAnswer);
+    liveAnswer();
     if (!await until(() => LiverUnfinished.held() === "console")) { held("console", "идёт вход"); return; }
     late[0]();
     await pause(300);

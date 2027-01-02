@@ -154,7 +154,7 @@ async function render() {
     $view.replaceChildren(...content.flat().filter(Boolean));
     setPageClasses(path);
     if (path === "/") updateDashboard();
-    memoryPoll.wake();
+    liveState.wake();
   } catch (error) {
     if (seq !== renderSeq) return;
     // Человеку — что случилось и что делать. Сервер ответил ошибкой (status) — его фраза уже
@@ -307,8 +307,7 @@ async function rereadWithoutPageLoad() {
     // сразу то, чей срок прошёл. Новую версию сервер ищет сам не чаще раза в 6 часов; страница
     // спрашивает его раз в час.
     LiverPolls.every(3600_000, refreshUpdate);
-    LiverPolls.every(STATUS_POLL_MS, pollFleet);
-    memoryPoll.wake();
+    liveState.wake();
     // Реестр и расход подписки меняются реже — их раз в 30 секунд.
     LiverPolls.every(30000, async () => {
       if (stopped) return;

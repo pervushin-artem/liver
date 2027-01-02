@@ -81,7 +81,7 @@ function agentLiveBlock(key) {
 /** «Память»: агент со всеми своими процессами, крупные — первыми; номера и команды — под «Подробнее». */
 // Набор процессов тот же — цифры меняются на месте (applyMemory): выделение в командах и
 // прокрутка не сбрасываются; новый или ушедший процесс — блок собирается заново.
-function memoryLead(mine) { return t("mem.lead", { total: memText(mine.mb) ?? "—", count: mine.processes.length, seconds: MEMORY_POLL_MS / 1000 }); }
+function memoryLead(mine) { return t("mem.lead", { total: memText(mine.mb) ?? "—", count: mine.processes.length, seconds: MEMORY_SECONDS }); }
 function memorySignature(key) {
   const mine = AgentMemory.agentMemory(memory, key);
   return !memory ? "loading" : memory.unavailable ? "unavailable" : (mine?.processes ?? []).map((p) => p.pid).sort((a, b) => a - b).join(",");
@@ -108,10 +108,10 @@ function refreshMemoryBlock(block) {
   if (block.dataset.sig !== memorySignature(block.dataset.key)) { replaceLiveBlock(block, agentMemoryBlock(block.dataset.key)); return; }
   const mine = AgentMemory.agentMemory(memory, block.dataset.key);
   if (!mine?.processes.length) return;
-  block.querySelector(".mem-lead").textContent = memoryLead(mine);
+  setText(block.querySelector(".mem-lead"), memoryLead(mine));
   for (const p of mine.processes) {
     const cell = block.querySelector(`[data-mem-pid="${p.pid}"]`);
-    if (cell) cell.textContent = memText(p.mb) ?? "—";
+    if (cell) setText(cell, memText(p.mb) ?? "—");
   }
 }
 

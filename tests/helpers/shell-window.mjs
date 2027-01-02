@@ -119,6 +119,7 @@ export async function realPanel() {
  *  к unfinished.js дописан загрузчик, который просит их один за другим. */
 function probePage(panel) {
   const scripts = [], answers = [];
+  const open = new Set();
   let waiting = null, number = 0, expired = false, lost = null, read = 0;
   const give = () => { if (waiting && scripts.length) { waiting.end(scripts.shift()); waiting = null; } };
   const handle = panel.server.listeners("request").at(-1);
@@ -128,6 +129,8 @@ function probePage(panel) {
     if (pathname === "/login") expired = false;
     if (pathname === "/") read += 1;
     if (expired) delete request.headers.cookie;
+    open.add(request);
+    response.on("close", () => open.delete(request));
     if (pathname === lost) { response.writeHead(500); response.end(); }
     else if (pathname === "/test-script.js") {
       response.writeHead(200, { "content-type": "text/javascript; charset=utf-8" });
@@ -151,7 +154,7 @@ function probePage(panel) {
     for (const until = Date.now() + 20_000; Date.now() < until; await wait(50)) if (mine in answers) return answers[mine];
     throw new Error(`страница не ответила: ${expression}`);
   };
-  return { ask, expire: () => { expired = true; }, lose: (value) => { lost = value; }, reads: () => read };
+  return { ask, expire: () => { expired = true; for (const { headers } of open) delete headers.cookie; }, lose: (value) => { lost = value; }, reads: () => read };
 }
 
 /** Настоящая панель в окне с решениями теста: freshLink() — новая ссылка входа (они одноразовые). */

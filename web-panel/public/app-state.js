@@ -1,6 +1,6 @@
 // Страница панели: общее состояние и опрос. Снимок панели (state, GET /api/state) и флота
 // (fleet, GET /api/status), возможности движков и подписи моделей, шапка (лимиты подписки,
-// служба), действия пульта, часы страницы, аккаунты провайдеров, опрос статуса (pollFleet).
+// служба), действия пульта, часы страницы, аккаунты провайдеров, живое состояние (liveState).
 "use strict";
 
 async function refresh() {
@@ -159,7 +159,7 @@ const kindLabel = (kind) => ({ claude: "Claude", codex: "ChatGPT", secretary: t(
 const ACTION_PLACEMENT = {
   start: "row", stop: "row", reserve: "row", restart: "row", wake: "agent-page", model: "agent-page", timers: "agent-page",
   // Сон — в «Настройках»: выключенный сон держит всех агентов в памяти, кнопке не место на виду.
-  // «Проверить» кнопки нет: страница опрашивает состояние сама каждые 4 секунды.
+  // «Проверить» кнопки нет: состояние приходит на страницу само.
   "stop-all": "stop-dialog", sleep: "settings", refresh: "none", quit: "stop-dialog",
   // Пауза агентов — выключатель в шапке (pause.js) и пункт меню значка в трее.
   pause: "header",
@@ -170,12 +170,14 @@ const ACTION_PLACEMENT = {
 function actionLabel(id) { return fleet?.actions.find((a) => a.id === id)?.label ?? id; }
 function stateOf(code) { return fleet?.states.find((s) => s.code === code) ?? null; }
 
-async function refreshFleet() {
-  fleet = await newest("/api/status");
+function applyFleet(next) {
+  fleet = next;
   renderSupervisorInfo();
   if (typeof renderPause === "function") renderPause(); // pause.js
   return fleet;
 }
+/** Спросить сейчас (переход, после действия); сам по себе снимок приходит с живым состоянием (liveState). */
+async function refreshFleet() { return applyFleet(await newest("/api/status")); }
 
 function fleetAgent(key) { return fleet?.agents.find((a) => a.key === key) ?? null; }
 const ALIVE_STATES = new Set(["working", "idle", "online", "manual", "no-channel", "trust-prompt", "duplicate", "api-stall", "need-login", "limit"]);
@@ -376,18 +378,23 @@ async function connectAccount(kind, redraw) {
   });
 }
 
-// --- Память агентов вживую (GET /api/memory; подписи и опрос — memory.js) --------------
-// Снимок процессов на сервере — один на все вкладки; страница спрашивает раз в 5 с, только
-// в видимом окне (опрос страницы, polls.js), и следующий запрос — после ответа предыдущего.
+// --- Живое состояние (GET /api/live, live.js): приходит, когда изменилось, и только в видимое окно ---
+// Части: статус флота, память агентов — здесь, консоли — terminals.js. Начинают консоли, до первых данных: пока
+// человек выбирает язык, страница тоже должна узнать, что сервер требует войти заново (401).
+const liveState = LiverLive.createLive({ polls: LiverPolls, ask: (path, signal) => request("GET", path, undefined, signal),
+  number: nextAsk, shown: (path, asked, answer) => newestAnswers.set(path, { asked, answer }) });
+liveState.part("status", { path: "/api/status", when: () => !stopped && Boolean(state && fleet), onData: (next) => { applyFleet(next); rerenderLive(); } });
+
+// --- Память агентов вживую (подписи — memory.js) --------------
 let memory = null;
-const MEMORY_POLL_MS = 5000;
-// Спрашивает только страница, где память видна (обзор, страница агента, карточка); переход на
+/** Раз в сколько секунд сервер снимает память (web-panel/server-memory.mjs) — для подписей. */
+const MEMORY_SECONDS = 5;
+// Нужна только странице, где память видна (обзор, страница агента, карточка); переход на
 // такую страницу — сразу запрос (render, app.js).
 const showsMemory = () => Boolean(document.querySelector("[data-mem-key], #dash-mem, #agent-mem"));
-const memoryPoll = AgentMemory.createMemoryPoll({
-  load: () => api("GET", "/api/memory"), every: LiverPolls.every, everyMs: MEMORY_POLL_MS, when: () => !stopped && showsMemory(),
-  onData: (report) => { memory = report; applyMemory(); },
-});
+liveState.part("memory", { when: () => !stopped && showsMemory(), onData: (report) => { memory = report; applyMemory(); } });
+/** Текст узла — только когда он другой: та же запись перерисовывала бы его впустую. */
+function setText(el, text) { if (el.textContent !== text) el.textContent = text; }
 function memText(mb) { return AgentMemory.memoryText(mb, uiLocale()); }
 /** Память агента со всеми его процессами словами; не знаем — "". */
 function agentMemoryText(key) { return memText(AgentMemory.agentMemory(memory, key)?.mb) ?? ""; }
@@ -395,27 +402,15 @@ function agentMemoryText(key) { return memText(AgentMemory.agentMemory(memory, k
 function fillMemoryTotal(el) {
   if (!el) return;
   const text = AgentMemory.totalLine(memory, uiLocale()) ?? "";
-  el.textContent = text;
-  el.title = [t("mem.total_title", { seconds: MEMORY_POLL_MS / 1000 }), AgentMemory.metricHint(memory)].filter(Boolean).join("\n");
+  setText(el, text);
+  const title = [t("mem.total_title", { seconds: MEMORY_SECONDS }), AgentMemory.metricHint(memory)].filter(Boolean).join("\n");
+  if (el.title !== title) el.title = title;
   el.hidden = !text;
 }
 /** Новый отчёт — подписи на месте: таблица, карточка и фокус не перерисовываются. */
 function applyMemory() {
-  for (const el of document.querySelectorAll("[data-mem-key]")) el.textContent = agentMemoryText(el.dataset.memKey);
+  for (const el of document.querySelectorAll("[data-mem-key]")) setText(el, agentMemoryText(el.dataset.memKey));
   fillMemoryTotal(document.getElementById("dash-mem"));
   const block = document.getElementById("agent-mem");
   if (block?.dataset.key) refreshMemoryBlock(block);
-}
-
-// Опрос статуса: снимок супервизора — маленький файл, чтение дешёвое. Пока окно
-// скрыто, страница не спрашивает ничего (опрос страницы, polls.js): панель живёт на
-// машине, где работают агенты, и лишний процессор ей ни к чему.
-const STATUS_POLL_MS = 4000;
-async function pollFleet() {
-  if (stopped) return;
-  // Без поля now: оно меняется на каждом ответе, и страница перерисовывалась бы впустую.
-  const signature = () => JSON.stringify(fleet && { ...fleet, now: null });
-  const before = signature();
-  try { await refreshFleet(); } catch { return; }
-  if (signature() !== before) rerenderLive();
 }

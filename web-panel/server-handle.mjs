@@ -6,7 +6,7 @@ import { messageOf, panelTranslator } from "../console-core/i18n.mjs";
 import { HttpError, handlerFailure } from "./server-errors.mjs";
 import { readBody, send } from "./server-http.mjs";
 
-/** routes — [метод, регулярное выражение пути, обработчик(body, params, session, url)], по порядку. */
+/** routes — [метод, регулярное выражение пути, обработчик(body, params, session, url, request)], по порядку. */
 export function createHandler({ env, tr, failed, routes, sessions, staticFiles, terminals }) {
   const { sessionOf, tabSessionOf, origin, hostAllowed } = sessions;
   const { sendSignin, serveStatic } = staticFiles;
@@ -50,9 +50,11 @@ export function createHandler({ env, tr, failed, routes, sessions, staticFiles, 
           if (!match) continue;
           let params;
           try { params = match.slice(1).map(decodeURIComponent); } catch { return send(res, 404, { error: tr("server.no_method") }); }
+          // Запрос, который ждёт (server-live.mjs): действует ли ещё вход и не ушло ли окно.
+          const request = { allowed: () => Boolean(tabSessionOf(req, sessionOf(req))), onClose: (fn) => { if (res.destroyed) fn(); else res.once("close", fn); } };
           const body = method === "GET" || method === "DELETE" ? {} : await readBody(req, tr);
           try {
-            return send(res, 200, await handler(body, params, session, url));
+            return send(res, 200, await handler(body, params, session, url, request));
           } catch (error) {
             if (error instanceof HttpError) throw error;
             const t = panelTranslator(env);

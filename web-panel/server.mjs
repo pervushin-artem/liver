@@ -69,6 +69,7 @@ import { createLifecycle } from "./server-lifecycle.mjs";
 import { createDisk, defaultProjectsMove } from "./server-disk.mjs";
 import { createTerminalRoutes, defaultTerminals } from "./server-terminals.mjs";
 import { createMemory } from "./server-memory.mjs";
+import { createLive } from "./server-live.mjs";
 import { createElevation } from "./server-elevation.mjs";
 import { createWindowShell } from "./server-window.mjs";
 
@@ -119,6 +120,8 @@ function createPanel({ env = process.env, secret, port: expectedPort = null, sto
   const speech = createVoice(ctx, { voice, updating: update.isUpdating });
   const windowJobs = createWindowShell(ctx, { windowShell, updating: update.isUpdating });
   const deepseek = createDeepseek(ctx, { deepseekRoutes, localModels, elevateIfEnrolled });
+  const consoles = createTerminalRoutes(ctx, { terminals, requireInstructing });
+  const live = createLive(ctx, { status: views.live, terminals: consoles.live, memory: createMemory(ctx, memory).live });
   const accountRoutes = createAccountRoutes(ctx, { accounts, fetchImpl, openToken });
 
   // Таблица маршрутов /api/* — по порядку модулей; первый подошедший маршрут отвечает.
@@ -129,12 +132,12 @@ function createPanel({ env = process.env, secret, port: expectedPort = null, sto
     ...createLocalModels(ctx, { localModels }).routes,
     ...deepseek.routes,
     ...update.routes,
-    ...createTerminalRoutes(ctx, { terminals, requireInstructing }).routes,
+    ...consoles.routes,
+    ...live.routes,
     ...windowJobs.routes,
     ...createElevation(ctx, { elevateIfEnrolled, restartOnce: update.restartOnce, elevation }).routes,
     ...views.routes,
     ...createAgentViews(ctx, { fleet: views.fleet, ownerUserIdOf: guard.ownerUserIdOf }).routes,
-    ...createMemory(ctx, memory).routes,
     ...guard.routes,
     ...createAgents(ctx, { state: views.state, requireElevation, elevateIfEnrolled, requireInstructing, deepseekRevoke: deepseek.deepseekRevoke, probeModel }).routes,
     ...timers.routes,
