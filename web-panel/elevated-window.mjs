@@ -13,8 +13,7 @@ import { listShellPids } from "../console-core/platform/desktop-processes.mjs";
 import { pidAlive } from "../console-core/platform/processes.mjs";
 import { dropTrayIcons, integrityLevels } from "../console-core/platform/window-rights.mjs";
 import { forgetWindowRun } from "../console-core/window-mark.mjs";
-import { desktopAppPids } from "../install/install-desktop.mjs";
-import { DESKTOP_DIR } from "./open-panel.mjs";
+import { DESKTOP_DIR, desktopWindowPids } from "./open-panel.mjs";
 
 const EXIT_MS = 10_000;
 const ASK_MS = 3_000;
@@ -29,7 +28,7 @@ function askToQuit({ port, secret }) {
 }
 
 const REAL = {
-  elevated: processElevated, pids: () => desktopAppPids({ appDir: DESKTOP_DIR }), shells: () => listShellPids(dirname(DESKTOP_DIR)),
+  elevated: processElevated, pids: desktopWindowPids, shells: () => listShellPids(dirname(DESKTOP_DIR)),
   levels: integrityLevels, dropIcons: dropTrayIcons, alive: pidAlive, quit: askToQuit, kill: (pid) => process.kill(pid),
   contact: () => readJsonOrDefault(join(shellProfileDir({}), "instance.json"), null), forget: forgetWindowRun,
 };

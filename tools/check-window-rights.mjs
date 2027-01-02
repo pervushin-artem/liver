@@ -21,8 +21,6 @@ import { integrityLevels } from "../console-core/platform/window-rights.mjs";
 import { ensureWindowShell, placedTaskProgram } from "../console-core/window-shell.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { closeDesktopApp, desktopAppPids, electronBinary } from "../install/install-desktop.mjs";
-import { panelRunning } from "../web-panel/open-panel.mjs";
-import { readPanelSettings } from "../web-panel/settings.mjs";
 
 // Учётную запись заводит check-window-rights.ps1; переменных GitHub у её программ нет.
 if (process.env.USERNAME !== "person") throw new Error("только для CI");
@@ -30,6 +28,8 @@ if (process.env.USERNAME !== "person") throw new Error("только для CI")
 const ROOT = fileURLToPath(new URL("..", import.meta.url)).replace(/[\\/]$/, "");
 const DESKTOP = join(ROOT, "desktop");
 const WORK = process.argv[2];
+/** Порт панели, если человек его не менял (web-panel/settings.mjs). */
+const PORT = 47821;
 const MEDIUM = 0x2000;
 const HIGH = 0x3000;
 const node = (...args) => spawnSync(process.execPath, args, { windowsHide: true, encoding: "utf8", timeout: 300_000 });
@@ -65,8 +65,7 @@ async function until(what, ready, seconds = 120) {
   }
 }
 
-const port = () => readPanelSettings(process.env, { create: true }).port;
-const serverPid = () => Number(powershell(`(Get-NetTCPConnection -LocalPort ${port()} -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1).OwningProcess`)) || null;
+const serverPid = () => Number(powershell(`(Get-NetTCPConnection -LocalPort ${PORT} -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1).OwningProcess`)) || null;
 const servicePid = () => { const { running, supervisor } = readFleetStatus(); return running ? supervisor.pid : null; };
 const level = (pid) => integrityLevels([pid]).processes.get(pid);
 
@@ -80,7 +79,7 @@ function windowTree(pid) {
 
 /** Страница окна говорит с сервером: соединение к его порту держит один из процессов окна. */
 const connected = (pid) => {
-  const owners = powershell(`Get-NetTCPConnection -RemotePort ${port()} -State Established -ErrorAction SilentlyContinue | ForEach-Object { $_.OwningProcess }`).split(/\s+/).map(Number);
+  const owners = powershell(`Get-NetTCPConnection -RemotePort ${PORT} -State Established -ErrorAction SilentlyContinue | ForEach-Object { $_.OwningProcess }`).split(/\s+/).map(Number);
   return windowTree(pid).some((one) => owners.includes(one));
 };
 
@@ -111,7 +110,7 @@ async function neighbour(pid) {
 /** Приёмка: окно с обычными правами и говорит с сервером, у которого права server; программы человека с ним работают. */
 async function accept(what, { shell = true, server = HIGH } = {}) {
   const pid = await until(`${what}: одно окно`, () => oneWindow(shell));
-  await until(`${what}: сервер отвечает`, () => panelRunning());
+  await until(`${what}: сервер отвечает`, serverPid);
   await until(`${what}: служба работает`, servicePid);
   await until(`${what}: окно открыло страницу сервера`, () => connected(pid));
   const levels = integrityLevels(windowTree(pid)).processes;

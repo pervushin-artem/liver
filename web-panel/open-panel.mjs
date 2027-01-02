@@ -147,8 +147,10 @@ export const desktopAppInstalled = (platform = process.platform) => existsSync(e
 export const desktopProgram = (platform = process.platform) => electronBinary(DESKTOP_DIR, platform);
 /** Закрыть программу Liver этой папки. */
 export const closeDesktopWindow = () => closeDesktopApp({ appDir: DESKTOP_DIR });
+/** Номера процессов программы Liver этой папки — обоих видов окна. */
+export const desktopWindowPids = () => desktopAppPids({ appDir: DESKTOP_DIR });
 /** Открыта ли программа Liver этой папки. */
-export const desktopWindowOpen = () => desktopAppPids({ appDir: DESKTOP_DIR }).length > 0;
+export const desktopWindowOpen = () => desktopWindowPids().length > 0;
 
 /**
  * Окно программы Liver: она сама возьмёт ссылку входа (open.mjs --print-url). Уже открыта —

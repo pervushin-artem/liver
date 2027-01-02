@@ -664,6 +664,7 @@ test("программа Liver: с записью отдаёт восстано�
   mkdirSync(join(root, "console-core"));
   cpSync(join(import.meta.dirname, "..", "console-core", "update-gate.mjs"), join(root, "console-core", "update-gate.mjs"));
   put(join(appDir, "main.mjs"), 'import { app } from "electron"; import { writeFileSync } from "node:fs"; writeFileSync(new URL("main", import.meta.url), ""); app.exit(0);\n');
+  put(join(appDir, "rights.mjs"), "export const settleRights = async () => false;\n");
   put(updatePaths(root).resume, 'import { writeFileSync } from "node:fs"; writeFileSync(new URL("argv.json", import.meta.url), JSON.stringify([...process.argv.slice(2), process.env.ELECTRON_RUN_AS_NODE])); process.send("ready");\n');
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
