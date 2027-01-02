@@ -3,13 +3,15 @@
 // Где идёт и как устроено — tests/helpers/shell-window.mjs.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 
+import { sandboxFix } from "../console-core/platform/linux-sandbox.mjs";
 import { ownMemory } from "../console-core/platform/process-usage.mjs";
+import { shellProgramIn } from "../console-core/platform/window-shell.mjs";
 import { createWindowRuns } from "../console-core/window-runs.mjs";
 import { openShellWindow } from "../desktop/handover.mjs";
 import { PROTOCOL } from "../shell/host.mjs";
@@ -18,10 +20,10 @@ import { removeTestDir } from "./helpers/cleanup.mjs";
 import { ROOT, SHELL, isProbe, logOf, opened, openWindow, pageServer, realPanel, rendererPids, showing, skip, wait } from "./helpers/shell-window.mjs";
 
 /** `liver-shell --check`: код выхода, ответ и что осталось во временной папке. */
-async function check(more = {}) {
+async function check(more = {}, program = SHELL) {
   const temp = mkdtempSync(join(tmpdir(), "ac-shell-"));
   try {
-    const child = spawn(SHELL, ["--check"], { env: { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp, ...more }, windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
+    const child = spawn(program, ["--check"], { env: { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp, ...more }, windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
     let text = "";
     child.stdout.setEncoding("utf8").on("data", (chunk) => { text += chunk; });
     const code = await new Promise((done, fail) => { child.once("error", fail); child.once("close", done); });
@@ -63,6 +65,34 @@ test("проверка программы: экран не отвечает во
   } finally { screen.close(); }
 });
 
+// Ubuntu 24.04: пространства имён — только программам с профилем AppArmor. Запрет и профиль — на этой одноразовой машине.
+const RESTRICTED = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns";
+// Ubuntu новее 24.04 пускает сам bwrap — своим профилем: на время проверки его нет.
+const BWRAP_PROFILE = "/etc/apparmor.d/bwrap-userns-restrict";
+test("песочница страницы на Linux: системе нечем её дать — окна не будет, и причина названа; команды из «Настроек» это чинят", { skip: skip || (![RESTRICTED, "/etc/apparmor.d/abi/4.0"].every((path) => existsSync(path)) && "запрета AppArmor в этой системе нет"), timeout: 120_000 }, async () => {
+  const before = readFileSync(RESTRICTED, "utf8").trim();
+  const app = mkdtempSync(join(tmpdir(), "liver app "));
+  const sudo = (...args) => execFileSync("sudo", args, { stdio: "inherit", windowsHide: true });
+  const bwrapProfile = (how) => { if (existsSync(BWRAP_PROFILE)) sudo("apparmor_parser", how, BWRAP_PROFILE); };
+  try {
+    const program = shellProgramIn(join(app, "runtime", "shell", "1.0.0"));
+    mkdirSync(dirname(program), { recursive: true });
+    cpSync(SHELL, program);
+    sudo("sysctl", "-q", "-w", "kernel.apparmor_restrict_unprivileged_userns=1");
+    bwrapProfile("-R");
+    const refused = await check({}, program);
+    assert.equal(refused.code, 1);
+    assert.match(refused.answer.reason, /^no page sandbox: .+/);
+    execFileSync("sh", ["-c", sandboxFix(app, { read: (path) => (path === RESTRICTED ? "1" : "") }).join("\n")], { stdio: "inherit", windowsHide: true });
+    const works = await check({}, program);
+    assert.deepEqual([works.code, works.answer.ok], [0, true], JSON.stringify(works.answer));
+  } finally {
+    bwrapProfile("-r");
+    sudo("sysctl", "-q", "-w", `kernel.apparmor_restrict_unprivileged_userns=${before}`);
+    removeTestDir(app);
+  }
+});
+
 test("панель на другом протоколе: окно не открывается, в отчёте оба номера", { skip, timeout: 60_000 }, async () => {
   const home = mkdtempSync(join(tmpdir(), "ac-shell-"));
   try {
@@ -93,7 +123,15 @@ test("настоящая панель: вход, заголовок с верс�
     // По этому имени рабочий стол Linux находит liver.desktop: значок и название окна.
     if (process.platform === "linux") assert.match(execFileSync("xwininfo", ["-root", "-tree"], { encoding: "utf8", windowsHide: true }), /\("liver" "Liver"\)/);
     // Без «Правки» в строке меню на macOS нет и Cmd+C, Cmd+V.
-    if (process.platform === "darwin") assert.match(execFileSync("osascript", ["-e", `tell application "System Events" to get name of menu bar items of menu bar 1 of (first process whose unix id is ${window.pid})`], { encoding: "utf8", windowsHide: true }), /, Edit$/m);
+    const mac = (what) => execFileSync("osascript", ["-e", `tell application "System Events" to ${what} of (first process whose unix id is ${window.pid})`], { encoding: "utf8", windowsHide: true }).trim();
+    if (process.platform === "darwin") {
+      assert.match(mac("get name of menu bar items of menu bar 1"), /, Edit, Window$/);
+      // Cmd+W — тот же пункт меню: убирает окно к значку, а программа живёт.
+      assert.equal(mac("get count of windows"), "1");
+      mac('click menu item "Close Window" of menu 1 of menu bar item "Window" of menu bar 1');
+      for (const until = Date.now() + 5000; mac("get count of windows") !== "0";) { assert.ok(Date.now() < until, "окно не закрылось"); await wait(200); }
+      await window.send("open");
+    }
     await wait(4000);   // загрузка страницы — разовые запросы
     assert.ok((await during(8000)).length > 0, "видимое окно опрашивает (негатив-контроль счёта)");
     await window.send("close");

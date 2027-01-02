@@ -33,7 +33,9 @@ export function joinShortcuts({ shell, app, taskbar, appDir, program, log = () =
       let found;
       try { found = shell.readShortcutLink(path); } catch { continue; } // не ярлык программы
       if (!same(found.target, program) || !same(String(found.args ?? "").trim().replace(/^"(.*)"$/, "$1"), appDir) || found.appUserModelId === taskbar.id) continue;
-      if (shell.writeShortcutLink(path, "update", { ...found, appUserModelId: taskbar.id })) done.push(path);
+      let written = false;
+      try { written = shell.writeShortcutLink(path, "update", { ...found, appUserModelId: taskbar.id }); } catch (error) { log(`shortcuts: ${error.message}`); }
+      if (written) done.push(path);
       else log(`shortcuts: not written: ${path}`);
     }
   }

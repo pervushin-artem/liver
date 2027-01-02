@@ -74,6 +74,7 @@ function appMenu(t, uninstall, platform) {
       role("hide", "hide"), role("hideOthers", "hide_others"), role("unhide", "show_all"), separator, role("quit", "quit")] },
     { label: t("desktop.menu.edit"), items: [role("undo", "undo"), role("redo", "redo"), separator,
       role("cut", "cut"), role("copy", "copy"), role("paste", "paste"), role("selectAll", "select_all")] },
+    { label: t("desktop.menu.window"), items: [role("minimize", "minimize"), role("close", "close")] },
   ];
 }
 

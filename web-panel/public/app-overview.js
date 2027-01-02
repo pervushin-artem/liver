@@ -419,6 +419,7 @@ function updateDashboard() {
       } }, t("dash.outdated_restart")))));
   }
   if (!plan.show && !state.guard?.enrolled) notes.push(cachedNote("no-2fa", guardBanner));
+  notes.push(trayNote());
   // Пустая таблица с заголовками новичку ничего не говорит: без агентов её нет.
   for (const id of ["dash-tool", "dash-table"]) document.getElementById(id).hidden = rows.length === 0;
   // Те же узлы не переставляются: иначе поле ввода в «Первых шагах» теряло бы фокус на каждом опросе.

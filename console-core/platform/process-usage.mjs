@@ -21,21 +21,27 @@ const USER_HZ = 100;
 
 const WINDOWS_SCRIPT = [
   "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)",
-  "Get-CimInstance Win32_Process | ForEach-Object { @($_.ProcessId, $_.ParentProcessId, $_.WorkingSetSize, ([uint64]$_.KernelModeTime + [uint64]$_.UserModeTime), $_.Name, $(if ($_.CreationDate) { [long][math]::Floor($_.CreationDate.ToFileTimeUtc() / 10000) })) -join [char]9 }",
+  "Get-CimInstance Win32_Process | ForEach-Object { @($_.ProcessId, $_.ParentProcessId, $_.WorkingSetSize, ([uint64]$_.KernelModeTime + [uint64]$_.UserModeTime), $_.Name, $(if ($_.CreationDate) { [long][math]::Floor($_.CreationDate.ToFileTimeUtc() / 10000) }), $(if ($_.CommandLine -match '--type=') { [regex]::Matches($_.CommandLine, '--(?:type|utility-sub-type)=[\\w.-]+').Value -join ' ' })) -join [char]9 }",
 ].join("\n");
 // Через -EncodedCommand: кавычки из командной строки -Command теряет (как process-memory.mjs).
 const encoded = (script) => Buffer.from(script, "utf16le").toString("base64");
 
 const int = (s) => (/^\d+$/.test(String(s ?? "").trim()) ? Number(String(s).trim()) : null);
 
-/** Вывод WINDOWS_SCRIPT → [{pid, ppid, bytes, cpuMs, name, created}]; created — мс, null — система не отдала. */
+/** Чем занят процесс браузерного движка: --utility-sub-type, а нет её — --type из командной строки; "" — главный или чужой. */
+function processRole(command) {
+  const option = (name) => new RegExp(`--${name}=([\\w.-]+)`).exec(String(command ?? ""))?.[1];
+  return option("utility-sub-type") ?? option("type") ?? "";
+}
+
+/** Вывод WINDOWS_SCRIPT → [{pid, ppid, bytes, cpuMs, name, created, role}]; created — мс, null — система не отдала. */
 export function parseWindowsUsage(text) {
   const rows = [];
   for (const line of String(text ?? "").split(/\r?\n/)) {
     const cells = line.split("\t");
     const [pid, ppid, bytes, ticks] = cells.map(int);
     if (!pid || ppid === null) continue;
-    rows.push({ pid, ppid, bytes, cpuMs: ticks === null ? null : Math.round(ticks / 10_000), name: cells[4] ?? "", created: cells.length > 5 ? int(cells[5]) : null });
+    rows.push({ pid, ppid, bytes, cpuMs: ticks === null ? null : Math.round(ticks / 10_000), name: cells[4] ?? "", created: cells.length > 5 ? int(cells[5]) : null, role: processRole(cells[6]) });
   }
   return rows;
 }
@@ -87,7 +93,7 @@ function linuxUsage() {
   return rows;
 }
 
-/** Все процессы машины: [{pid, ppid, bytes, cpuMs}], на Windows — и name, created; bytes и cpuMs — null, если система не отдала. */
+/** Все процессы машины: [{pid, ppid, bytes, cpuMs}], на Windows — и name, created, role; bytes и cpuMs — null, если система не отдала. */
 export async function processUsage({ platform = process.platform } = {}) {
   if (platform === "win32") {
     return parseWindowsUsage(await run(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded(WINDOWS_SCRIPT)], { env: windowsPowerShellEnv() }));

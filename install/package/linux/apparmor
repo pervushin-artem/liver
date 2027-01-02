@@ -5,3 +5,8 @@ profile liver /opt/Liver/app/desktop/node_modules/electron/dist/electron flags=(
   userns,
   include if exists <local/liver>
 }
+
+profile liver-window /opt/Liver/app/runtime/shell/*/liver-shell flags=(unconfined) {
+  userns,
+  include if exists <local/liver>
+}

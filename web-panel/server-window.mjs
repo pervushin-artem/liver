@@ -2,19 +2,25 @@
 // у которой её нет, и проверить её на этом компьютере; «Настройки» → «Окно Liver» — каким окном открывать
 // (newWindow в settings.json, действует со следующего открытия: desktop/handover.mjs) и почему новое не готово.
 
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { readNewWindow, writeNewWindow } from "../console-core/i18n.mjs";
 import { reopenLiver } from "../console-core/reopen-window.mjs";
 import { SHELL_REASONS, retryLater } from "../console-core/window-shell.mjs";
+import { sandboxFix } from "../console-core/platform/linux-sandbox.mjs";
+import { trayShown } from "../console-core/platform/tray.mjs";
 import { screenKnown, webviewCommand } from "../console-core/platform/window-shell.mjs";
 import { HttpError } from "./server-errors.mjs";
 import { writeWindowView } from "./window-view.mjs";
 
+const PROGRAM = join(dirname(fileURLToPath(import.meta.url)), "..");
 const RETRY_MS = 3600_000;
 /** Столько обновление ждёт, пока отменённая доставка отпустит папку; установку движка не ждёт. */
 const HOLD_MS = 5_000;
 
 /** windowShell — подмена createPanel ({ ensure, status }); updating() — идёт ли обновление панели. */
-export function createWindowShell({ env, tr, platform, failed }, { windowShell, updating, later = setTimeout, reopen = reopenLiver }) {
+export function createWindowShell({ env, tr, platform, failed }, { windowShell, updating, later = setTimeout, reopen = reopenLiver, tray = trayShown, sandbox = () => sandboxFix(PROGRAM) }) {
   let job = null;     // идущая доставка: промис её конца
   let cancel = null;  // её отмена
   let again = false;  // отменённую просили продолжить, пока она ещё сворачивалась
@@ -41,13 +47,19 @@ export function createWindowShell({ env, tr, platform, failed }, { windowShell, 
     if (!updating()) run();
   }
 
+  /** Что человеку выполнить в терминале, чтобы новое окно заработало, или null. */
+  function command(reason) {
+    if (reason === "sandbox") return sandbox()?.join("\n") ?? webviewCommand(platform);
+    return ["library", "engine"].includes(reason) ? webviewCommand(platform) : null;
+  }
+
   function view() {
     const status = windowShell.status();
     // Панель подняла служба, которой экрана не видно, — открыть окно отсюда нельзя: его откроет человек.
     const now = { state: status.state, working: Boolean(job), on: readNewWindow(env), canReopen: screenKnown(platform, env) && !updating() };
     if (status.state !== "failed") return now;
     const reason = SHELL_REASONS.includes(status.reason) ? status.reason : "failed";
-    return { ...now, reason, detail: status.detail ?? "", command: ["library", "engine"].includes(reason) ? webviewCommand(platform) : null };
+    return { ...now, reason, detail: status.detail ?? "", command: command(reason) };
   }
 
   function choose(body) {
@@ -74,6 +86,8 @@ export function createWindowShell({ env, tr, platform, failed }, { windowShell, 
   const routes = [
     ["GET", /^\/api\/window$/, () => view()],
     ["PUT", /^\/api\/window$/, (body) => choose(body)],
+    // Есть ли на рабочем столе место значку: нет — закрытое окно вернёт только новый запуск, и страница это скажет.
+    ["GET", /^\/api\/window\/tray$/, async () => ({ shown: await tray({ platform }) })],
     // Вид страницы, пока выбрано новое окно: какое бы окно ни открылось следующим, оно его возьмёт (window-view.mjs).
     ["POST", /^\/api\/window\/view$/, (body) => ({ stamp: writeWindowView(env, body?.view) })],
     ["POST", /^\/api\/window\/reopen$/, async () => {

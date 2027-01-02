@@ -65,7 +65,7 @@ export function screenKnown(platform = process.platform, env = process.env) {
   return platform !== "linux" || Boolean(env.DISPLAY || env.WAYLAND_DISPLAY);
 }
 
-/** Команда, которой человек ставит движок страниц сам, или null: на Windows его ставит Liver, на macOS он в системе. */
+/** Команда, которой человек ставит движок страниц и его песочницу сам, или null: на Windows его ставит Liver, на macOS он в системе. */
 export function webviewCommand(platform = process.platform) {
-  return platform === "linux" ? "sudo apt install libwebkit2gtk-4.1-0" : null;
+  return platform === "linux" ? "sudo apt install libwebkit2gtk-4.1-0 bubblewrap xdg-dbus-proxy" : null;
 }

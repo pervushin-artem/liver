@@ -619,7 +619,8 @@ impl App {
         }
         if self.window.is_minimized() {
             self.window.set_minimized(false);
-        } else if !place::is_reachable(&self.window) {
+        }
+        if !place::is_reachable(&self.window) {
             place::settle(&self.window, &self.start.window);
         }
         self.window.set_visible(true);
@@ -760,9 +761,13 @@ impl App {
             );
         }
         if let Some(columns) = &self.ui.app_menu {
+            // Прежняя строка меню исчезает после того, как встала новая.
             log(
                 "menu bar",
-                menus::bar(columns).map(|bar| platform::set_app_menu(self.menu_bar.insert(bar))),
+                menus::bar(columns).map(|bar| {
+                    platform::set_app_menu(&bar);
+                    self.menu_bar = Some(bar);
+                }),
             );
         }
     }

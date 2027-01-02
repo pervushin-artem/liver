@@ -1,21 +1,14 @@
 //! Задачи Планировщика заданий, которыми Liver запускается с правами администратора (console-core/elevation.mjs):
-//! `Liver.exe --tasks <план>` создаёт и удаляет их сама, `--tasks-as-admin <план>` — то же с правами: человек видит
-//! одно окно UAC, и названа в нём эта программа.
+//! `Liver.exe --tasks <план>` создаёт и удаляет их сама, `--tasks-as-admin <план>` — то же с правами (`admin`).
 //!
-//! План — JSON в шестнадцатеричной записи внутри командной строки: файл человека любая его программа подменила бы,
-//! пока он отвечает в окне UAC. В плане нет ни команды, ни определения задачи: она запускает только программу из
-//! папки desktop этой копии Liver, в папке задач `\Liver\`, и всё остальное о ней — здесь. Остаётся то, что вся
-//! папка Liver открыта этому человеку на запись (docs/БЕЗОПАСНОСТЬ.md, «Обход UAC»).
+//! В плане нет ни команды, ни определения задачи: она запускает только программу из папки desktop этой копии Liver, в
+//! папке задач `\Liver\`, и всё остальное о ней — здесь. Остаётся то, что вся папка Liver открыта этому человеку на
+//! запись (docs/БЕЗОПАСНОСТЬ.md, «Обход UAC»).
 
-use std::ffi::OsString;
-use std::fs::OpenOptions;
-use std::os::windows::fs::OpenOptionsExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use windows::Win32::Foundation::{
-    ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_TIMEOUT, WAIT_OBJECT_0,
-};
+use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
 };
@@ -25,63 +18,16 @@ use windows::Win32::System::LibraryLoader::{
 use windows::Win32::System::TaskScheduler::{
     ITaskService, TASK_CREATE_OR_UPDATE, TASK_LOGON_INTERACTIVE_TOKEN, TaskScheduler,
 };
-use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
 use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::Shell::{
-    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
-    ShellExecuteExW,
-};
-use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
-use windows::core::{BSTR, HSTRING, PCWSTR, w};
+use windows::core::BSTR;
 
-use crate::log;
+use super::admin::{Refusal, Work, inside, person, plain, read};
 use crate::options::HOST_FILE;
 
+pub const JOB: &str = "--tasks";
 const FOLDER: &str = r"\Liver\";
 /// С ним программу запускает задача (src/options.rs, desktop/main.mjs).
 const VIA_TASK: &str = "--liver-via-task";
-/// Предел командной строки Windows — 32 767 знаков; плану хватает и четверти.
-const LIMIT: usize = 16 * 1024;
-/// Другим программам — только читать: ни записать, ни переименовать, ни удалить.
-const SHARE_READ: u32 = 1;
-/// Коды выхода, которые ждёт console-core/platform/elevation.mjs; прочие — код ошибки Windows (HRESULT) как есть.
-const FAILED: i32 = 1;
-const BAD_PLAN: i32 = 2;
-/// Человек уже ответил «Да»: создать задачи — доли секунды, дольше — Планировщик завис.
-const WORK_MS: u32 = 60_000;
-
-/// Почему не вышло: код выхода и строка в stderr.
-#[derive(Debug)]
-struct Refusal {
-    code: i32,
-    text: String,
-}
-
-impl Refusal {
-    fn plan(text: String) -> Self {
-        Self {
-            code: BAD_PLAN,
-            text,
-        }
-    }
-
-    fn here(text: impl ToString) -> Self {
-        Self {
-            code: FAILED,
-            text: text.to_string(),
-        }
-    }
-}
-
-impl From<windows::core::Error> for Refusal {
-    fn from(error: windows::core::Error) -> Self {
-        let code = error.code();
-        Self {
-            code: if code.is_err() { code.0 } else { FAILED },
-            text: error.to_string(),
-        }
-    }
-}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -105,62 +51,23 @@ struct Task {
     description: String,
 }
 
-/// Код выхода, если просят задачи, а не окно: 0 — сделано, 1223 — человек ответил «Нет» в окне UAC, 2 — негодный план,
-/// прочее — код ошибки Windows. У копии с правами он один и говорит, почему не вышло: её stderr не слышен.
-pub fn run(mut args: impl Iterator<Item = OsString>) -> Option<i32> {
-    let as_admin = match args.next()?.to_str()? {
-        "--tasks" => false,
-        "--tasks-as-admin" => true,
-        _ => return None,
-    };
-    let encoded = args.next().and_then(|plan| plan.into_string().ok());
-    Some(
-        work(as_admin, &encoded.unwrap_or_default()).unwrap_or_else(|error| {
-            log::line(format_args!("tasks: {}", error.text));
-            error.code
-        }),
-    )
-}
-
-fn work(as_admin: bool, encoded: &str) -> Result<i32, Refusal> {
-    let program = std::env::current_exe().map_err(Refusal::here)?;
-    let folder = app_folder(&program)
+pub fn check(program: &Path, encoded: &str) -> Result<Work, Refusal> {
+    let folder = app_folder(program)
         .ok_or_else(|| Refusal::here("the program is not inside a Liver folder"))?;
-    let plan = read(encoded).map_err(Refusal::plan)?;
-    // До окна UAC: о негодном плане человека не спрашивают.
+    let plan: Plan = read(encoded).map_err(Refusal::plan)?;
     let definitions = plan
         .create
         .iter()
-        .map(|task| Ok((leaf(&task.name)?, definition(task, &folder)?)))
+        .map(|task| Ok((leaf(&task.name)?.to_owned(), definition(task, &folder)?)))
         .collect::<Result<Vec<_>, String>>()
         .map_err(Refusal::plan)?;
     let extra = plan
         .remove
         .iter()
-        .map(|name| leaf(name))
+        .map(|name| leaf(name).map(str::to_owned))
         .collect::<Result<Vec<_>, _>>()
         .map_err(Refusal::plan)?;
-    if as_admin {
-        return ask(&program, encoded);
-    }
-    apply(&definitions, &extra)?;
-    Ok(0)
-}
-
-fn read(encoded: &str) -> Result<Plan, String> {
-    if encoded.is_empty() || encoded.len() > LIMIT || !encoded.len().is_multiple_of(2) {
-        return Err(format!("plan of {} characters", encoded.len()));
-    }
-    let bytes = encoded
-        .as_bytes()
-        .chunks(2)
-        .map(|pair| {
-            let digits = std::str::from_utf8(pair).ok()?;
-            u8::from_str_radix(digits, 16).ok()
-        })
-        .collect::<Option<Vec<_>>>()
-        .ok_or("plan: not hexadecimal")?;
-    serde_json::from_slice(&bytes).map_err(|error| format!("plan: {error}"))
+    Ok(Box::new(move || Ok(apply(&definitions, &extra)?)))
 }
 
 /// Папка desktop копии Liver, в которой лежит эта программа: одна она и бывает в задаче.
@@ -182,41 +89,6 @@ fn leaf(name: &str) -> Result<&str, String> {
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         })
         .ok_or_else(|| format!("task name {name}"))
-}
-
-/// Строка для командной строки задачи: кавычка или управляющий знак её разорвали бы.
-fn plain(text: &str) -> Result<&str, String> {
-    if text
-        .chars()
-        .any(|letter| letter.is_control() || letter == '"')
-    {
-        return Err(format!("control character or quote: {text:?}"));
-    }
-    Ok(text)
-}
-
-/// Учётная запись человека: локальная или домена (S-1-5-21-…), Microsoft Entra ID (S-1-12-1-…).
-fn person(sid: &str) -> Result<&str, String> {
-    ["S-1-5-21-", "S-1-12-1-"]
-        .iter()
-        .find_map(|prefix| sid.strip_prefix(prefix))
-        .filter(|rest| {
-            !rest.is_empty()
-                && rest
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || byte == b'-')
-        })
-        .map(|_| sid)
-        .ok_or_else(|| format!("SID {sid}"))
-}
-
-fn inside(program: &str, folder: &str) -> bool {
-    let lower = |text: &str| PathBuf::from(text.to_lowercase());
-    let program = lower(program);
-    program.starts_with(lower(folder))
-        && !program
-            .components()
-            .any(|part| matches!(part, Component::ParentDir))
 }
 
 fn escaped(text: &str) -> String {
@@ -296,7 +168,7 @@ fn definition(task: &Task, folder: &Path) -> Result<String, String> {
 }
 
 /// Создать (или заменить) и удалить задачи правами этого процесса.
-fn apply(definitions: &[(&str, String)], extra: &[&str]) -> windows::core::Result<()> {
+fn apply(definitions: &[(String, String)], extra: &[String]) -> windows::core::Result<()> {
     let none = VARIANT::default();
     // SAFETY: COM — в этом потоке и до конца процесса; строки и пустые значения живы до конца каждого вызова.
     unsafe {
@@ -312,7 +184,7 @@ fn apply(definitions: &[(&str, String)], extra: &[&str]) -> windows::core::Resul
         };
         for (name, xml) in definitions {
             home.RegisterTask(
-                &BSTR::from(*name),
+                &BSTR::from(name.as_str()),
                 &BSTR::from(xml.as_str()),
                 TASK_CREATE_OR_UPDATE.0,
                 &none,
@@ -323,7 +195,7 @@ fn apply(definitions: &[(&str, String)], extra: &[&str]) -> windows::core::Resul
         }
         for name in extra {
             // Задачи уже нет — не ошибка.
-            if let Err(error) = home.DeleteTask(&BSTR::from(*name), 0)
+            if let Err(error) = home.DeleteTask(&BSTR::from(name.as_str()), 0)
                 && error.code() != ERROR_FILE_NOT_FOUND.to_hresult()
             {
                 return Err(error);
@@ -333,53 +205,9 @@ fn apply(definitions: &[(&str, String)], extra: &[&str]) -> windows::core::Resul
     Ok(())
 }
 
-/// Запустить себя с правами администратора и дождаться ответа. Пока человек читает окно UAC, файл программы держится
-/// открытым: подменить её между проверкой и запуском нельзя. Срока у самого окна нет: ответ человека не теряется.
-fn ask(program: &Path, encoded: &str) -> Result<i32, Refusal> {
-    let _held = OpenOptions::new()
-        .read(true)
-        .share_mode(SHARE_READ)
-        .open(program)
-        .map_err(|error| Refusal::here(format!("{}: {error}", program.display())))?;
-    let file = HSTRING::from(program);
-    let parameters = HSTRING::from(format!("--tasks {encoded}"));
-    let mut info = SHELLEXECUTEINFOW {
-        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
-        lpVerb: w!("runas"),
-        lpFile: PCWSTR(file.as_ptr()),
-        lpParameters: PCWSTR(parameters.as_ptr()),
-        nShow: SW_HIDE.0,
-        ..Default::default()
-    };
-    let mut code = 0;
-    // SAFETY: структура и её строки живы до конца вызова; дескриптор процесса — наш и закроется вместе с программой.
-    let done = unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED)
-            .ok()
-            .and_then(|()| ShellExecuteExW(&raw mut info))
-            .and_then(|()| {
-                if WaitForSingleObject(info.hProcess, WORK_MS) != WAIT_OBJECT_0 {
-                    return Err(ERROR_TIMEOUT.to_hresult().into());
-                }
-                GetExitCodeProcess(info.hProcess, &raw mut code)
-            })
-    };
-    match done {
-        Ok(()) if code == 0 => Ok(0),
-        Ok(()) => Err(Refusal {
-            code: code.cast_signed(),
-            text: format!("as administrator: exit code 0x{code:08X}"),
-        }),
-        Err(error) if error.code() == ERROR_CANCELLED.to_hresult() => Ok(ERROR_CANCELLED.0 as i32),
-        Err(error) => Err(error.into()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use windows::core::HRESULT;
-
+    use super::super::admin::hex;
     use super::*;
 
     const FOLDER: &str = r"C:\Program Files\Liver\app\desktop";
@@ -466,41 +294,13 @@ mod tests {
 
     #[test]
     fn a_plan_is_exactly_create_and_remove() {
-        let hex = |text: &str| {
-            text.bytes()
-                .fold(String::new(), |out, byte| out + &format!("{byte:02x}"))
-        };
-        let plan = read(&hex(r#"{"create":[],"remove":["\\Liver\\Liver-a"]}"#)).unwrap();
+        let plan: Plan = read(&hex(r#"{"create":[],"remove":["\\Liver\\Liver-a"]}"#)).unwrap();
         assert_eq!(plan.remove, [r"\Liver\Liver-a"]);
         for bad in [
-            String::new(),
-            "zz".into(),
-            "7".into(),
-            "яя".into(),
-            "7b".repeat(LIMIT),
-            hex(r#"{"create":[],"remove":[],"run":"cmd"}"#),
-            hex(r#"{"create":[]}"#),
+            r#"{"create":[],"remove":[],"run":"cmd"}"#,
+            r#"{"create":[]}"#,
         ] {
-            assert!(read(&bad).is_err(), "{}", bad.len());
+            assert!(read::<Plan>(&hex(bad)).is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn other_options_are_not_about_tasks() {
-        let others: [&[&str]; 3] = [&[], &["--check"], &["some/shell", "--tasks"]];
-        for args in others {
-            assert_eq!(run(args.iter().map(OsString::from)), None);
-        }
-        assert_eq!(
-            run(["--tasks", "00"].iter().map(OsString::from)),
-            Some(BAD_PLAN)
-        );
-    }
-
-    #[test]
-    fn the_exit_code_says_why() {
-        let refused = windows::core::Error::from(HRESULT(0x8007_0005_u32.cast_signed()));
-        assert_eq!(Refusal::from(refused).code, 0x8007_0005_u32.cast_signed());
-        assert_eq!(Refusal::plan(String::new()).code, BAD_PLAN);
     }
 }

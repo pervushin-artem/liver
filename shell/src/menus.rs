@@ -56,6 +56,8 @@ fn predefined(role: Role, label: &str) -> PredefinedMenuItem {
         Role::Copy => PredefinedMenuItem::copy(label),
         Role::Paste => PredefinedMenuItem::paste(label),
         Role::SelectAll => PredefinedMenuItem::select_all(label),
+        Role::Minimize => PredefinedMenuItem::minimize(label),
+        Role::Close => PredefinedMenuItem::close_window(label),
     }
 }
 

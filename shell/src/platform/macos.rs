@@ -28,6 +28,11 @@ pub fn connect() -> Result<(), String> {
     Ok(())
 }
 
+/// Страницу WebKit на macOS держит в песочнице сам.
+pub fn page_is_guarded() -> Result<(), String> {
+    Ok(())
+}
+
 pub fn stay_behind<T>(event_loop: &mut EventLoop<T>) {
     event_loop.set_activation_policy(ActivationPolicy::Accessory);
     event_loop.set_activate_ignoring_other_apps(false);

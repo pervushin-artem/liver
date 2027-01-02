@@ -24,6 +24,7 @@ on:
       - "console-core/runtime-parts.mjs"
       - "console-core/platform/desktop.mjs"
       - "console-core/platform/is-main.mjs"
+      - "console-core/platform/linux-sandbox.mjs"
       - "console-core/platform/programs.mjs"
       - "console-core/platform/window-shell.mjs"
       - "tools/with-screen.sh"
@@ -33,6 +34,7 @@ on:
       - "tests/test-shell-window.mjs"
       - "tests/test-shell-page.mjs"
       - "tests/test-shell-tasks.mjs"
+      - "tests/test-shell-folder.mjs"
       - "desktop/icon.ico"
       - "tests/fixtures/shell/**"
 
@@ -119,7 +121,7 @@ jobs:
             program="$PWD/dist/unpacked/Liver.app/Contents/MacOS/liver-shell"
           fi
           test -f "$program"
-          LIVER_TEST_SHELL="$program" tools/with-screen.sh node --import ./tests/helpers/sandbox.mjs --test --test-concurrency=1 --test-timeout=400000 tests/test-shell-window.mjs tests/test-shell-page.mjs tests/test-shell-tasks.mjs
+          LIVER_TEST_SHELL="$program" tools/with-screen.sh node --import ./tests/helpers/sandbox.mjs --test --test-concurrency=1 --test-timeout=400000 tests/test-shell-window.mjs tests/test-shell-page.mjs tests/test-shell-tasks.mjs tests/test-shell-folder.mjs
       - name: The archive is still the one that was built
         env:
           BUILT: ${{ steps.build.outputs.sha256 }}

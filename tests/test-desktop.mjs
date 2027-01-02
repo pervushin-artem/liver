@@ -93,9 +93,10 @@ test("меню трея: открыть, обновить, пауза агент
 });
 
 test("правка: меню программы на macOS (Cmd+C/V, «Завершить»), меню правой кнопки — везде", () => {
-  assert.deepEqual(appMenuTemplate("darwin"), [{ role: "appMenu" }, { role: "editMenu" }]);
-  assert.equal(appMenuTemplate("win32"), null);
-  assert.equal(appMenuTemplate("linux"), null);
+  const [app, edit, window, ...rest] = appMenuTemplate("darwin", { t: en });
+  assert.deepEqual([app, edit, rest], [{ role: "appMenu" }, { role: "editMenu" }, []]);
+  assert.deepEqual(window, { label: "Window", submenu: [{ role: "minimize", label: "Minimize" }, { role: "close", label: "Close Window" }] }, "Cmd+M и Cmd+W");
+  for (const platform of ["win32", "linux"]) assert.equal(appMenuTemplate(platform, { t: en }), null);
   const roles = (params) => contextTemplate(params, en).filter((i) => i.role).map((i) => `${i.role}${i.enabled === false ? "-" : ""}`);
   assert.deepEqual(roles({ isEditable: true, selectionText: "abc" }), ["cut", "copy", "paste", "selectAll"]);
   assert.deepEqual(roles({ isEditable: true, selectionText: "" }), ["cut-", "copy-", "paste", "selectAll"]);
@@ -375,11 +376,12 @@ test("ярлыки Liver на Windows получают имя окна на па
   };
   const written = [];
   const logged = [];
+  let refuse = "";
   const run = () => joinShortcuts({
     app: { getPath: (name) => (name === "desktop" ? desktop : "C:\\Users\\x\\Roaming") }, appDir, program, taskbar: { id: "Liver.Panel.1" }, log: (line) => logged.push(line),
     shell: {
       readShortcutLink: (path) => { if (!links[path]) throw new Error("не ярлык"); return links[path]; },
-      writeShortcutLink: (path, how, fields) => { written.push([path, how]); links[path] = fields; return true; },
+      writeShortcutLink: (path, how, fields) => { if (path === refuse) throw new Error("занят"); written.push([path, how]); links[path] = fields; return true; },
     },
     list: (folder) => {
       if (folder.endsWith("Programs")) throw new Error("закрыта");
@@ -392,4 +394,9 @@ test("ярлыки Liver на Windows получают имя окна на па
   assert.deepEqual(links[mine[0]], { ...own, appUserModelId: "Liver.Panel.1" }, "остальное в ярлыке прежнее");
   assert.deepEqual(run(), [], "второй раз менять нечего");
   assert.deepEqual(logged, ["shortcuts: закрыта", "shortcuts: закрыта"]);
+  // Ярлык не записался — ни другие ярлыки, ни запуск Liver от этого не страдают.
+  for (const path of mine) links[path] = own;
+  refuse = mine[0];
+  assert.deepEqual(run(), [mine[1]]);
+  assert.ok(logged.includes("shortcuts: занят") && logged.includes(`shortcuts: not written: ${mine[0]}`), logged.join("\n"));
 });

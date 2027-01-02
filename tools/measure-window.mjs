@@ -19,6 +19,8 @@
 // console-core/platform/process-usage.mjs): столько памяти вернётся, если окно закрыть; с памятью
 // агентов сравнивать его. Службы WebKit на macOS — не дети окна: у своей оболочки в счёт идут
 // появившиеся вместе с ней; у Electron их нет, а чужие за эту минуту могли бы появиться.
+// Открытое окно измеряется дважды: сразу и не раньше, чем через минуту после загрузки панели (движок доделывает запуск).
+// Память и процессор каждого процесса — отдельной строкой.
 // --tray — ещё и окно в трее: сразу после закрытия, через срок, за который своя оболочка отпускает
 // страницу (PAGE_RELEASE_MS в console-core/platform/desktop.mjs), и снова открытое, с временем от
 // команды до первого снимка агентов на странице. Программа должна понимать LIVER_TEST_COMMAND (close, open) второго
@@ -44,6 +46,8 @@ const MB = 1024 * 1024;
 const START_TIMEOUT_MS = 120_000;
 /** После загрузки панели — дать окну успокоиться до начала замера. */
 const SETTLE_MS = 10_000;
+/** Второй замер открытого окна начинается не раньше: первую минуту движок ещё доделывает запуск. */
+const WARM_MS = 60_000;
 /** Окно, только что убранное в трей: успокоиться и измерить раньше, чем страница будет отпущена. */
 const TRAY_SETTLE_MS = 5000;
 const TRAY_IDLE_S = 15;
@@ -131,6 +135,16 @@ export function summaryLine({ label, usage, own, idleS, packages }) {
   return parts.join(", ");
 }
 
+/** Каждый процесс окна: чем занят, память без общих страниц (memory — ownMemory) и процессор между снимками before и after. */
+export function eachLine(label, memory, before, after) {
+  const [start, end] = [before, after].map((rows) => new Map(rows.map((row) => [row.pid, row])));
+  const parts = [...memory].sort(([, a], [, b]) => b.bytes - a.bytes).map(([pid, { bytes, name }]) => {
+    const { cpuMs = 0, role } = end.get(pid) ?? {};
+    return `${[name, role].filter(Boolean).join(" ")} ${mb(bytes)} MB ${(Math.max(0, cpuMs - (start.get(pid)?.cpuMs ?? 0)) / 1000).toFixed(2)} s`;
+  });
+  return `window ${label}, by process: ${parts.join(", ")}`;
+}
+
 /** Строка таблицы $GITHUB_STEP_SUMMARY; header — заголовок таблицы (если файл ещё пуст). */
 export function summaryRow({ label, usage, own, idleS, packages }) {
   return `| ${label} | ${mb(usage.bytes)} MB (${usage.processes}) | ${mb(own)} MB | ${(usage.cpuMs / 1000).toFixed(2)} s / ${idleS} s | ${packages.map((p) => `${basename(p.path)} ${mb(p.bytes)} MB`).join(", ") || "—"} |`;
@@ -216,13 +230,16 @@ async function measure(options) {
       const after = await processUsage();
       const extra = (await webServices()).filter((pid) => !servicesBefore.includes(pid));
       const usage = idleUsage(before, after, app.pid, wrapperPid(app), extra);
-      const each = [...(await ownMemory([...windowTree(after, app.pid, wrapperPid(app), extra)])).values()].sort((a, b) => b.bytes - a.bytes);
-      const own = each.reduce((sum, { bytes }) => sum + bytes, 0);
-      console.log(`window ${label}, without shared pages: ${each.map(({ bytes, name }) => `${name} ${mb(bytes)} MB`).join(", ")}`);
+      const memory = await ownMemory([...windowTree(after, app.pid, wrapperPid(app), extra)]);
+      const own = [...memory.values()].reduce((sum, { bytes }) => sum + bytes, 0);
+      console.log(eachLine(label, memory, before, after));
       return { label, usage, own, idleS, packages };
     };
     await sleep(SETTLE_MS);
+    const loadedAt = Date.now() - SETTLE_MS;
     const results = [await state(options.label, options.idleS, packageSizes(options.packages))];
+    await sleep(Math.max(0, loadedAt + WARM_MS - Date.now()));
+    results.push(await state(`${options.label}, after a minute`, options.idleS));
     if (!options.tray) return results;
 
     /** Команда вторым запуском; вернёт время, когда её получило окно. */

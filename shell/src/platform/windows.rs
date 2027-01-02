@@ -35,13 +35,18 @@ use wry::{MemoryUsageLevel, WebView, WebViewBuilder, WebViewBuilderExtWindows, W
 use crate::log;
 use crate::page::{Hooks, PageEvent};
 
-pub use super::tasks::run as run_tasks;
+pub use super::admin::run as run_job;
 
 /// Готовить здесь нечего.
 pub fn prepare() {}
 
 /// Экран у программы на Windows есть всегда.
 pub fn connect() -> Result<(), String> {
+    Ok(())
+}
+
+/// Страницу WebView2 держит в песочнице сам.
+pub fn page_is_guarded() -> Result<(), String> {
     Ok(())
 }
 
