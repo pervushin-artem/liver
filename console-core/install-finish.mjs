@@ -8,7 +8,7 @@
 // человек видит «Для установки нужен интернет…». Если сеть пропала уже после раскладки, копия
 // рабочая (она с метки выпуска), но установка помечена незаконченной (install-update.json в
 // каталоге панели): панель при запуске первым делом повторяет обновление (web-panel/auto-update.mjs)
-// и, пока не вышло, говорит об этом полосой.
+// и, пока не вышло, говорит об этом в шапке.
 //
 // Запуск установщиком — install/finish-install.mjs.
 
@@ -30,7 +30,7 @@ export function installPendingState(env = process.env) {
   return state?.pending === true ? state : null;
 }
 
-/** Доделать не вышло не из-за сети (самопроверка, npm): причина и время — для паузы и полосы. */
+/** Доделать не вышло не из-за сети (самопроверка, npm): причина и время — для паузы и окна. */
 export function recordInstallFailure(env, error, now = new Date()) {
   const state = installPendingState(env) ?? { pending: true, at: now.toISOString() };
   const key = typeof error?.key === "string" ? { key: error.key, params: error.params ?? {} } : { key: undefined, params: undefined };

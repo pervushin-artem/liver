@@ -31,7 +31,7 @@ function scenario(lang, width) {
   const T = {
     colModel: tr("dash.col.model"), hideSleeping: tr("dash.awake_only"), attention: tr("dash.filter_attention"),
     noBot: tr("dash.warn.no_token"), connectBot: tr("dash.connect_bot"), protect: tr("dash.no_2fa_button"),
-    showQr: tr("onboard.guard.show_qr"), forDevs: tr("common.for_developers"), outdated: tr("dash.outdated_restart"), available: tr("update.available", { version: "2.0003" }),
+    showQr: tr("onboard.guard.show_qr"), forDevs: tr("common.for_developers"), outdated: tr("dash.outdated_restart"), available: tr("update.available", { version: "2.0003" }), pendingTitle: tr("update.install_title"),
     nowBelow: tr("card.now_below"), details: tr("common.details"), wizardText: tr("wizard.engine.text"),
     plan: tr("account.header_plan", { plan: "Max" }), wake: "wake", fromReserve: tr("agent.live.from_reserve"),
   };
@@ -144,6 +144,21 @@ function scenario(lang, width) {
       openNoticeDialog();
       d = document.querySelector("dialog.update-dialog[open]");
       if (!d) fail("окно «Что исправлено» не открылось"); else { raw("окно «Что исправлено»", d.innerText); d.close(); }
+      // Установка не закончена: в шапке — короткая фраза в строке шапки, длинная причина — в окне.
+      const why = "В папке панели есть несохранённые правки кода: app.js. ".repeat(6).trim();
+      for (const available of [false, true]) {
+        update = { available, latest: "2.0.3", current: "1.3001.0", target: "abcdef0123456789", notes: "", installPending: { error: why } };
+        renderUpdate();
+        noOverflow("шапка с незаконченной установкой");
+        const pending = document.querySelector("#update .update-pending"), bar = document.querySelector(".top").getBoundingClientRect(), box = pending.getBoundingClientRect();
+        if (pending.textContent !== T.pendingTitle) fail("незаконченная установка в шапке: " + pending.textContent);
+        if (box.top < bar.top || box.bottom > bar.bottom || box.height > 40) fail("незаконченная установка вылезла из шапки: " + JSON.stringify(box));
+        await shot("pending-" + available);
+        pending.click();
+        d = document.querySelector("dialog.update-dialog[open]");
+        if (!d?.innerText.includes(why) || d.innerText.includes("..") || d.innerText.includes("{")) fail("причина не в окне: " + d?.innerText);
+        if (d) { raw("окно незаконченной установки", d.innerText); await shot("pending-dialog-" + available); d.close(); }
+      }
       openStopDialog();
       d = document.querySelector("dialog.stop-dialog[open]");
       if (!d) fail("окно «Остановить» не открылось"); else { raw("окно «Остановить»", d.innerText); d.close(); }

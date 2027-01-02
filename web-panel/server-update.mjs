@@ -61,6 +61,9 @@ export function createUpdate({ env, clock, tr }, { updater, restartAfterUpdate, 
     const offline = value.failed === true && value.offline === true;
     updateCache = { at: clock(), ttl: offline ? OFFLINE_TTL_MS : UPDATE_TTL_MS, value };
     if (offline) retryWhenOnline();
+    if (value.failed || !value.supported) return;
+    // Не записалось (нет места) — проверка всё равно удалась, не узнаем только её время.
+    try { autoUpdater.markChecked(); } catch (error) { console.error(`update-check: ${error?.message ?? error}`); }
   }
   const forgetKnown = () => { updateCache = null; checking = null; };
 
@@ -122,12 +125,12 @@ export function createUpdate({ env, clock, tr }, { updater, restartAfterUpdate, 
     const stuck = failure && value?.available && value.current === failure.from
       ? { version: failure.version, target: failure.target, error: messageOf(failure.key ? failure : { message: failure.error }, panelTranslator(env)) }
       : null;
-    // Установка не закончена: причина, если не встало не из-за сети (иначе полоса про интернет).
+    // Установка не закончена: причина, если не встало не из-за сети (иначе окно говорит про интернет).
     const pending = autoUpdater.installPending();
     const installPending = pending ? { error: pending.error ? messageOf(pending.key ? pending : { message: pending.error }, panelTranslator(env)) : "" } : null;
     // Обновление оборвалось или не вернулось до конца (update-journal.mjs) — пока не нажали «Понятно».
     const problems = readProblems(consoleHome(env)).map((problem) => messageOf(problem, panelTranslator(env)));
-    return { ...value, installPending, problems, auto: autoUpdater.enabled(), autoNotice: autoUpdater.notice(value?.current ?? currentVersion()), autoFailed: stuck };
+    return { ...value, checkedAt: autoUpdater.checkedAt(), installPending, problems, auto: autoUpdater.enabled(), autoNotice: autoUpdater.notice(value?.current ?? currentVersion()), autoFailed: stuck };
   }
 
   const routes = [

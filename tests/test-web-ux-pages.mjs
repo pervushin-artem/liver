@@ -421,3 +421,37 @@ for (const [lang, width] of [["ru", 1440], ["en", 700]]) test(`${lang}, ${width}
   })()`;
   assert.deepEqual(problems(await inApp(["/settings"], { lang, width, height: width > 720 ? 900 : 844, afterRoute })), []);
 });
+
+// «Обновления»: карточка показывает только применимое к этой установке.
+for (const [lang, width] of [["ru", 1440], ["en", 700]]) test(`${lang}, ${width} px: «Обновления» — нет связи, git отказал, не через git, git не читает папку`, { skip, timeout: 180_000 }, async () => {
+  const tr = translator(lang);
+  const T = { check: tr("settings.update.check"), text: tr("settings.update.text", { version: "1.3052" }), version: tr("settings.update.version", { version: "1.3052" }), offline: tr("settings.update.offline"),
+    never: tr("settings.update.never_checked"), checked: tr("settings.update.checked", { when: "@" }).split("@")[0], notGit: tr("update.not_git"), broken: tr("update.git_broken", { error: "dubious ownership" }) };
+  const base = { supported: true, current: "1.3052.0", available: false, latest: null, auto: false, failed: false, checkedAt: null };
+  const at = new Date(Date.now() - 3600_000).toISOString();
+  const views = [
+    { name: "ok", view: { ...base, checkedAt: at }, has: [T.text, T.check], no: [T.offline, T.checked, T.never], seg: true },
+    { name: "offline", view: { ...base, failed: true, offline: true, error: "x", checkedAt: at }, has: [T.text, T.offline, T.checked, T.check], no: [T.never], seg: true },
+    { name: "offline-never", view: { ...base, failed: true, offline: true, error: "x" }, has: [T.offline, T.never], no: [T.checked], seg: true },
+    { name: "refused", view: { ...base, failed: true, offline: false, error: "git отказал", checkedAt: at }, has: ["git отказал", T.checked], no: [T.offline], seg: true },
+    { name: "no-git", view: { ...base, supported: false }, has: [T.version, T.notGit], no: [T.text, T.check], seg: false },
+    { name: "broken", view: { ...base, supported: false, problem: "dubious ownership" }, has: [T.version, T.broken, T.check], no: [T.text, T.notGit], seg: false },
+  ];
+  const afterRoute = `(async () => {
+    const fail = (what) => window.__e2e.push(what);
+    await refreshUpdate(); // ответ, который страница ждала с загрузки, не затрёт подставленное
+    for (const { name, view, has, no, seg } of ${JSON.stringify(views)}) {
+      update = view;
+      await render();
+      const card = document.querySelector('[data-card="update"]');
+      const text = card.textContent;
+      for (const part of has) if (!text.includes(part)) fail(name + ": нет «" + part + "»: " + text);
+      for (const part of no) if (text.includes(part)) fail(name + ": лишнее «" + part + "»: " + text);
+      if (Boolean(card.querySelector(".seg")) !== seg) fail(name + ": переключатель " + !seg);
+      if (/null|undefined/.test(text)) fail(name + ": сырой текст: " + text);
+      card.scrollIntoView({ block: "center" });
+      ${SHOTS ? `console.log("__e2e_shot:update-card-${lang}-${width}-" + name); await new Promise((r) => setTimeout(r, 1500));` : ""}
+    }
+  })()`;
+  assert.deepEqual(problems(await inApp(["/settings"], { lang, width, height: width > 720 ? 900 : 844, afterRoute })), []);
+});

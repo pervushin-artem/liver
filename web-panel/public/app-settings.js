@@ -285,11 +285,17 @@ async function viewSettings() {
       try { await api("PUT", "/api/update/auto", { auto: on }); await refreshUpdate(); toast(t(on ? "settings.update.auto_on_done" : "settings.update.auto_off_done")); } catch (error) { toast(error.message, true); }
       render();
     };
+    // Не клон — обновляться отсюда нечем: ни проверки, ни расписания, ни переключателя. Клон, который git
+    // не читает, — причина и «Проверить сейчас»: починили — проверка это увидит.
+    const supported = update?.supported !== false;
+    const version = { version: update?.current ? ver(update.current) : "?" };
+    const checked = update?.checkedAt ? t("settings.update.checked", { when: globalThis.AgentDash.relWhen(update.checkedAt) }) : t("settings.update.never_checked");
     cards.push(h("div", { class: "card", "data-card": "update" },
       h("div", { class: "set-row" },
-        h("div", {}, h("h2", {}, t("settings.update.title")), h("p", { class: "muted" }, t("settings.update.text", { version: update?.current ? ver(update.current) : "?" }))),
-        check),
-      ...(update?.supported === false ? [h("p", { class: "muted" }, t("update.not_git"))] : [
+        h("div", {}, h("h2", {}, t("settings.update.title")), h("p", { class: "muted" }, t(supported ? "settings.update.text" : "settings.update.version", version))),
+        supported || update.problem ? check : null),
+      ...(!supported ? [h("p", { class: update.problem ? "callout danger" : "muted" }, update.problem ? t("update.git_broken", { error: update.problem }) : t("update.not_git"))] : [
+        update?.failed ? h("div", { class: "callout", "data-update": "failed" }, update.offline ? `${t("settings.update.offline")} ${checked}` : [h("p", {}, update.error), h("p", {}, checked)]) : null,
         h("h3", {}, t("settings.update.auto")),
         h("div", { class: "seg", role: "group", "aria-label": t("settings.update.auto") },
           h("button", { type: "button", "aria-pressed": autoOn ? "false" : "true", onclick: autoOn ? setAuto(false) : null }, t("settings.update.auto_off")),

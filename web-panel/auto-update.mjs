@@ -11,7 +11,7 @@
 // сеть (finishInstall ниже). Обновление, которое оборвалось, само лишь возвращает прежнюю версию
 // (console-core/update-recover.mjs).
 // Не встало (свои правки кода, нет сети, самопроверка) — сутки не пробуется никакое (каждая
-// новая правка main — новая цель, по цели пауза не держалась бы), а полоса показывает причину,
+// новая правка main — новая цель, по цели пауза не держалась бы), а окно обновления показывает причину,
 // пока стоящая версия старее той, что не встала.
 
 import { existsSync, rmSync } from "node:fs";
@@ -33,12 +33,13 @@ const PENDING_EVERY_MS = 3600_000;
 /**
  * check() — проверка с сетью (вид updateView); install(target) — поставить и перезапуститься
  * (как кнопка: тот же замок «уже обновляется»). Возвращает { run, start, stop, notice,
- * dismiss, failure }.
+ * dismiss, failure, markChecked, checkedAt }.
  */
 export function createAutoUpdater({ env = process.env, check, install, busy = () => false, now = () => Date.now(), timers = { set: setTimeout, clear: clearTimeout }, log = () => {} } = {}) {
   const noticeFile = join(consoleHome(env), "update-notice.json");
   const failFile = join(consoleHome(env), "update-auto.json");
   const settingsFile = join(consoleHome(env), "update-settings.json");
+  const checkFile = join(consoleHome(env), "update-check.json");
   let timer = null;
   const enabled = () => readJsonOrDefault(settingsFile)?.auto === true;
   /** Установку не доделало не из-за сети меньше суток назад. */
@@ -126,7 +127,7 @@ export function createAutoUpdater({ env = process.env, check, install, busy = ()
   return {
     run,
     start() { if (!timer) schedule(nextMs(true)); },
-    /** Установка не закончена — полоса в панели: {error?, key?, params?} или null. */
+    /** Установка не закончена — фраза в шапке, причина в окне: {error?, key?, params?} или null. */
     installPending: () => installPendingState(env),
     stop() { if (timer) timers.clear(timer); timer = null; },
     /** Что нового в последнем автообновлении — пока владелец не закрыл. Только уже стоящая версия. */
@@ -144,5 +145,12 @@ export function createAutoUpdater({ env = process.env, check, install, busy = ()
       return { version: f.version ? String(f.version) : null, target: String(f.target), from: String(f.from ?? ""), at: String(f.at ?? ""), error: String(f.error ?? ""), ...(typeof f.key === "string" ? { key: f.key, params: f.params ?? {} } : {}) };
     },
     exists: () => existsSync(noticeFile),
+    /** GitHub ответил: момент последней удачной проверки переживает перезапуск — без связи карточка называет его. */
+    markChecked() { writeFileAtomic(checkFile, `${JSON.stringify({ at: new Date(now()).toISOString() }, null, 2)}\n`); },
+    /** Когда проверка удалась в последний раз (ISO) или null. */
+    checkedAt() {
+      const at = Date.parse(readJsonOrDefault(checkFile)?.at ?? "");
+      return Number.isFinite(at) ? new Date(at).toISOString() : null;
+    },
   };
 }

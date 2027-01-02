@@ -296,6 +296,20 @@ function serverUpdate(home, check, { apply = async () => ({}) } = {}) {
   const call = (method, path, body) => update.routes.find(([m, re]) => m === method && re.test(path))[2](body);
   return { world, update, view: () => call("GET", "/api/update"), press: () => call("POST", "/api/update/check"), auto: (on) => call("PUT", "/api/update/auto", { auto: on }), install: (target) => call("POST", "/api/update", { target }) };
 }
+test("момент последней удачной проверки: сбой его не меняет, перезапуск не стирает; не клон — не проверка", () => withHome(async (home) => {
+  const first = serverUpdate(home, async (n) => (n === 1 ? info() : offline()));
+  const at = new Date(first.world.time).toISOString();
+  assert.equal((await first.press()).checkedAt, at);
+  first.world.time += 3600_000;
+  const lost = await first.press();
+  assert.deepEqual([lost.failed, lost.offline, lost.checkedAt], [true, true, at]);
+  assert.equal((await serverUpdate(home, async () => offline()).view()).checkedAt, at, "после перезапуска без связи");
+}));
+test("проверок ещё не было: без связи и не через git — времени нет", () => withHome(async (home) => {
+  assert.equal((await serverUpdate(home, async () => offline()).view()).checkedAt, null);
+  assert.equal((await serverUpdate(home, async () => ({ supported: false, current: "1.3052.0", available: false })).view()).checkedAt, null);
+}));
+
 test("обновление оборвалось: панель говорит об этом словами, пока не нажали «Понятно»", () => withHome(async (home) => {
   const { update, view } = serverUpdate(home, async () => info());
   assert.deepEqual((await view()).problems, []);

@@ -88,10 +88,8 @@ function renderUpdate() {
   const el = document.getElementById("update");
   if (!el) return;
   el.replaceChildren();
-  if (update?.installPending) {
-    const why = update.installPending.error;
-    el.append(h("span", { class: "update-pending", role: "status" }, why ? t("update.install_failed", { error: why }) : t("update.install_pending")));
-  }
+  // В шапке — только короткая фраза; причина (бывает в несколько строк) — в окне.
+  if (update?.installPending) el.append(h("button", { type: "button", class: "update-pending", onclick: openPendingDialog }, t("update.install_title")));
   if (update?.problems?.length) el.append(h("button", { type: "button", class: "update-cta", onclick: openProblemsDialog }, t("update.problem")));
   if (update?.autoNotice) el.append(h("button", { type: "button", class: "update-cta done", onclick: openNoticeDialog }, t("update.auto_done", { version: ver(update.autoNotice.to) })));
   if (update?.available) {
@@ -108,6 +106,19 @@ function openNoticeDialog() {
     h("p", { class: "muted" }, t("update.auto_from", { from: ver(n.from), to: ver(n.to) })),
     h("h3", {}, t("update.whats_fixed")),
     h("pre", { class: "update-notes" }, n.notes || t("update.no_notes"))]);
+}
+/** Почему установка не закончена и когда Liver повторит. */
+const pendingNote = ({ error }) => (error
+  ? [h("p", { class: "callout danger" }, error), h("p", {}, t("update.install_failed"))]
+  : [h("p", {}, t("update.install_pending"))]);
+/** Есть что поставить — причина в самом окне обновления, над кнопкой «Обновить». */
+function openPendingDialog() {
+  if (update.available) { openUpdateDialog(); return; }
+  const dialog = h("dialog", { class: "log-dialog update-dialog" }, h("h2", {}, t("update.install_title")), pendingNote(update.installPending),
+    h("div", { class: "update-actions" }, h("button", { type: "button", class: "primary", onclick: () => dialog.close() }, t("common.close"))));
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
 }
 /** Прошлое обновление оборвалось: что вернулось и где правки человека. */
 function openProblemsDialog() {
@@ -152,6 +163,7 @@ function openUpdateDialog() {
   addChildren(dialog,
     h("h2", {}, t("update.title", { version: latestName() })),
     h("p", { class: "muted" }, t("update.current", { version: ver(update.current) })),
+    update.installPending ? pendingNote(update.installPending) : null,
     h("h3", {}, t("update.whats_new")),
     update.count ? h("p", { class: "muted" }, t("update.count", { count: update.count })) : null,
     h("pre", { class: "update-notes" }, update.notes || t("update.no_notes")),
