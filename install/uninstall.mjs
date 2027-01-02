@@ -52,9 +52,9 @@ async function main(notice) {
     // Задачи Планировщика заданий (права администратора, автозапуск). Созданные с правами администратора Windows
     // может дать убрать только через окно UAC. Не убрались — удаление идёт дальше, но человек об этом узнаёт: задача
     // с правами запустит что угодно, что положат на место её программы.
-    const result = await removeTasks({ appDir: join(REPO, "desktop") }).catch((error) => ({ ok: false, detail: error.message }));
+    const result = await removeTasks({ appDir: join(REPO, "desktop") }).catch((error) => ({ ok: false, reason: "left_unknown", detail: error.message }));
     if (!result.ok) {
-      const text = refusalText(panelTranslator(), { ...result, reason: result.tasks ? "left" : "left_unknown" });
+      const text = refusalText(panelTranslator(), result);
       log(`! ${text}`);
       if (result.detail) log(`! ${result.detail}`);
       if (notice) writeFileSync(notice, text);

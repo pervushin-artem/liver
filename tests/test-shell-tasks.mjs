@@ -10,7 +10,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { shellBinary } from "../console-core/platform/desktop.mjs";
-import { TASK_FOLDER, applyTasks, encodePlan, parseTask, queryTask, readToken } from "../console-core/platform/elevation.mjs";
+import { TASK_FOLDER, applyTasks, encodePlan, parseTask, queryTask, readToken, taskAbsent } from "../console-core/platform/elevation.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { shellProgramIn } from "../console-core/platform/window-shell.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
@@ -77,12 +77,12 @@ test("настоящие задачи: создать, заменить, про�
   const name = `${TASK_FOLDER}LiverTest-${process.pid}-${Date.now()}`;
   const task = { name, sid: token.sid, program: electron, highest: false, logon: false, enabled: false, description: "Liver: проверка <&> \"x\" (удаляет сам тест)" };
   // Ответ программы — в журнал теста: код выхода причины не говорит.
-  const run = async (program, args, options) => {
+  const ask = async (program, args, options) => {
     const answer = spawnSync(program, args, { ...options, windowsHide: true, stdio: "pipe", encoding: "utf8" });
     if (answer.stderr) console.log(answer.stderr.trim());
     return answer;
   };
-  const as = (fields, options = {}) => applyTasks({ create: [{ ...task, ...fields }] }, { liver, run, ...options });
+  const as = (fields, options = {}) => applyTasks({ create: [{ ...task, ...fields }] }, { liver, ask, ...options });
   try {
     for (const program of [join(process.env.SystemRoot, "System32", "cmd.exe"), join(dirname(electron), "..\\..\\..\\..\\..\\x.exe")]) {
       const { ok, reason, detail } = await as({ program });
@@ -94,6 +94,7 @@ test("настоящие задачи: создать, заменить, про�
     for (const [fields, options] of [[{}, {}], [{ logon: true }, {}], ...(token.elevated ? [[{ highest: true }, {}], [{ highest: false }, { needsAdmin: true }]] : [])]) {
       const made = await as(fields, options);
       assert.equal(made.ok, true, JSON.stringify(made));
+      assert.equal(taskAbsent(name), false);
       assert.deepEqual(queryTask(name), { highest: fields.highest ?? false, enabled: false, viaTask: true, userId: token.sid });
     }
   } finally {
@@ -101,6 +102,7 @@ test("настоящие задачи: создать, заменить, про�
     assert.equal(removed.ok, true, "задача удалена; которой нет — не ошибка");
   }
   assert.equal(queryTask(name), null);
+  assert.deepEqual([name, "\\LiverNone\\x"].map((gone) => taskAbsent(gone)), [true, true]);
   assert.equal(parseTask(""), null);
   const silent = spawnSync(liver, ["--tasks", encodePlan({ create: [] })], { encoding: "utf8", windowsHide: true, timeout: 30_000 });
   assert.match(silent.stderr, /missing field `remove`/);

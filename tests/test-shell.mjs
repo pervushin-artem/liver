@@ -131,7 +131,7 @@ test("различия систем в Rust — только в shell/src/platfo
   assert.ok(files.includes("app.rs"), "обход не сломан");
   for (const file of files) for (const line of readFileSync(join(src, file), "utf8").split("\n")) assert.doesNotMatch(line, SYSTEM, file);
   assert.match('#[cfg(target_os = "linux")]', SYSTEM, "негатив-контроль");
-  const exported = (...names) => names.flatMap((name) => [...readFileSync(join(src, "platform", name), "utf8").matchAll(/^pub (?:fn|struct) (\w+)/gm)].map((found) => found[1])).sort();
+  const exported = (...names) => names.flatMap((name) => [...readFileSync(join(src, "platform", name), "utf8").matchAll(/^pub (?:fn|struct|use .* as) (\w+)/gm)].map((found) => found[1])).sort();
   const windows = exported("windows.rs");
   assert.ok(windows.includes("build"));
   assert.deepEqual(exported("linux.rs", "unix.rs"), windows);

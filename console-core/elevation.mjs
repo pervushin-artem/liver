@@ -17,11 +17,12 @@
 // tests/helpers/sandbox.mjs: тесты не трогают задачи этой машины).
 
 import { existsSync, rmSync } from "node:fs";
+import { join } from "node:path";
 
 import { readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
 import { readRunAsAdmin, writeRunAsAdmin } from "./i18n.mjs";
 import { consoleHome } from "./paths.mjs";
-import { VIA_TASK_ARG, applyTasks, deleteTask, elevationSupported, legacyAutostartLink, markStarted, ownToken, queryTask, runTask, taskNames, waitStarted } from "./platform/elevation.mjs";
+import { VIA_TASK_ARG, applyTasks, deleteTask, elevationSupported, legacyAutostartLink, markStarted, ownToken, queryTask, runTask, taskAbsent, taskNames, waitStarted } from "./platform/elevation.mjs";
 import { taskProgram } from "./task-program.mjs";
 import { placedTaskProgram } from "./window-shell.mjs";
 
@@ -40,7 +41,7 @@ async function dropTasks(names, { elevate }) {
 }
 
 const REAL = {
-  readToken: ownToken, queryTask, runTask, applyTasks: changeTasks, dropTasks, deleteTask, waitStarted,
+  readToken: ownToken, queryTask, taskAbsent, runTask, applyTasks: changeTasks, dropTasks, deleteTask, waitStarted,
   legacyLink: (env) => (existsSync(legacyAutostartLink(env)) ? legacyAutostartLink(env) : null), removeFile: (path) => rmSync(path, { force: true }),
 };
 
@@ -85,8 +86,9 @@ export function elevationState({ supported, wanted, token, task }) {
   return "restart";
 }
 
-// О чём спросили человека в окне UAC: { on, autostart }. Он может ответить, когда панели, которая спрашивала, уже
-// нет (перезапуск, сбой): задачи изменятся без неё, а выключатель приведёт к ним следующий, кто их прочтёт.
+// О чём спросили человека в окне UAC: { name — задача этой копии (настройки у копий могут быть общие), on, autostart }.
+// Он может ответить, когда панели, которая спрашивала, уже нет (перезапуск, сбой): задачи изменятся без неё, а
+// выключатель приведёт к ним следующий, кто их прочтёт.
 const askedFile = (env) => join(consoleHome(env), "runtime", "elevation-asked.json");
 
 /** Задачи встали: записать выключатель. Прежний ярлык автозагрузки поднял бы панель без прав — убрать. */
@@ -105,7 +107,7 @@ export function elevationFacts({ appDir, env = process.env, platform = process.p
   const names = taskNames(appDir, token.sid);
   const [task, logon] = [deps.queryTask(names.main), deps.queryTask(names.logon)];
   const asked = readJsonOrDefault(askedFile(env), null);
-  if (asked && alreadyAs({ main: task, logon, token, highest: asked.on, autostart: asked.autostart })) settle(asked.on, { env, autostart: asked.autostart, deps });
+  if (asked?.name === names.main && alreadyAs({ main: task, logon, token, highest: asked.on, autostart: asked.autostart })) settle(asked.on, { env, autostart: asked.autostart, deps });
   return { supported, wanted: readRunAsAdmin(env), token, task, logon, names };
 }
 
@@ -195,7 +197,7 @@ export async function setElevation(on, { appDir, program, env = process.env, pla
     const plan = tasksPlan({ names, sid: token.sid, program, highest: on, autostart: logon, describe });
     // Наивысшие права без повышенного процесса не дать: сразу окно UAC. Снять их — сначала
     // без него (вдруг Windows разрешит), не вышло — то же окно.
-    writeFileAtomic(askedFile(env), JSON.stringify({ on, autostart: logon }));
+    writeFileAtomic(askedFile(env), JSON.stringify({ name: names.main, on, autostart: logon }));
     const result = await deps.applyTasks(plan, { elevate: token.adminCapable, needsAdmin: on && !token.elevated, ...(onStep ? { onStep } : {}) });
     // Программа могла ответить отказом, а Планировщик — всё же сделать (не дождалась его): судят по задачам.
     const applied = result.ok || (result.reason !== "declined" && alreadyAs({ main: deps.queryTask(names.main), logon: deps.queryTask(names.logon), token, highest: on, autostart: logon }));
@@ -223,20 +225,28 @@ export async function setAutostartTask(on, { appDir, program, env = process.env,
 /**
  * Убрать задачи этой папки этого человека (удаление Liver). Задача с наивысшими правами без Liver опасна: папка её
  * программы открыта человеку на запись. Поэтому нет программы окна — удаляет сама Windows, а осталась — { ok: false,
- * reason: "left", tasks }: убрать её сможет только человек.
+ * reason: "left", tasks }: убрать её сможет только человек. Прочесть не дали — "left_unread", чья она, не узнать —
+ * "left_unknown": молчать об этом нельзя.
  */
 export async function removeTasks({ appDir, env = process.env, platform = process.platform, deps = REAL }) {
   if (!available(env, platform)) return { ok: true };
   const token = deps.readToken();
-  if (!token) return { ok: false, reason: "unknown" };
+  if (!token) return { ok: false, reason: "left_unknown" };
   const names = taskNames(appDir, token.sid);
   rmSync(askedFile(env), { force: true });
-  const left = () => [names.main, names.logon].filter((name) => deps.queryTask(name));
+  const left = () => [names.main, names.logon].filter((name) => deps.queryTask(name) || !deps.taskAbsent(name));
   let tasks = left();
-  if (tasks.length) await deps.dropTasks(tasks, { elevate: token.adminCapable });
-  for (const name of tasks = left()) deps.deleteTask(name);
-  if (tasks.length) tasks = left();
-  return tasks.length ? { ok: false, reason: "left", tasks: tasks.join(", ") } : { ok: true };
+  let detail = "";
+  if (tasks.length) {
+    try { await deps.dropTasks(tasks, { elevate: token.adminCapable }); } catch (error) { detail = error.message; } // дальше — сама Windows
+    tasks = left();
+  }
+  if (tasks.length) {
+    for (const name of tasks) deps.deleteTask(name);
+    tasks = left();
+  }
+  if (!tasks.length) return { ok: true };
+  return { ok: false, reason: tasks.some((name) => deps.queryTask(name)) ? "left" : "left_unread", tasks: tasks.join(", "), detail };
 }
 
 /** Этот процесс — с правами администратора (Windows; иначе false). */

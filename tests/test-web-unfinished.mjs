@@ -139,6 +139,7 @@ const WORKINGS = "внутреннее: таймер, подпись нарис�
 const FREE = {
   "app-wizard.js": { "timer": WORKINGS },
   "app-api.js": { reloginUntil: WORKINGS, sessionNumber: WORKINGS, asks: WORKINGS, newestAnswers: SERVER, csrf: SERVER, state: SERVER, appName: WORKINGS },
+  "app-elevation.js": { asked: "смена прав: держит api(), код — диалог", sent: WORKINGS },
   "app-dom.js": { openTech: VIEW, "toast.*": WORKINGS },
   "app-guard.js": { noteCache: SERVER, state: SERVER, done: "диалог" },
   "app-disk.js": { offline: WORKINGS, starting: "запрос переезда: держит api()", shown: SERVER, layoutFollow: WORKINGS, layoutWatch: WORKINGS },

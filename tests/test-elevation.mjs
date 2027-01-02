@@ -4,13 +4,13 @@
 // Настоящие задачи настоящей программой — tests/test-shell-tasks.mjs.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { removeTestDir } from "./helpers/cleanup.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { DECLINED, TASK_FOLDER, VIA_TASK_ARG, applyTasks, deleteTask, elevationSupported, encodePlan, legacyAutostartLink, markStarted, parseTask, parseToken, queryTask, readToken, runTask, startedMarkFile, taskNames, waitStarted } from "../console-core/platform/elevation.mjs";
+import { DECLINED, TASK_FOLDER, VIA_TASK_ARG, applyTasks, deleteTask, elevationSupported, encodePlan, legacyAutostartLink, markStarted, parseTask, parseToken, queryTask, readToken, runTask, spawnAsync, startedMarkFile, taskAbsent, taskNames, waitStarted } from "../console-core/platform/elevation.mjs";
 import { elevationFacts, elevationOff, elevationState, launchDecision, refusalText, relaunchTarget, relaunchThroughTask, removeTasks, setAutostartTask, setElevation, tasksPlan } from "../console-core/elevation.mjs";
 import { readRunAsAdmin, translator, writeRunAsAdmin } from "../console-core/i18n.mjs";
 import { taskProgram } from "../console-core/task-program.mjs";
@@ -46,7 +46,7 @@ function withHome(fn) {
 }
 
 /** Подставной Windows: маркер и задачи в памяти, вызовы — списком. */
-function fakeWindows({ token = { sid: SID, elevated: false, adminCapable: true }, tasks = {}, runOk = true, started = true, apply = { ok: true }, legacy = null, stubborn = [] } = {}) {
+function fakeWindows({ token = { sid: SID, elevated: false, adminCapable: true }, tasks = {}, runOk = true, started = true, apply = { ok: true }, legacy = null, stubborn = [], unread = false } = {}) {
   const calls = [];
   return {
     calls, tasks,
@@ -56,7 +56,8 @@ function fakeWindows({ token = { sid: SID, elevated: false, adminCapable: true }
       queryTask: (name) => tasks[name] ?? null,
       runTask: (name) => { calls.push(["run", name]); return runOk; },
       applyTasks: async (plan, options) => { calls.push(["apply", plan, options]); return apply; },
-      dropTasks: async (names, options) => { calls.push(["drop", names, options]); for (const name of names) if (!stubborn.includes("program")) delete tasks[name]; },
+      taskAbsent: (name) => !tasks[name] && !unread,
+      dropTasks: async (names, options) => { if (stubborn.includes("broken")) throw new Error("spawn UNKNOWN"); calls.push(["drop", names, options]); for (const name of names) if (!stubborn.includes("program")) delete tasks[name]; },
       deleteTask: (name) => { calls.push(["delete", name]); if (!stubborn.includes("windows")) delete tasks[name]; },
       legacyLink: () => legacy,
       removeFile: (path) => calls.push(["remove-file", path]),
@@ -125,7 +126,7 @@ test("applyTasks: план — внутри командной строки; б�
   const runs = [];
   const run = (codes) => async (program, args, options) => { runs.push({ program, args, timeout: options.timeout }); return { status: codes.shift(), stderr: "said\n" }; };
   const create = [{ name: "\\Liver\\Liver-a", description: "Пётр’s \"task\"" }];
-  const apply = (codes, options = {}) => applyTasks({ create }, { liver: "C:\\Liver.exe", run: run(codes), ...options });
+  const apply = (codes, options = {}) => applyTasks({ create }, { liver: "C:\\Liver.exe", ask: run(codes), ...options });
   assert.deepEqual(await apply([0]), { ok: true });
   const plan = encodePlan({ create, remove: [] });
   assert.deepEqual(runs, [{ program: "C:\\Liver.exe", args: ["--tasks", plan], timeout: 60_000 }]);
@@ -139,7 +140,7 @@ test("applyTasks: план — внутри командной строки; б�
   runs.length = 0;
   assert.deepEqual(await apply([1]), { ok: false, reason: "failed", code: "1", detail: "said" });
   assert.equal(runs.length, 1, "без elevate окна UAC нет");
-  for (const [code, reason, text] of [[DECLINED, "declined", "1223"], [2, "plan", "2"], [0x80070005, "policy", "0x80070005"], [0x800704ec, "policy", "0x800704EC"],
+  for (const [code, reason, text] of [[DECLINED, "declined", "1223"], [2, "plan", "2"], [0x80070005, "policy", "0x80070005"], [0x800704ec, "policy", "0x800704EC"], [0x8007202b, "policy", "0x8007202B"],
     [0x80041315, "scheduler", "0x80041315"], [0x800706ba, "scheduler", "0x800706BA"], [0xc0000135, "failed", "0xC0000135"]]) {
     assert.deepEqual(await apply([code], { needsAdmin: true }), { ok: false, reason, code: text, detail: "said" });
     for (const lang of ["ru", "en"]) assert.ok(translator(lang).has(`server.elevation.${reason}`), reason);
@@ -147,6 +148,26 @@ test("applyTasks: план — внутри командной строки; б�
   const removed = [];
   deleteTask("\\Liver\\Liver-a", { run: (program, args) => removed.push(args) });
   assert.deepEqual(removed, [["/delete", "/tn", "\\Liver\\Liver-a", "/f"]]);
+});
+
+test("программу не запустить: испорчена или её нет — отказ с причиной, а не исключение", () => withHome(async ({ root }) => {
+  const broken = join(root, "Liver.exe");
+  writeFileSync(broken, "not a program");
+  for (const program of [broken, join(root, "none.exe")]) {
+    const result = await applyTasks({}, { liver: program });
+    assert.deepEqual([result.ok, result.reason], [false, "failed"], program);
+    assert.match(result.detail, /spawn/, program);
+    assert.equal((await spawnAsync(program, [], { timeout: 1000 })).status, 1);
+  }
+}));
+
+test("задачи нет — только когда Windows так и сказала; «не прочесть» — не «нет»", () => {
+  const ask = (status, code = "ENOENT") => taskAbsent("\\Liver\\x", {
+    run: (program, args) => { assert.ok(args.includes("/hresult")); return { status }; },
+    stat: () => { if (code) throw Object.assign(new Error(code), { code }); },
+  });
+  assert.deepEqual([0x80070002, 0x80070003, 0, 1, 0x80070005, null].map((status) => ask(status)), [true, true, false, false, false, false]);
+  assert.deepEqual(["EPERM", "EACCES", null].map((code) => ask(0x80070003, code)), [false, false, false], "папка закрыта: schtasks говорит «нет пути», а файл есть");
 });
 
 test("план с самыми длинными путями Windows помещается в командную строку", () => {
@@ -323,16 +344,23 @@ test("включить и выключить: задачи одной коман
     const none = fakeWindows();
     assert.deepEqual(await removeTasks({ appDir: APP, env, platform: "win32", deps: none.deps }), { ok: true });
     assert.deepEqual(none.calls, [], "задач нет — окна UAC нет");
-    const remove = async (stubborn, tasks = { [names.main]: highest }) => {
-      const world = fakeWindows({ tasks, stubborn });
+    const remove = async (stubborn, tasks = { [names.main]: highest }, unread = false) => {
+      const world = fakeWindows({ tasks, stubborn, unread });
       return [await removeTasks({ appDir: APP, env, platform: "win32", deps: world.deps }), world.calls];
     };
     assert.deepEqual(await remove([]), [{ ok: true }, [["drop", [names.main], { elevate: true }]]]);
     assert.deepEqual(await remove(["program"]), [{ ok: true }, [["drop", [names.main], { elevate: true }], ["delete", names.main]]], "программы нет или она не смогла — удаляет сама Windows");
     const [both, calls] = await remove(["program", "windows"], { [names.main]: highest, [names.logon]: highest });
-    assert.deepEqual(both, { ok: false, reason: "left", tasks: `${names.main}, ${names.logon}` });
+    assert.deepEqual(both, { ok: false, reason: "left", tasks: `${names.main}, ${names.logon}`, detail: "" });
     assert.equal(calls.length, 3);
-    for (const lang of ["ru", "en"]) assert.ok(refusalText(translator(lang), both).includes(names.main), "человеку названо, что убрать");
+    assert.deepEqual(await remove(["broken"]), [{ ok: true }, [["delete", names.main]]], "программа испорчена — удаляет сама Windows");
+    const [unread] = await remove(["broken"], {}, true);
+    assert.deepEqual(unread, { ok: false, reason: "left_unread", tasks: `${names.main}, ${names.logon}`, detail: "spawn UNKNOWN" }, "прочесть не дали — не сказано, что убраны");
+    for (const lang of ["ru", "en"]) {
+      for (const result of [both, unread]) assert.ok(refusalText(translator(lang), result).includes(names.main), "человеку названо, что убрать");
+      assert.ok(translator(lang).has("server.elevation.left_unknown"));
+    }
+    assert.equal((await removeTasks({ appDir: APP, env, platform: "win32", deps: { ...fakeWindows().deps, readToken: () => null } })).reason, "left_unknown");
   }));
 });
 
@@ -355,6 +383,9 @@ test("панели, которая спрашивала, уже нет, а че�
     assert.deepEqual(world.calls, [["remove-file", "C:\\x.lnk"]], "прежний ярлык поднял бы панель без прав");
     assert.equal(existsSync(asked), false);
     writeRunAsAdmin(env, false);
+    writeFileSync(asked, JSON.stringify({ name: "\\Liver\\Liver-other", on: true, autostart: true }));
+    assert.equal(read().wanted, false, "вопрос другой копии Liver");
+    rmSync(asked);
     assert.equal(read().wanted, false, "вопроса нет — задачи выключателя не меняют");
   }));
 });

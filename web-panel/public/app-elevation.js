@@ -11,27 +11,31 @@ async function elevationCard() {
   const doing = h("p", { class: "callout", role: "status", "data-elevation-doing": "", hidden: true });
   const refreshCard = async () => { if (card.isConnected) card.replaceWith(await elevationCard() ?? h("span")); };
   let asked = false; // спросила эта карточка: чем кончилось, скажет ответ на её запрос
-  // Права меняются (хотя бы и из другого окна): кнопки ждут, а чего ждут — словами.
+  let sent = false;  // её запрос у сервера; пока человек вводит код, спрашивать не о чем
+  // Права меняются (хотя бы и из другого окна): кнопки ждут, а чего ждут — словами сервера.
   const show = (step) => {
     for (const button of card.querySelectorAll("button")) button.disabled = true;
-    doing.hidden = false;
-    doing.textContent = t(`settings.elevation.doing_${step}`);
+    doing.hidden = !step;
+    doing.textContent = step ? t(`settings.elevation.doing_${step}`) : "";
   };
   const follow = () => LiverPolls.later(1000, async () => {
-    if (!card.isConnected) return;
+    if (!card.isConnected || (asked && !sent)) return;
     const now = await api("GET", "/api/elevation").catch(() => null); // не ответил — спросим в следующий раз
-    if (now?.doing) show(now.doing);
-    else if (now && !asked) { await refreshCard(); return; }
+    if (now && !now.doing && !asked) { await refreshCard(); return; }
+    if (now) show(now.doing);
     follow();
   });
   const change = (want) => async () => {
     if (!confirm(t(want ? "settings.elevation.confirm_on" : "settings.elevation.confirm_off"))) return;
     asked = true;
-    show("tasks");
-    follow();
+    show(null);
     const before = await healthAnswer().catch(() => null); // без прежней метки ожидание перезапуска всё равно идёт
     try {
-      const result = await withCode(() => api("PUT", "/api/elevation", { on: want }));
+      const result = await withCode(async () => {
+        sent = true;
+        follow();
+        try { return await api("PUT", "/api/elevation", { on: want }); } finally { sent = false; }
+      });
       if (result.restarting) { toast(t(want ? "settings.elevation.restarting_on" : "settings.elevation.restarting_off")); watchRestart(before?.boot ?? null); }
       else if (result.restartError) toast(t("settings.elevation.restart_failed", { reason: result.restartError }), true);
       else toast(t("settings.elevation.saved"));

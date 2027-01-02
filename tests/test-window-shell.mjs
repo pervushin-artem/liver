@@ -260,7 +260,7 @@ test("обновил прежний код, который искал прогр
   writeFileSync(record, JSON.stringify(process.platform === "win32" ? old : { ...old, program: "before" }));
   assert.deepEqual(status(parts), { state: "absent", fetched: true });
   net.online = false;
-  const opened = await readyShell({}, { known: () => status(parts), ensure: (options) => ensure(parts, options), placed: () => placedShell({ parts, home }) });
+  const opened = await readyShell(SCREEN, { known: () => status(parts), ensure: (options) => ensure(parts, options), placed: () => placedShell({ parts, home }) });
   assert.deepEqual(opened, { program: shellProgramIn(join(home, "1.2.0")) });
   assert.equal(calls.length, 1);
   assert.deepEqual([["win32", {}], ["win32", { program: "Liver.exe" }], ["linux", {}], ["darwin", { program: "liver-shell" }]].map(([platform, known]) => recordsShell(known, platform)), [false, true, true, true]);
