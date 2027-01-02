@@ -743,6 +743,20 @@ test("дописывание в файл — через общую ротаци�
   assert.ok(!appendsToFile("x.mjs", "// appendFileSync(log, line)") && !appendsToFile("x.ps1", "# Add-Content"));
 });
 
+// Чтение журнала, в который пишет другой процесс: ReadAllText и ReadAllLines запрещают чужую запись и падают
+// «used by another process», а пока читают — теряет строку сам пишущий. То же с файлом, которого ждут от
+// дочернего процесса: он появляется раньше, чем записан.
+const LOCKED_READ = /::ReadAll(?:Text|Lines)\([^\n]*(?:\$\w*log\b|\.log\b)|\b(?:while|Wait-Until)\b[^\n]*::ReadAll(?:Text|Lines|Bytes)\(/i;
+export const readsLiveFile = (text) => powershellCode(text).split("\n").some((line) => LOCKED_READ.test(line));
+
+test("PowerShell читает журналы через Read-SharedText, ответ дочернего процесса — через Wait-ChildText", () => {
+  const files = repoFiles((f) => isPs(f) && /^(?:panel|agents|install|tests)\//.test(f));
+  assert.ok(files.includes("panel/agent-status.ps1") && files.includes("tests/Test-AgentLifecycle.ps1"), "обход не сломан");
+  assert.deepEqual(files.filter((f) => readsLiveFile(readFileSync(join(root, f), "utf8"))), [], "журнал — Read-SharedText (panel/log-file.ps1), файл от дочернего процесса — Wait-ChildText (tests/helpers/ChildText.ps1)");
+  for (const line of ["$t = [IO.File]::ReadAllText($waitLog)", "[IO.File]::ReadAllText((Join-Path $dir 'launch.log'))", "Wait-Until { [IO.File]::ReadAllText($ready) }"]) assert.ok(readsLiveFile(line), `негатив-контроль: ${line}`);
+  for (const line of ["# [IO.File]::ReadAllText($log)", "[IO.File]::ReadAllText($catalogPath)", "Read-SharedText $log"]) assert.ok(!readsLiveFile(line), line);
+});
+
 // --- 10. решения — по коду состояния, не по русской подписи ------------------------------------
 
 // Подпись состояния (console-core/agent-states.json, поле label) — для человека; решения

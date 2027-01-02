@@ -231,8 +231,8 @@ function Get-AgentHistoryLastStateEntry([string]$AgentId) {
     $path = Join-Path (Get-AgentHistoryDir) ($AgentId + '.jsonl')
     foreach ($file in @($path, "$path.1")) {
         if (-not [IO.File]::Exists($file)) { continue }
-        # Файл может держать на дописывании другой процесс — тогда «не знаем», а не сбой обхода.
-        try { $lines = @([IO.File]::ReadAllLines($file, [Text.Encoding]::UTF8)) } catch { return $null }
+        # Историю в этот миг может дописывать Node. Не прочиталась — «не знаем», а не сбой обхода.
+        try { $lines = @((Read-SharedText $file) -split '\r?\n') } catch { return $null }
         for ($i = $lines.Count - 1; $i -ge 0; $i--) {
             # ConvertFrom-Json в PowerShell 5.1 медленный: разбираем только строки состояния.
             if ($lines[$i] -notlike '*"kind":"state"*') { continue }

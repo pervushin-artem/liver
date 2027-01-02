@@ -4,6 +4,7 @@
 #
 #   Add-LogText $path $text         # дописать (с ротацией); не вышло — исключение
 #   Limit-LogFile $path             # перед записью: журнал дописывает сам вызывающий
+#   Read-SharedText $path $from     # прочитать журнал, в который пишет другой процесс
 #   Invoke-LoggedProgram node @(…) -ErrorLog $log -OutLog $out   # вывод программы — в журналы
 #
 # Перенаправление `2>> $log` держит файл открытым, пока программа работает, и ротировать его в это
@@ -43,6 +44,19 @@ function Add-LogText([string]$Path, [string]$Text, [long]$MaxBytes = 1MB) {
         catch { if ($attempt -ge 5) { throw } }   # занят — ещё раз
         Start-Sleep -Milliseconds 15
     }
+}
+
+# Текст файла, который в этот миг пишет другой процесс, с байта $From. ReadAllText, ReadAllLines и
+# ReadAllBytes так не могут: они запрещают чужую запись, и открытый на запись журнал отвечает
+# «used by another process». Файла нет — исключение, как у них.
+function Read-SharedText([string]$Path, [long]$From = 0) {
+    $stream = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+    try {
+        if ($From -ge $stream.Length) { return '' }
+        [void]$stream.Seek([Math]::Max([long]0, $From), [IO.SeekOrigin]::Begin)
+        return (New-Object IO.StreamReader($stream, [Text.Encoding]::UTF8)).ReadToEnd()
+    }
+    finally { $stream.Dispose() }
 }
 
 # Строки программы из конвейера: stderr (ErrorRecord) — в ErrorLog, остальное — в OutLog.

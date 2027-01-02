@@ -45,6 +45,7 @@ function Get-AgentConsoleHome {
 . (Join-Path $PSScriptRoot 'agent-env.ps1')
 # Изоляция проектов и агентов Codex — panel\agent-isolation.ps1.
 . (Join-Path $PSScriptRoot 'agent-isolation.ps1')
+. (Join-Path $PSScriptRoot 'log-file.ps1')   # Read-SharedText — журнал читается, пока в него пишут
 
 function Get-AgentConsoleConfigPath { return (Join-Path (Get-AgentConsoleHome) 'config.json') }
 
@@ -411,10 +412,7 @@ function Test-ClaudeEffortRejected([object[]]$EffortArgs, [int]$ExitCode, [datet
     if (@($EffortArgs) -notcontains '--effort' -or $ExitCode -eq 0) { return $false }
     if (($Now - $Started).TotalSeconds -ge $script:EffortRejectSeconds) { return $false }
     if (-not (Test-Path -LiteralPath $Log)) { return $false }
-    $bytes = [IO.File]::ReadAllBytes($Log)
-    if ($From -ge $bytes.Length) { return $false }
-    $text = [Text.Encoding]::UTF8.GetString($bytes, [int][Math]::Max(0, $From), $bytes.Length - [int][Math]::Max(0, $From))
-    return ($text -match '--effort\b')
+    return ((Read-SharedText $Log $From) -match '--effort\b')
 }
 
 # --- Памятка агенту и расход подписки -----------------------------------------

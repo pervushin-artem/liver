@@ -180,7 +180,7 @@ try {
     $status = [IO.File]::ReadAllText($script:statusPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
     Assert-Equal 'notice в status.json — по-английски' ([string]$status.notice) 'Secretary sec-main went down, restarting it (attempt 1/3).'
     Assert-Equal 'подпись состояния в status.json остаётся русской (веб переводит по коду)' ([string]$status.agents[0].label) 'упал'
-    $log = [IO.File]::ReadAllText((Join-Path $runtime 'supervisor.log'), [Text.Encoding]::UTF8)
+    $log = Read-SharedText (Join-Path $runtime 'supervisor.log')
     Assert-True 'журнал supervisor.log — по-русски' ($log -like '*Секретарь sec-main упал — поднимаю (попытка 1/3).*') $log
 
     Set-TestLanguage '{"language":"ru"}'

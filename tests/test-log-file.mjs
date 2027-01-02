@@ -198,6 +198,24 @@ Invoke-LoggedProgram ${q(process.execPath)} @(${q(child)}) -ErrorLog ${q(err)} -
   assert.equal(text(held), "новоеещё\n");
 }));
 
+test("PowerShell исполнением: Read-SharedText читает журнал, пока его держит открытым на запись другой", { skip: process.platform !== "win32" && "только Windows: PowerShell 5.1" }, () => inTemp((dir) => {
+  const q = (path) => `'${path.replaceAll("'", "''")}'`;
+  const [script, log] = ["r.ps1", "held.log"].map((name) => join(dir, name));
+  writeFileSync(log, "первая\nвторая\n");
+  const from = Buffer.byteLength("первая\n");
+  writeFileSync(script, `\ufeff$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+. ${q(join(root, "panel", "log-file.ps1"))}
+$writer = New-Object IO.FileStream(${q(log)}, [IO.FileMode]::Append, [IO.FileAccess]::Write, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+try { $null = [IO.File]::ReadAllText(${q(log)}); 'обычное чтение прошло' } catch { 'обычное чтение: занят' }
+ConvertTo-Json -Compress @((Read-SharedText ${q(log)}), (Read-SharedText ${q(log)} ${from}), (Read-SharedText ${q(log)} 1000))
+$writer.Dispose()
+try { $null = Read-SharedText ${q(join(dir, "no.log"))}; 'нет файла — молча' } catch { 'нет файла — исключение' }
+`, "utf8");
+  const printed = execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script], { encoding: "utf8", env: windowsPowerShellEnv(process.env), windowsHide: true }).trim().split(/\r?\n/);
+  assert.deepEqual([printed[0], JSON.parse(printed[1]), printed[2]], ["обычное чтение: занят", ["первая\nвторая\n", "вторая\n", ""], "нет файла — исключение"]);
+}));
+
 test("Node и PowerShell разом пишут в один журнал через ротацию — ни одна строка не потеряна и не затёрта", { skip: process.platform !== "win32" && "только Windows: PowerShell 5.1", timeout: 120_000 }, () => inTemp(async (dir) => {
   const file = join(dir, "launch.log");
   const go = join(dir, "go");

@@ -13,6 +13,7 @@
 # доставшийся другому процессу, не считается агентом.
 . (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
+. (Join-Path $PSScriptRoot 'helpers\ChildText.ps1')   # Wait-ChildText: ответ дочернего процесса
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')   # код супервизора: launch-all.ps1 и его модули
 $panelDir = Join-Path (Split-Path $PSScriptRoot -Parent) 'panel'
 Set-PanelLanguageOverride 'ru'
@@ -178,10 +179,9 @@ try {
         $launcher = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-Command', $jobScript) -WindowStyle Hidden -PassThru
         $foreign = Start-FakeAgent   # чужая программа: не в задании агента
         $procs += $launcher; $procs += $foreign
-        $deadline = (Get-Date).AddSeconds(30)
-        while (-not (Test-Path -LiteralPath $childFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
         $jobChild = $null
-        if (Test-Path -LiteralPath $childFile) { $jobChild = Get-Process -Id ([int](Get-Content -LiteralPath $childFile -Raw).Trim()) -ErrorAction SilentlyContinue }
+        $childId = Wait-ChildText $childFile
+        if ($childId) { $jobChild = Get-Process -Id ([int]$childId) -ErrorAction SilentlyContinue }
         if ($jobChild) { $procs += $jobChild }
         Import-AgentJobTypes
         $members = [LiverAgentJob]::MembersOf($launcher.Id)
@@ -216,9 +216,7 @@ $main.WaitForExit(); [IO.File]::WriteAllText(LEFT, 'x')
 '@.Replace('JOBS', (& $q (Join-Path $panelDir 'agent-job.ps1'))).Replace('MAIN', (& $q $mainScript)).Replace('LEFT', (& $q $leftFile)))
         $launcher = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $launcherScript), '-AgentId', 'a') -WindowStyle Hidden -PassThru
         $procs += $launcher
-        $deadline = (Get-Date).AddSeconds(60)
-        while (-not (Test-Path -LiteralPath $idsFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
-        $main, $child, $panel = @([IO.File]::ReadAllText($idsFile) -split ' ' | ForEach-Object { Get-Process -Id ([int]$_) -ErrorAction SilentlyContinue })
+        $main, $child, $panel = @((Wait-ChildText $idsFile 60) -split ' ' | ForEach-Object { Get-Process -Id ([int]$_) -ErrorAction SilentlyContinue })
         $procs += @($main, $child, $panel | Where-Object { $_ })
         Assert-True 'задание процесса агента — задание его лаунчера' ((Get-AgentJobOwner $main.Id (Get-ProcessSnapshotWithoutWmi).ById).Launcher -eq $launcher.Id)
         $null = Stop-AgentTrees @([pscustomobject]@{ Root = $main.Id; Marker = '' })
@@ -278,10 +276,9 @@ $main.WaitForExit(); [IO.File]::WriteAllText(LEFT, 'x')
         $childFile = Join-Path $script:treeDir ($Name + '.child')
         $command = '$c = Start-Process -FilePath powershell.exe -ArgumentList ''-NoProfile'',''-Command'',''Start-Sleep -Seconds 120'' -WindowStyle Hidden -PassThru; [IO.File]::WriteAllText(''{0}'', [string]$c.Id); Start-Sleep -Seconds 120' -f $childFile
         $parent = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-Command', $command) -WindowStyle Hidden -PassThru
-        $deadline = (Get-Date).AddSeconds(20)
-        while (-not (Test-Path -LiteralPath $childFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
         $child = $null
-        if (Test-Path -LiteralPath $childFile) { $child = Get-Process -Id ([int](Get-Content -LiteralPath $childFile -Raw).Trim()) -ErrorAction SilentlyContinue }
+        $childId = Wait-ChildText $childFile 20
+        if ($childId) { $child = Get-Process -Id ([int]$childId) -ErrorAction SilentlyContinue }
         return [pscustomobject]@{ Parent = $parent; Child = $child }
     }
     try {

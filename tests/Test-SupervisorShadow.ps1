@@ -3,6 +3,7 @@
 # супервизором, счётчики runtime\shadow.json и выключатель. Решатель здесь — подставной скрипт Node
 # (зависший, упавший, отвечающий пустым); настоящий на золотых наборах — tests\Test-SupervisorParity.ps1.
 . (Join-Path $PSScriptRoot 'helpers\StrictCommands.ps1')
+. (Join-Path $PSScriptRoot 'helpers\ChildText.ps1')   # Wait-ChildText: ответ дочернего процесса
 . (Join-Path $PSScriptRoot 'helpers\TestTemp.ps1')
 . (Join-Path $PSScriptRoot 'helpers\SupervisorSource.ps1')
 . (Join-Path $PSScriptRoot 'helpers\ShadowAnswer.ps1')
@@ -246,8 +247,7 @@ Start-Sleep -Seconds 120
     [IO.File]::WriteAllText($parentScript, $parentCode, (New-Object Text.UTF8Encoding $true))
     $parent = Start-ScrubbedProcess 'powershell.exe' ('-NoProfile -ExecutionPolicy Bypass -File {0} {1} {2}' -f @($parentScript, (Join-Path $PSScriptRoot 'helpers'), $pidFile | ForEach-Object { ConvertTo-CommandLineArgument $_ })) -NoWindow
     try {
-        for ($i = 0; $i -lt 600 -and -not (Test-Path -LiteralPath $pidFile); $i++) { Start-Sleep -Milliseconds 100 }
-        $orphanId = [int][IO.File]::ReadAllText($pidFile)
+        $orphanId = [int](Wait-ChildText $pidFile 60)
         Start-Sleep -Milliseconds 1000
         Assert-Equal 'настоящий решатель работает' ([bool](Get-Process -Id $orphanId -ErrorAction SilentlyContinue)) $true
     }

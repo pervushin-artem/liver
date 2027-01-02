@@ -220,7 +220,7 @@ try {
     Assert-True 'в уведомлении — попытка 1/3' ($notice -like '*поднимаю (попытка 1/3)*') $notice
     $notice = Invoke-WatchAt (New-PanelRow 4242 'online') 2
     Assert-True 'ожил — «упал в 03:23 и поднят в 03:25»' ($notice -like '*упал в 03:23 и поднят в 03:25*') $notice
-    $log = [IO.File]::ReadAllText((Join-Path $runtime 'supervisor.log'))
+    $log = Read-SharedText (Join-Path $runtime 'supervisor.log')
     Assert-True 'оба события — в журнале супервизора' ($log -like '*поднимаю (попытка 1/3)*' -and $log -like '*поднят в 03:25*') $log
 
     # Живая копия или держатель замка — второй экземпляр не поднимаем.

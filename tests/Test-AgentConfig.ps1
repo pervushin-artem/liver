@@ -520,7 +520,7 @@ $claudeBots = @(
         $null = $null | & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'agents\claude\launch.ps1') -AgentId 'alpha-dev' 2>&1
     }
     finally { $env:PATH = $savedPath; $ErrorActionPreference = $savedPreference; [IO.File]::WriteAllText((Get-AgentConsoleConfigPath), $registryText, $utf8) }
-    $effortText = $utf8.GetString([IO.File]::ReadAllBytes((Join-Path $dry.StateDir 'launch.log')))
+    $effortText = Read-SharedText (Join-Path $dry.StateDir 'launch.log')
     $rejectedAt = $effortText.LastIndexOf('claude отверг --effort max')
     Assert-True 'отказ записан в launch.log' ($rejectedAt -ge 0)
     Assert-True 'второй запуск — без флага, и claude поднялся' ($effortText.IndexOf('stub-no-effort', [Math]::Max(0, $rejectedAt)) -gt $rejectedAt -and $effortText -match 'claude exited with code 0')
@@ -585,7 +585,7 @@ $claudeBots = @(
         $savedPreference = $ErrorActionPreference
         try { $ErrorActionPreference = 'Continue'; $null = $null | & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repoRoot 'agents\claude\launch.ps1') -AgentId 'alpha-dev' 2>&1 }
         finally { $ErrorActionPreference = $savedPreference }
-        $logText = $utf8.GetString([IO.File]::ReadAllBytes((Join-Path $dry.StateDir 'launch.log')))
+        $logText = Read-SharedText (Join-Path $dry.StateDir 'launch.log')
         Assert-True 'per-chat: без токена роутер не поднимается и это видно в launch.log' ($logText -match 'роутер чатов завершился с кодом 1')
         Assert-True 'per-chat: общая сессия отложена в session.shared.id' ((-not (Test-Path -LiteralPath $sessionIdFile)) -and ([IO.File]::ReadAllText($sharedIdFile).Trim() -eq '11111111-2222-3333-4444-555555555555'))
         Assert-True 'per-chat: спецификация записана при настоящем запуске' (Test-Path -LiteralPath $perChatDry.SpecFile)

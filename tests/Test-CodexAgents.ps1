@@ -207,7 +207,7 @@ try {
     Write-Config $two
     $null = $null | & powershell -NoProfile -ExecutionPolicy Bypass -File $launcher -AgentId 'alpha-cx' -DryRun
     Assert-True 'изолировать нечем — агент не поднимается' ($LASTEXITCODE -ne 0)
-    $logText = [IO.File]::ReadAllText((Join-Path (Get-CodexAgentStateDir 'alpha-cx') 'launch.log'))
+    $logText = Read-SharedText (Join-Path (Get-CodexAgentStateDir 'alpha-cx') 'launch.log')
     Assert-True 'причина отказа — в launch.log' ($logText -match 'Изоляция проекта невозможна')
     $two.agents[0].allowNoIsolation = $true
     Write-Config $two
@@ -267,7 +267,7 @@ try {
     & node $enroll
     $null = $null | & powershell -NoProfile -ExecutionPolicy Bypass -File $launcher -AgentId 'alpha-cx' -DryRun
     Assert-True 'при 2FA неодобренный список агента Codex — лаунчер его не поднимает' ($LASTEXITCODE -ne 0)
-    $refusal = [IO.File]::ReadAllText((Join-Path (Get-CodexAgentStateDir 'alpha-cx') 'launch.log'))
+    $refusal = Read-SharedText (Join-Path (Get-CodexAgentStateDir 'alpha-cx') 'launch.log')
     Assert-True 'причина — доступ не одобрен (вид codex-registry)' ($refusal -match 'не одобрен' -and $refusal -match 'codex-registry:alpha-cx')
     Remove-Item -LiteralPath (Join-Path (Get-AgentConsoleHome) 'security') -Recurse -Force
 
