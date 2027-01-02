@@ -437,7 +437,7 @@ const JS_ALLOWED = [
 ];
 // Имена движков — из таблицы: новый движок попадает в проверку сам.
 const ENGINE_NAMES = ENGINES.map((id) => id.replace(/[^a-z0-9-]/g, "")).join("|");
-const JS_RE = new RegExp(`\\b(engine|kind)\\b\\s*[!=]==\\s*["'](${ENGINE_NAMES})["']|["'](${ENGINE_NAMES})["']\\s*[!=]==\\s*[\\w.?]*\\b(engine|kind)\\b`);
+const JS_RE = new RegExp(`\\b(engine|engineId|kind)\\b\\s*[!=]==\\s*["'](${ENGINE_NAMES})["']|["'](${ENGINE_NAMES})["']\\s*[!=]==\\s*[\\w.?]*\\b(engine|engineId|kind)\\b`);
 
 const PS_ALLOWED = [
   { file: "agents/claude/launch.ps1", text: "$agent.Engine -ne 'claude'", why: "лаунчер Claude проверяет, что агент — его" },
@@ -466,7 +466,7 @@ test("нет сравнений с именем движка мимо табли
   assert.ok(files.includes("web-panel/server.mjs") && files.includes("web-panel/public/app.js"));
   // Негатив-контроль: каждое имя из таблицы ловится, не только первые два.
   for (const id of ENGINES) {
-    assert.ok(JS_RE.test(`if (agent.engine === "${id}")`) && JS_RE.test(`"${id}" !== kind`), id);
+    assert.ok(JS_RE.test(`if (agent.engine === "${id}")`) && JS_RE.test(`"${id}" !== kind`) && JS_RE.test(`engineId === "${id}"`), id);
     assert.ok(PS_RE.test(`if ($agent.Engine -eq '${id}')`), id);
   }
   assert.ok(LIST_RE.test(`const all = [${ENGINES.map((id) => `"${id}"`).join(", ")}];`));

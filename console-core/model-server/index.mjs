@@ -155,6 +155,9 @@ export function readConfig(env = process.env) {
   return config;
 }
 
+/** Модель движка — в облаке, через шлюз с ключом поставщика и согласием на каждого агента (modelSource таблицы). */
+export const cloudEngine = (id) => knownEngine(id)?.modelSource === "api";
+
 /**
  * Включена ли модель агента на его движке — чтобы не запускать молча агента, который ответит
  * «работать не могу» (предупреждение «Запустить» у обеих служб; супервизор Windows спрашивает
@@ -167,7 +170,7 @@ export function agentModelOn(engine, agentId, env = process.env) {
   if (caps?.modelServer !== true) return true;
   const raw = readJsonOrDefault(configFile(env), undefined);
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
-  if (caps.modelSource === "api") return raw.deepseek?.enabled === true && Object.hasOwn(raw.deepseek.consents ?? {}, String(agentId));
+  if (cloudEngine(engine)) return raw.deepseek?.enabled === true && Object.hasOwn(raw.deepseek.consents ?? {}, String(agentId));
   return raw.enabled === true;
 }
 

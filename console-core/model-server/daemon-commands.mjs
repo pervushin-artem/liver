@@ -2,7 +2,7 @@
 // DeepSeek, спросить модель агента (status, reload и stop — у корня, daemon.mjs).
 import { isValidId } from "../ids.mjs";
 import { probeGateway } from "./daemon-probe.mjs";
-import { GATEWAY_ENGINES, ModelServerError } from "./index.mjs";
+import { GATEWAY_ENGINES, ModelServerError, cloudEngine } from "./index.mjs";
 
 /** Агент из тела команды и движок (не назван — local); чужое — отказ. */
 function targetOf(body, named = "local") {
@@ -20,7 +20,7 @@ export function createCommands(daemon) {
   return {
     "issue-key": async (body) => {
       const { agent, engineId } = targetOf(body, body?.engine);
-      if (engineId === "deepseek") {
+      if (cloudEngine(engineId)) {
         // Настройка — с диска (согласие могли дать только что, а reload ещё не пришёл);
         // config.deepseek описывает открытый шлюз (модель, адрес) и здесь не меняется.
         const settings = deepseek();
@@ -51,8 +51,9 @@ export function createCommands(daemon) {
     // словаря: канал управления не передаёт модели чужой текст. Один вопрос за раз.
     probe: async (body) => {
       const { agent, engineId } = targetOf(body, body?.engine ?? undefined);
-      const target = engineId === "deepseek" ? gateways.cloud : daemon.config.enabled === true ? gateways.local : null;
-      if (!target) throw new ModelServerError(engineId === "deepseek" ? "deepseek_disabled" : "local_disabled");
+      const inCloud = cloudEngine(engineId);
+      const target = inCloud ? gateways.cloud : daemon.config.enabled === true ? gateways.local : null;
+      if (!target) throw new ModelServerError(inCloud ? "deepseek_disabled" : "local_disabled");
       if (probing) throw new ModelServerError("probe_busy");
       probing = true;
       try {

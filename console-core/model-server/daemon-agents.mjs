@@ -5,7 +5,7 @@ import { basename } from "node:path";
 import { readJsonState, writeFileAtomic } from "../fsutil.mjs";
 import { isValidId } from "../ids.mjs";
 import { gatewayKeyDigest, newGatewayKey } from "../model-gateway/index.mjs";
-import { GATEWAY_ENGINES, ModelServerError, agentsFile } from "./index.mjs";
+import { GATEWAY_ENGINES, ModelServerError, agentsFile, cloudEngine } from "./index.mjs";
 
 /** Список из файла: чужое и битое отброшено; прежний вид записи — строка, это local. */
 export function parseAgents(data) {
@@ -49,7 +49,7 @@ export function createAgentList({ env, log, deepseek }) {
     /** Отпечатки для шлюза движка. Агент на DeepSeek без согласия владельца на него (снято,
      *  правлено руками) ключом не входит. */
     forGateway(engineId) {
-      const consents = engineId === "deepseek" ? deepseek()?.consents ?? {} : null;
+      const consents = cloudEngine(engineId) ? deepseek()?.consents ?? {} : null;
       return Object.fromEntries(Object.entries(agents)
         .filter(([id, v]) => v.engine === engineId && (!consents || Object.hasOwn(consents, id)))
         .map(([id, v]) => [id, { sha256: v.sha256 }]));
