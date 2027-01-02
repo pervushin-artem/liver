@@ -7,8 +7,6 @@
 // Liver.app сначала возвращает прежнюю версию, если прошлое обновление оборвалось
 // (console-core/update-journal.mjs); на Windows и Linux это делают запуск при входе в систему и сама
 // программа (desktop/start.mjs).
-// Здесь же — найти и закрыть запущенную программу этой папки (closeDesktopApp): её файлы
-// заняты, пока она работает, а обновление и переезд кода их заменяют или переносят.
 //
 //   node install/install-desktop.mjs          поставить или обновить
 //   node install/install-desktop.mjs --plan   показать, что будет сделано
@@ -16,20 +14,19 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { desktopDir as userDesktop } from "../console-core/paths.mjs";
 import { bundledNode } from "../console-core/platform/bundled.mjs";
-import { electronBinary, launcherKind, macBundleInfo, runsExecutable, windowNeedsAppArmor } from "../console-core/platform/desktop.mjs";
-import { desktopFolder, listElectronProcesses, listShellPids } from "../console-core/platform/desktop-processes.mjs";
+import { electronBinary, launcherKind, macBundleInfo, windowNeedsAppArmor } from "../console-core/platform/desktop.mjs";
+import { desktopFolder } from "../console-core/platform/desktop-processes.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs"; // и не искать программы в текущей папке
 import { sandboxFix } from "../console-core/platform/linux-sandbox.mjs";
 import { xdgUserDirs } from "../console-core/platform/paths.mjs";
 import { npmCommand } from "../console-core/platform/programs.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
 import { writeFileDurable } from "../console-core/disk-flush.mjs";
-import { forgetWindowRun } from "../console-core/window-mark.mjs";
 import { ensureWindowShell } from "../console-core/window-shell.mjs";
 import { FALLBACK, availableLanguages, panelTranslator, translator } from "../console-core/i18n.mjs";
 
@@ -68,31 +65,6 @@ export function launcherPlan({ repo = REPO, platform = process.platform, home = 
     kind, path: join(home, ".local", "share", "applications", "liver.desktop"), desktopPath: join(desktopDir, "liver.desktop"),
     content: ["[Desktop Entry]", "Type=Application", "Name=Liver", `Comment=${translator(FALLBACK)("install.desktop.comment")}`, ...comments, `Exec=${q(electron)} ${q(appDir)}`, `Icon=${join(appDir, "icon.png")}`, "Terminal=false", "Categories=Utility;", ""].join("\n"),
   };
-}
-
-/** pid запущенной программы Liver этой папки — Electron и своей оболочки, без вспомогательных процессов macOS. */
-export function desktopAppPids({ appDir = join(REPO, "desktop"), platform = process.platform, list = listElectronProcesses } = {}) {
-  const exe = resolve(electronBinary(appDir, platform));
-  const running = list(platform);
-  const electron = running.filter((p) => p.pid > 0 && p.pid !== process.pid && runsExecutable(p.command, exe, platform)).map((p) => p.pid);
-  return [...electron, ...listShellPids(dirname(resolve(appDir)), { platform, list: () => running })];
-}
-
-/**
- * Закрыть программу Liver этой папки. Агенты, служба и сервер панели — отдельные процессы
- * и работают дальше. {closed} — какие процессы были открыты, {left} — какие не закрылись
- * (пусто — программа закрыта).
- */
-export async function closeDesktopApp({ appDir = join(REPO, "desktop"), platform = process.platform, list = listElectronProcesses, kill = (pid) => process.kill(pid), log = () => {}, waitMs = 10_000, forget = forgetWindowRun } = {}) {
-  const closed = desktopAppPids({ appDir, platform, list });
-  if (!closed.length) return { closed, left: [] };
-  log(panelTranslator()("install.desktop.closing", { pids: closed.join(", ") }));
-  for (const pid of closed) { try { kill(pid); } catch { /* уже вышел */ } }
-  const deadline = Date.now() + waitMs;
-  let left = closed;
-  while ((left = desktopAppPids({ appDir, platform, list })).length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 250));
-  forget(closed.filter((pid) => !left.includes(pid)));
-  return { closed, left };
 }
 
 /** macOS: у поставленной раньше Liver.app этой папки — нынешний сценарий запуска (зовёт обновление). */

@@ -28,6 +28,10 @@ async function windowCard() {
   const first = await api("GET", "/api/window").catch(() => null); // не ответил — карточки нет
   if (!first || first.state === "unsupported") return null;
   const card = h("div", { class: "card", "data-card": "window" });
+  if (first.state === "headless") {
+    card.append(h("h2", {}, t("settings.window.title")), h("p", { class: "muted", "data-window": "headless" }, t("settings.window.headless")));
+    return card;
+  }
 
   /** Выбор действует со следующего открытия. Открываем сразу, если окно можно сменить и на странице нечего терять. */
   const choose = (on) => async (e) => {

@@ -16,7 +16,8 @@ import { refusalText, removeTasks } from "../console-core/elevation.mjs";
 import { panelTranslator } from "../console-core/i18n.mjs";
 import { elevationSupported, legacyAutostartLink } from "../console-core/platform/elevation.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
-import { closeDesktopApp, desktopFolder, electronBinary, launcherPlan } from "./install-desktop.mjs";
+import { closeDesktopApp } from "../console-core/desktop-app.mjs";
+import { desktopFolder, electronBinary, launcherPlan } from "./install-desktop.mjs";
 import { restoreDecisions, stopEverything } from "./move-to-liver.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");

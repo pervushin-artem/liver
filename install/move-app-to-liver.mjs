@@ -29,12 +29,12 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { updateProject, updateRegistry } from "../console-core/config.mjs";
+import { closeDesktopApp } from "../console-core/desktop-app.mjs";
 import { configPath, liverDataRoot, liverDataTarget } from "../console-core/paths.mjs";
 import { isPathWithin } from "../console-core/platform/paths.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs"; // и не искать программы в текущей папке
 import { powershellScripts } from "../console-core/platform/programs.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
-import { closeDesktopApp } from "./install-desktop.mjs";
 
 const REPO = resolve(fileURLToPath(new URL("..", import.meta.url)));
 

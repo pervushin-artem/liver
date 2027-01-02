@@ -54,6 +54,7 @@
   "update.recovery_busy": "Liver is being updated right now. Wait a few minutes and open it again.",
   "update.recovery_working": "Liver is finishing an update and will open by itself. This usually takes less than a minute.",
   "update.recovered": "The Liver update was interrupted halfway (for example, the computer was turned off). The previous version {current} is back and nothing was lost. You can update again.",
+  "update.reverted": "The new Liver version {tag} did not work: after the update the panel or the agent service did not start, or stopped right away. The previous version {current} is back, your settings and chats are safe. The panel will not install this version by itself again; update with the button once a fix is out.",
   "update.recovered_kept": "The Liver update was interrupted and the previous version {current} is back. The program files you had changed are saved in {dir}.",
   "update.libs_left": "The Liver update was interrupted. Version {current} is back, but another program is holding some of its libraries, so Codex agents or the Liver window may not work properly. Stop the Codex agents, close Liver and open it again: it will restore the libraries by itself.",
   "update.problem": "Update did not finish",

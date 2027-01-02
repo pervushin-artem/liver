@@ -22,7 +22,9 @@
 //      перед этим закрывают (файлы заняты). Встало — окно откроет restart.mjs, не встало —
 //      applyUpdate, и причину человек увидит в нём (noteProblem). Новая программа пробуется запуском;
 //   7. самопроверка нового кода отдельным процессом; прошла — запись удаляется, не прошла — откат
-//      на прежнюю правку (update-restore.mjs), обновление считается несостоявшимся.
+//      на прежнюю правку (update-restore.mjs), обновление считается несостоявшимся. Панель, которая после
+//      этого перезапустится (trial), ещё и испытывает версию: не подтвердила, что работает, — вернётся прежняя
+//      (update-trial.mjs).
 //
 // Мелкие обновления и версии (номера x.yyyy — console-core/version.mjs): мелкое обновление — шаг внутри своего старшего номера
 // (1.3052 → 1.3060), его панель ставит по настройке автообновления и потом говорит, что
@@ -39,10 +41,12 @@ import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { closeDesktopApp, electronBinary, refreshLauncher } from "../install/install-desktop.mjs";
+import { electronBinary, refreshLauncher } from "../install/install-desktop.mjs";
+import { readFleetStatus } from "./agent-status.mjs";
+import { closeDesktopApp } from "./desktop-app.mjs";
 import { flushDir, flushPaths, flushTree } from "./disk-flush.mjs";
 import { retryTransient } from "./fsutil.mjs";
-import { readLanguage, TextError, translator } from "./i18n.mjs";
+import { readHeadless, readLanguage, TextError, translator } from "./i18n.mjs";
 import { consoleHome } from "./paths.mjs";
 import { currentVersion as versionOf, describeArgs, versionFromDescribeText } from "./code-version.mjs";
 import { gitProxyEnv, gitReason, gitRunner, isNetworkError } from "./git-exec.mjs";
@@ -50,6 +54,7 @@ import { closeUpdateRecord, leaveUpdateDir, libsDir, newUpdateId, noteProblem, o
 import { exportTree, lockIn, stageLibs, swapLibs } from "./update-libs.mjs";
 import { openProgram, recoverUpdate, waitFor } from "./update-recover.mjs";
 import { GIT_TO_DISK, changedPaths, restoreCommand, restorePrevious } from "./update-restore.mjs";
+import { beginTrial } from "./update-trial.mjs";
 import { compareVersions, encodeVersion, formatVersion, isSmallStep, parseVersion, SEMVER_TAG, versionFile } from "./version.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 import { consoleHostSupported } from "./platform/consoles.mjs";
@@ -350,7 +355,8 @@ function npmReason(error) {
  * TextError с понятной причиной. При любом сбое возвращаются и код, и библиотеки, а «вернулись»
  * говорится, только когда это проверено. Одно обновление на папку программы: замок общий с
  * восстановлением после обрыва, и прошлое оборванное сначала возвращается. Окно Liver закрыли, а
- * версия не встала — окно открывается снова.
+ * версия не встала — окно открывается снова. trial — вызвавший сейчас перезапустит панель: новая версия должна
+ * подтвердить, что работает (update-trial.mjs).
  */
 export async function applyUpdate(target, options = {}) {
   const { env = process.env, root = REPO_ROOT, git = defaultGit(root), openDesktop = () => openProgram(root) } = options;
@@ -366,7 +372,6 @@ export async function applyUpdate(target, options = {}) {
   let failure = null;
   try {
     try { await recoverUpdate(root, { git }); } catch (error) { throw new TextError("update.recovery_failed", { error: gitReason(error) }); }
-    sweepUpdateDir(root); // остаток обновления, которое оборвалось до записи, — место на диске
     const done = await applyLocked(asked, { ...options, env, root, git, state });
     settleProblem(consoleHome(env));
     return done;
@@ -392,6 +397,7 @@ async function applyLocked(asked, {
   closeDesktop = () => defaultCloseDesktop(root),
   checkDesktop = () => defaultCheckDesktop(join(root, "desktop")),
   desktopInstalled = () => existsSync(electronBinary(join(root, "desktop"))),
+  trial = false,
   log = (line) => console.error(`update: ${line}`),
 }) {
   const isTag = SEMVER_TAG.test(asked);
@@ -428,11 +434,15 @@ async function applyLocked(asked, {
   try { await prepareParts(tag); }
   catch (error) { throw new TextError("update.parts_failed", { tag: shownTo, error: partsErrorText(error, env) }); }
   const id = newUpdateId();
+  // С этого места обновление идёт: прежнее испытание (замок наш — его никто не сторожит) и остаток обновления,
+  // которое оборвалось до записи, больше не нужны. Отказ выше испытания не отменяет.
+  rmSync(updatePaths(root).trial, { force: true });
+  sweepUpdateDir(root);
   openUpdateDir(root);
   const parts = [];
   for (const part of [
     { dir: "codex-bridge", installed: existsSync(join(root, "codex-bridge", "node_modules")), whenMissing: false },
-    { dir: "desktop", installed: desktopInstalled(), whenMissing: true },
+    { dir: "desktop", installed: desktopInstalled(), whenMissing: !readHeadless(env) }, // на сервере без экрана окна нет
   ]) {
     const lock = await lockIn(git, tag, part.dir);
     const needed = part.installed ? lock !== (await lockIn(git, head, part.dir)) : part.whenMissing;
@@ -455,7 +465,7 @@ async function applyLocked(asked, {
   // Восстановление словаря не читает: его слова — здесь, на языке панели.
   const t = translator(readLanguage(env));
   const texts = { failed: t("update.recovery_failed", { error: "{error}" }), busy: t("update.recovery_busy"), working: t("update.recovery_working"), access: t("update.no_access") };
-  const record = { id, from: head, to: tag, current: shown.current, branch, parts, existed, home, texts };
+  const record = { id, from: head, to: tag, current: shown.current, target: shownTo, branch, parts, existed, home, service: readFleetStatus(env).supervisor?.pid ?? null, texts };
   // Несохранённых правок нет (проверено выше), поэтому возврат чужого не стирает.
   async function rollBack(doneKey, params = {}) {
     try {
@@ -488,7 +498,7 @@ async function applyLocked(asked, {
     }
     await selfCheck();
     await flushPaths(root, changed.keys());
-    closeUpdateRecord(root);
+    if (trial) beginTrial(root); else closeUpdateRecord(root);
   } catch (error) {
     state.windowClosed ||= error.closed === true;
     // Переход мог оборваться на середине (на Windows — занятый файл).
@@ -530,7 +540,7 @@ export async function defaultPrepareParts(tag, { env = process.env, git, ensure,
   // Программа своей оболочки окна — рядом с нынешней, в папку своего номера. Обновление она не держит ничем:
   // Liver открывается и прежним окном, а не вышло сейчас — поставит запуск панели. Движок страниц Windows
   // (engine) обновление не ставит и не ждёт: он тоже за запуском панели.
-  if (table?.shell) {
+  if (table?.shell && !readHeadless(env)) {
     try {
       const runShell = ensureShell ?? (await import("./window-shell.mjs")).ensureWindowShell;
       await runShell({ parts: table, env, engine: null, signal: AbortSignal.timeout(SHELL_BUDGET_MS) });

@@ -5,6 +5,10 @@
 // Запускается web-panel/open.mjs --no-browser: он поднимает веб-панель и службу агентов
 // отдельными процессами и выходит, поэтому система не должна снимать их вместе с ним
 // (KillMode=process, AbandonProcessGroup).
+//
+// Сервер без экрана (readHeadless): файл и имя службы те же — двух запускающих не бывает, — а держит панель
+// web-panel/serve.mjs, пока служба работает: остановка, перезапуск и журнал — средствами systemd. Служба —
+// пользователя, а не системная: агенты и так работают от него, и root в их запуске не участвует.
 
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
@@ -14,10 +18,14 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { writeFileAtomic } from "../fsutil.mjs";
+import { readHeadless } from "../i18n.mjs";
 import "./exec-search.mjs"; // не искать программы в текущей папке
 
 const run = promisify(execFile);
 const OPEN_SCRIPT = fileURLToPath(new URL("../../web-panel/open.mjs", import.meta.url));
+const SERVE_SCRIPT = fileURLToPath(new URL("../../web-panel/serve.mjs", import.meta.url));
+/** Остановка ждёт, пока агенты сохранят историю (web-panel/server-lifecycle.mjs — до трёх минут). */
+const SERVE_STOP_S = 200;
 // По этой строке узнаётся свой файл: чужой с тем же именем не трогаем.
 const MARK = "Создано панелью агентов: install/autostart.mjs";
 export const UNIT = "liver-panel.service";
@@ -48,25 +56,33 @@ function plain(value) {
 const unitQuote = (value) => `"${plain(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%")}"`;
 const xml = (value) => plain(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
+const unitFile = (service, { command, vars }) => [
+  `# ${MARK}`,
+  "[Unit]",
+  "Description=Liver agent panel",
+  "",
+  "[Service]",
+  ...service,
+  "KillMode=process",
+  ...Object.entries(vars).map(([name, value]) => `Environment=${unitQuote(`${name}=${value}`)}`),
+  `ExecStart=:${command.map(unitQuote).join(" ")}`,
+  "",
+  "[Install]",
+  "WantedBy=default.target",
+  "",
+].join("\n");
+
 /** Файл службы systemd. «:» перед командой отключает подстановку $ПЕРЕМЕННЫХ в путях. */
-export function systemdUnit({ node, script = OPEN_SCRIPT, vars = {} }) {
-  return [
-    `# ${MARK}`,
-    "[Unit]",
-    "Description=Liver agent panel",
-    "",
-    "[Service]",
-    "Type=oneshot",
-    "RemainAfterExit=yes",
-    "KillMode=process",
-    ...Object.entries(vars).map(([name, value]) => `Environment=${unitQuote(`${name}=${value}`)}`),
-    `ExecStart=:${[node, script, "--no-browser"].map(unitQuote).join(" ")}`,
-    "",
-    "[Install]",
-    "WantedBy=default.target",
-    "",
-  ].join("\n");
-}
+export const systemdUnit = ({ node, script = OPEN_SCRIPT, vars = {} }) => unitFile(["Type=oneshot", "RemainAfterExit=yes"], { command: [node, script, "--no-browser"], vars });
+
+/**
+ * Файл службы для сервера без экрана. Код 0 — панель остановил человек: снова не поднимать. Сбой самого
+ * serve.mjs и нехватка памяти у одного агента остальных не трогают (KillMode=process, OOMPolicy). Без LANG
+ * консоли агентов показали бы вместо русских букв прочерки.
+ */
+export const serverUnit = ({ node, script = SERVE_SCRIPT, vars = {} }) => unitFile([
+  "Type=exec", "Restart=on-failure", "RestartSec=10", "OOMPolicy=continue", `TimeoutStopSec=${SERVE_STOP_S}`, "ExecReload=/bin/kill -HUP $MAINPID",
+], { command: [node, script], vars: { LANG: "C.UTF-8", ...vars } });
 
 /** Файл LaunchAgent. */
 export function launchAgentPlist({ node, script = OPEN_SCRIPT, vars = {} }) {
@@ -117,11 +133,11 @@ const systemctl = (...args) => run("systemctl", ["--user", ...args], { windowsHi
 
 /** Включить. Панель сейчас не запускается — только при следующем входе в систему. */
 export async function enableAutostart({ node = process.execPath, uid = process.getuid?.(), control = systemctl, ...options } = {}) {
-  const { platform = process.platform, env = process.env } = options;
+  const { platform = process.platform, env = process.env, headless = readHeadless(env) } = options;
   const file = autostartFile(options);
   if (uid === 0) throw new Error("не запускайте от root: агенты получили бы права администратора");
   refuseForeign(options);
-  const make = platform === "darwin" ? launchAgentPlist : systemdUnit;
+  const make = platform === "darwin" ? launchAgentPlist : headless ? serverUnit : systemdUnit;
   const text = make({ node, vars: autostartEnv(env) }); // до записи: негодный путь — отказ
   mkdirSync(dirname(file), { recursive: true });
   const before = existsSync(file) ? readFileSync(file, "utf8") : null;

@@ -18,11 +18,12 @@ export const LIBS_LEFT = 3;
 /** Сколько запуск панели ждёт чужого обновления: окно Liver ждёт ссылку минуту (desktop/panel-link.mjs). */
 const WAIT_MS = 30_000;
 
+const resumeFile = (root) => join(root, ".liver-update", "resume.mjs");
 const recordFile = (root) => join(root, ".liver-update", "update.json");
 
 /** Есть незаконченное обновление — путь к resume.mjs, иначе null. */
 export function pendingUpdate(root) {
-  const resume = join(root, ".liver-update", "resume.mjs");
+  const resume = resumeFile(root);
   return existsSync(recordFile(root)) && existsSync(resume) ? resume : null;
 }
 
@@ -41,12 +42,22 @@ export function nodePrograms(root) {
 }
 
 /**
+ * Поставленная версия ещё не подтвердила, что работает, а её сторож мог пропасть вместе с питанием — запустить
+ * его снова (console-core/update-trial.mjs). Сторож жив — лишний увидит замок и выйдет.
+ */
+export function watchTrialAgain(root) {
+  if (!existsSync(join(root, ".liver-update", "trial.json")) || !existsSync(resumeFile(root))) return;
+  spawn(process.execPath, [resumeFile(root), "--trial"], { cwd: homedir(), detached: true, stdio: "ignore", windowsHide: true, env: resumeEnv() })
+    .on("error", () => { /* без сторожа версия всё равно подтверждает себя сама */ }).unref();
+}
+
+/**
  * Перед запуском панели. running() — отвечает ли уже её сервер: тогда человек попадает в работающую
  * панель сразу, а восстановление пробует рядом. → null — запускать панель дальше; число — выйти с ним.
  */
 export async function openGate({ root, argv = process.argv, running }) {
   const resume = argv.includes(RESUMED_ARG) ? null : pendingUpdate(root);
-  if (!resume) return null;
+  if (!resume) { watchTrialAgain(root); return null; }
   const options = { cwd: homedir(), windowsHide: true, env: resumeEnv() };
   // Не загрузилось — файлы от двух версий: узнать нельзя, значит, восстанавливать.
   if (await running().catch(() => false)) {

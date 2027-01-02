@@ -1,8 +1,6 @@
 // Второй фактор и сверка доступа в веб-панели: режим изменения доступа по коду, указания
 // агенту под кодом, включение 2FA из панели (QR), сводка списка доступа агента.
 
-import { createRequire } from "node:module";
-
 import { seenGroupsDirOf, unallowedSeenGroups } from "../console-core/seen-groups.mjs";
 import { accessRisks, accessWarnings, readAccess } from "../console-core/index.mjs";
 import { guardKindOf } from "../console-core/engines.mjs";
@@ -10,24 +8,8 @@ import {
   ENROLL_TTL_MS, ELEVATION_MS, accessStatus, approvalStore, beginEnrollment, confirmEnrollment, approvalTarget, codeProblem, isEnrolled, readTotpConfig, verifyCode,
 } from "../console-core/guard.mjs";
 import { messageOf, panelTranslator } from "../console-core/i18n.mjs";
+import { qrSvg } from "./qr.mjs";
 import { HttpError } from "./server-errors.mjs";
-
-// QR-код ссылки otpauth для приложения-аутентификатора — готовым SVG с сервера.
-// Кодировщик — web-panel/vendor (MIT); в браузер сторонний скрипт не попадает.
-const qrcode = createRequire(import.meta.url)("./vendor/qrcode-generator.cjs");
-function qrSvg(text) {
-  const qr = qrcode(0, "M");
-  qr.addData(text);
-  qr.make();
-  const count = qr.getModuleCount();
-  const quiet = 4;
-  let path = "";
-  for (let row = 0; row < count; row++) for (let col = 0; col < count; col++) {
-    if (qr.isDark(row, col)) path += `M${col + quiet} ${row + quiet}h1v1h-1z`;
-  }
-  const size = count + quiet * 2;
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges" role="img"><rect width="${size}" height="${size}" fill="#fff"/><path d="${path}" fill="#000"/></svg>`;
-}
 
 /** Вид агента для сверки доступа (console-core/guard.mjs) — по таблице движков: у агента
  *  Codex реестра свой список — access.json его каталога. */

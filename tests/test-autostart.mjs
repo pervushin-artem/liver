@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import {
-  LABEL, UNIT, autostartEnv, autostartFile, autostartStatus, disableAutostart, enableAutostart, launchAgentPlist, systemdUnit,
+  LABEL, UNIT, autostartEnv, autostartFile, autostartStatus, disableAutostart, enableAutostart, launchAgentPlist, serverUnit, systemdUnit,
 } from "../console-core/platform/autostart.mjs";
 
 const HARD = "/Папка с пробелом/100%/$HOME/\"q\"/a\\b/<&>";
@@ -36,6 +36,14 @@ test("особые знаки в путях не меняют смысл фай�
   }
 });
 
+test("сервер без экрана: та же служба, но панель держит serve.mjs — остановка, перезапуск и журнал у systemd", () => {
+  const unit = serverUnit({ node: "/usr/bin/node", script: HARD, vars: { PATH: "/bin" } });
+  assert.ok(unit.includes(`ExecStart=:"/usr/bin/node" "/Папка с пробелом/100%%/$HOME/\\\"q\\\"/a\\\\b/<&>"\n`), unit);
+  for (const line of ["Type=exec", "Restart=on-failure", "KillMode=process", "OOMPolicy=continue", "ExecReload=/bin/kill -HUP $MAINPID", 'Environment="LANG=C.UTF-8"']) assert.ok(unit.includes(`\n${line}\n`), line);
+  assert.ok(serverUnit({ node: "/n", vars: { LANG: "ru_RU.UTF-8" } }).includes('"LANG=ru_RU.UTF-8"'));
+  assert.throws(() => serverUnit({ node: "/n", script: "/x\nExecStartPre=/bin/evil" }), /управляющий знак/);
+});
+
 async function withHome(run) {
   const home = mkdtempSync(join(tmpdir(), "autostart-"));
   try { await run(home); } finally { removeTestDir(home); }
@@ -48,6 +56,10 @@ test("Linux: включить, повторить, выключить; сбой 
   const file = await enableAutostart(options);
   assert.equal(file, join(home, ".config", "systemd", "user", UNIT));
   assert.deepEqual([autostartStatus(options), calls], ["on", ["daemon-reload", `enable ${UNIT}`]], "включён, но сейчас не запускается");
+  await enableAutostart(options);
+  assert.match(readFileSync(file, "utf8"), /open\.mjs" "--no-browser"/);
+  await enableAutostart({ ...options, headless: true });
+  assert.match(readFileSync(file, "utf8"), /serve\.mjs"\n/, "служба одна: файл сменился, второго нет");
   await enableAutostart(options);
 
   const failing = { ...options, control: async () => { throw Object.assign(new Error("x"), { stderr: "нет systemd" }); } };
@@ -108,6 +120,8 @@ test("systemd принимает файл с трудными путями", { s
   };
   const unit = systemdUnit({ node: process.execPath, script, vars: { PATH: `${process.env.PATH}:/x y/100%` } });
   assert.ok(!check(unit).includes(UNIT), check(unit));
+  const server = serverUnit({ node: process.execPath, script, vars: { PATH: process.env.PATH } });
+  assert.ok(!check(server).includes(UNIT), check(server));
   assert.ok(check(unit.replace("Type=oneshot", "Type=нет-такого")).includes(UNIT), "негатив-контроль: ошибку в файле видно");
 }));
 

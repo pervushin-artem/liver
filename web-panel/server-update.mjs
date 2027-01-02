@@ -1,5 +1,6 @@
 // Обновление веб-панели (console-core/update.mjs): что известно о новой версии, установка
-// кнопкой и автообновлением под одним замком, перезапуск сервера отдельным процессом.
+// кнопкой и автообновлением под одним замком, перезапуск сервера отдельным процессом. После него
+// новая версия подтверждает, что работает (server-trial.mjs), иначе вернётся прежняя.
 
 import { compareVersions, currentVersion } from "../console-core/update.mjs";
 import { dismissProblems, readProblems } from "../console-core/update-journal.mjs";
@@ -93,7 +94,7 @@ export function createUpdate({ env, clock, tr }, { updater, restartAfterUpdate, 
       // Обновление само ставит части новой версии (update.mjs) — в ту же папку; идущую установку дожидаемся.
       await Promise.all(partJobs().map((part) => part.hold()));
       let result;
-      try { result = await updater.apply(String(target ?? ""), { env }); }
+      try { result = await updater.apply(String(target ?? ""), { env, trial: true }); }
       // Не встало — доставка частей повторяется, как прежде (если была запущена при старте).
       catch (error) { updating = false; for (const part of partJobs()) part.resume(); throw error; }
       forgetKnown();

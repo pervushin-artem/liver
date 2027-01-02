@@ -140,6 +140,16 @@ export function writeNewWindow(env, on) {
   writeFileAtomic(settingsPath(env), `${JSON.stringify({ ...readSettings(env), newWindow: on === true }, null, 2)}\n`);
 }
 
+// Сервер без экрана (тот же settings.json, поле headless; ставит install/install-server.mjs): окна Liver и его
+// частей нет, панель держит служба systemd (web-panel/serve.mjs), страница — через туннель SSH (docs/СЕРВЕР.md).
+export function readHeadless(env = process.env) {
+  return readSettings(env).headless === true;
+}
+
+export function writeHeadless(env, on) {
+  writeFileAtomic(settingsPath(env), `${JSON.stringify({ ...readSettings(env), headless: on === true }, null, 2)}\n`);
+}
+
 /** Переводчик языка панели; пока язык не выбран — английский. */
 export function panelTranslator(env = process.env) {
   return translator(readLanguage(env) ?? FALLBACK);

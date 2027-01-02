@@ -1,6 +1,6 @@
 // Метка «сервер панели остановлен нарочно». Её ставят: сервер по «Остановить» (reason "stop"),
 // переезд данных — install/move-to-liver.mjs и install/move-to-projects.mjs (reason "move", с
-// pid переезда). Её читают: сторож программы Liver (desktop/server-watch.mjs) — с меткой он
+// pid переезда). Её читают: сторож программы Liver (console-core/server-watch.mjs) — с меткой он
 // сервер не поднимает; open.mjs — во время переезда сервер не поднимает вовсе (иначе панель и
 // служба встали бы на прежних путях данных), а метку «stop» снимает: запуск значком — решение
 // владельца поднять панель снова. Метку «move» уважают и все, кто поднимает службу (moveHold):
@@ -189,7 +189,7 @@ export function clearStopMark(port, { dir, reason = null } = {}) {
 }
 
 /** Порт панели из её настроек (web-panel/settings.mjs, web-panel.json); настроек нет — null. */
-function panelPort(env = process.env) {
+export function panelPort(env = process.env) {
   try {
     const port = JSON.parse(readFileSync(join(consoleHome(env), "web-panel.json"), "utf8").replace(/^\uFEFF/, "")).port;
     return Number.isInteger(port) && port > 0 ? port : null;

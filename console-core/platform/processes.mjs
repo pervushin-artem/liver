@@ -252,7 +252,7 @@ export function treeTotalsIn(index, roots, size) {
 }
 
 /** Строки `ps … -o pid= -o ppid= -o args=` → [{pid, ppid, name, command}]; имя — первое слово команды без пути. */
-function psArgsRows(text) {
+export function psArgsRows(text) {
   const rows = [];
   for (const line of String(text).split("\n")) {
     const m = /^\s*(\d+)\s+(\d+)\s+(\S.*?)\s*$/.exec(line);

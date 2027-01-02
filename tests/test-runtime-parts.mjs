@@ -102,7 +102,7 @@ test("таблица установщика: каждая часть доста�
   const pinned = { node: "22.23.1", git: "2.56.1", bun: "1.4.5", tmux: "3.8a", cliclick: "5.1" };
   const update = readFileSync(new URL("../console-core/update.mjs", import.meta.url), "utf8");
   assert.match(update, /if \(table\?\.ffmpeg\)/, "обновление доставляет ffmpeg");
-  assert.match(update, /if \(table\?\.shell\)/, "обновление доставляет программу окна (движок — console-core/window-shell.mjs)");
+  assert.match(update, /if \(table\?\.shell && !readHeadless\(env\)\)/, "обновление доставляет программу окна (движок — console-core/window-shell.mjs); серверу без экрана она не нужна");
   for (const [name, part] of Object.entries(table)) {
     if (delivered.has(name)) continue;
     assert.equal(part.version, pinned[name], `${name}: новая версия или новая часть — научите prepareParts доставлять её поставленным раньше`);

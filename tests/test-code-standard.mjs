@@ -101,7 +101,7 @@ export function importsOf(file, src) {
 // Отступления от направлений: каждое — общий код, который лежит не в своём слое. Чинится
 // переносом модуля в ядро (или в свой слой), после чего запись отсюда удаляется.
 const LAYER_EXCEPTIONS = [
-  { from: "console-core/update.mjs", to: "install/install-desktop.mjs", why: "поиск и закрытие программы Liver лежат в установщике; их место — ядро" },
+  { from: "console-core/update.mjs", to: "install/install-desktop.mjs", why: "значок программы Liver пишет установщик; его место — ядро" },
   { from: "claude-router/router.mjs", to: "codex-bridge/bridge-log.mjs", why: "журнал моста — общий код в мосте Codex; его место — ядро" },
   { from: "claude-router/router.mjs", to: "codex-bridge/bridge-instance-lease.mjs", why: "замок экземпляра моста — общий код в мосте Codex; его место — ядро" },
   { from: "claude-router/router-queue.mjs", to: "codex-bridge/voice-transcriber.mjs", why: "распознавание голоса — общий код в мосте Codex; его место — ядро" },
@@ -114,7 +114,6 @@ const LAYER_EXCEPTIONS = [
   { from: "codex-bridge/computer-tools.mjs", to: "claude-router/computer.mjs", why: "управление компьютером — общий код в роутере Claude; его место — ядро" },
   { from: "install/move-app-to-liver.mjs", to: "web-panel/open-panel.mjs", why: "запуск панели после переноса — код веб-сервера; общее — в ядро" },
   { from: "install/move-to-liver.mjs", to: "web-panel/settings.mjs", why: "настройки панели лежат у веб-сервера; их место — ядро" },
-  { from: "web-panel/open-panel.mjs", to: "install/install-desktop.mjs", why: "поиск программы Liver лежит в установщике; его место — ядро" },
   { from: "web-panel/open-panel.mjs", to: "install/move-to-projects.mjs", why: "раскладка по проектам лежит в установщике; её место — ядро" },
   { from: "web-panel/server-disk.mjs", to: "install/move-to-projects.mjs", why: "раскладка по проектам лежит в установщике; её место — ядро" },
   { from: "web-panel/server-lifecycle.mjs", to: "install/install-desktop.mjs", why: "поиск программы Liver лежит в установщике; его место — ядро" },

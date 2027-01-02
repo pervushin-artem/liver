@@ -134,6 +134,21 @@ To remove Liver: Windows Settings → Apps; on a Mac, the menu **Liver → Unins
 Linux, `sudo apt remove liver`. Your data stays in the `data` folder next to the program.
 
 <details>
+<summary>Install on a server with no screen (Ubuntu, Debian)</summary>
+
+The agents run on a rented server and you manage them from Telegram. On the server, over SSH:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/pervushin-artem/liver/main/install/server.sh | sudo bash
+sudo liver setup
+```
+
+How to open the panel page through an SSH tunnel, secure the server and make a backup:
+[Liver on a server](docs/СЕРВЕР.md) (in Russian).
+
+</details>
+
+<details>
 <summary>Install from the repository: other Linux systems and developers</summary>
 
 You need Node.js 22 or newer and `git`; for Claude agents also [Bun](https://bun.sh); on Linux and

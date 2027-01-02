@@ -5,7 +5,7 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { readNewWindow, writeNewWindow } from "../console-core/i18n.mjs";
+import { readHeadless, readNewWindow, writeNewWindow } from "../console-core/i18n.mjs";
 import { reopenLiver } from "../console-core/reopen-window.mjs";
 import { SHELL_REASONS, retryLater } from "../console-core/window-shell.mjs";
 import { sandboxFix } from "../console-core/platform/linux-sandbox.mjs";
@@ -28,6 +28,7 @@ export function createWindowShell({ env, tr, platform, failed }, { windowShell, 
   let started = false;
 
   function run({ fresh = false } = {}) {
+    if (readHeadless(env)) return null; // сервер без экрана: окна нет и не будет
     clearTimeout(retry);
     if (job) { again ||= cancel.signal.aborted; return job; }
     cancel = new AbortController();
@@ -54,6 +55,7 @@ export function createWindowShell({ env, tr, platform, failed }, { windowShell, 
   }
 
   function view() {
+    if (readHeadless(env)) return { state: "headless" };
     const status = windowShell.status();
     // Панель подняла служба, которой экрана не видно, — открыть окно отсюда нельзя: его откроет человек.
     const now = { state: status.state, working: Boolean(job), on: readNewWindow(env), canReopen: screenKnown(platform, env) && !updating() };

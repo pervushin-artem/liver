@@ -81,7 +81,7 @@ export function linuxDriver({ env = process.env, exec = run, readComm = (pid) =>
       // Wayland с XWayland тоже ставит DISPLAY, но xdotool и import видят там только окна
       // X11: снимок выйдет чёрным, клики мимо. Честный отказ.
       if (env.XDG_SESSION_TYPE === "wayland" || (env.WAYLAND_DISPLAY && !env.DISPLAY)) throw new Error(WAYLAND_TEXT);
-      if (!env.DISPLAY) throw new Error("нет графического сеанса (DISPLAY)");
+      if (!env.DISPLAY) throw new Error("управление компьютером здесь недоступно: у этого компьютера нет экрана (нет графического сеанса, DISPLAY). Повторять не нужно");
       switch (op.op) {
         case "screens": {
           const [w, h] = (await x("getdisplaygeometry")).trim().split(/\s+/).map(Number);

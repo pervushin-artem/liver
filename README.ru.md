@@ -133,6 +133,21 @@
 `sudo apt remove liver`. Ваши данные останутся в папке `data` рядом с программой.
 
 <details>
+<summary>Установка на сервер без экрана (Ubuntu, Debian)</summary>
+
+Агенты работают на арендованном сервере, управляете вы ими из Telegram. На сервере, по SSH:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/pervushin-artem/liver/main/install/server.sh | sudo bash
+sudo liver setup
+```
+
+Как открыть страницу панели через туннель SSH, обезопасить сервер и сделать копию —
+[Liver на сервере](docs/СЕРВЕР.md).
+
+</details>
+
+<details>
 <summary>Установка из репозитория: другие системы Linux и разработчики</summary>
 
 Нужны Node.js 22 или новее и `git`; для агентов Claude — ещё [Bun](https://bun.sh); на Linux и

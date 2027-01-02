@@ -9,8 +9,10 @@
 //   - Liver.app и /usr/bin/liver — до самой программы;
 //   - web-panel/open.mjs — автозапуск и запуск без окна.
 // Обновление ещё идёт — ждём его конца, --wait — не дольше стольких мс.
+// Обновление закончилось, но версия ещё на испытании — сторож остаётся ждать её подтверждения (update-trial.mjs);
+// --trial — то же сразу.
 //
-//   resume.mjs [--watch] [--wait <мс>] [--wait-pid <pid>] [--open [аргументы программы]]
+//   resume.mjs [--watch | --trial] [--wait <мс>] [--wait-pid <pid>] [--open [аргументы программы]]
 //
 // Коды: 0 — целая версия на месте; 1 — вернуть не вышло; 3 (LIBS_LEFT) — код прежний целиком, но библиотеки
 // держит другая программа: панель открывается и говорит об этом; 4 — обновление ещё идёт. Причина —
@@ -23,15 +25,15 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { gitReason, gitRunner } from "./git-exec.mjs";
-import { appendLog } from "./log-file.mjs";
 import { electronBinary } from "./platform/desktop.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 import { noticeAfter } from "./platform/notice.mjs";
 import { pidAlive } from "./platform/processes.mjs";
 import { desktopAppEnv } from "./platform/programs.mjs";
 import { LIBS_LEFT, RESUMED_ARG } from "./update-gate.mjs";
-import { closeUpdateRecord, leaveUpdateDir, noteFailure, noteProblem, readUpdateRecord, settleProblem, takeUpdateLock, updatePaths } from "./update-journal.mjs";
+import { closeUpdateRecord, leaveUpdateDir, noteFailure, noteProblem, readUpdateRecord, recoveryLog, settleProblem, takeUpdateLock, updatePaths } from "./update-journal.mjs";
 import { restorePrevious } from "./update-restore.mjs";
+import { rejectVersion, watchTrial } from "./update-trial.mjs";
 
 const BUSY = 4;
 /** Обновление скачивает библиотеки до записи; под ней — минуты. */
@@ -56,10 +58,6 @@ export async function recoverUpdate(root, { git = gitRunner(root) } = {}) {
   closeUpdateRecord(root);
   return { from: record.from, to: record.to, keepDir, ...result };
 }
-
-const recoveryLog = (record) => (line) => {
-  try { appendLog(join(record.home, "update-recovery.log"), `${new Date().toISOString()} [${process.pid}] ${line}\n`); } catch { /* без журнала, но программа возвращается */ }
-};
 
 export async function waitFor(ready, timeoutMs, stepMs = 500) {
   for (const deadline = Date.now() + timeoutMs; ;) {
@@ -86,19 +84,27 @@ export function openProgram(root, args = []) {
 
 /** Сказать человеку в самой панели, что вернулась прежняя версия; о перенесённых правках уже сказано. */
 function noteRestored(record, { moved, kept }) {
-  if (moved || kept.length) settleProblem(record.home);
+  if (record.reverted && !moved) {
+    rejectVersion(record.home, record.to);
+    noteProblem(record.home, "update.reverted", { current: record.current, tag: record.target });
+  } else if (moved || kept.length) settleProblem(record.home);
   else noteProblem(record.home, "update.recovered", { current: record.current });
 }
 
-/** Весь запуск resume.mjs; → код выхода. */
-export async function resumeUpdate({ root = ROOT_OF_COPY, argv = process.argv.slice(2), git } = {}) {
+/** Весь запуск resume.mjs; → код выхода. watch — подмены испытания в тестах. */
+export async function resumeUpdate({ root = ROOT_OF_COPY, argv = process.argv.slice(2), git, watch = {} } = {}) {
   const open = argv.indexOf("--open");
   const own = open < 0 ? argv : argv.slice(0, open);
   const number = (name, otherwise) => (own.includes(name) ? Number(own[own.indexOf(name) + 1]) : otherwise);
+  const trial = () => watchTrial(root, { ...watch, restore: () => resumeLocked(root, { git, waitMs: UPDATE_WAIT_MS, waitPid: 0, quiet: true }) });
+  if (own.includes("--trial")) return trial();
   if (own.includes("--watch")) {
     await updateOver();
-    const { record, lock } = updatePaths(root);
-    if (!existsSync(record) && !existsSync(lock)) return 0; // обновление закончило само
+    const paths = updatePaths(root);
+    if (!existsSync(paths.record)) {
+      if (existsSync(paths.trial)) return trial();
+      if (!existsSync(paths.lock)) return 0; // обновление закончило само
+    }
   }
   // Окно, которое нас запустило, ждёт этого слова и только тогда закрывается (desktop/start.mjs).
   if (process.connected) { process.send("ready"); process.disconnect(); }
@@ -109,14 +115,16 @@ export async function resumeUpdate({ root = ROOT_OF_COPY, argv = process.argv.sl
   return (await openProgram(root, [...argv.slice(open + 1), RESUMED_ARG])) || code;
 }
 
+/** Возврат под замком. → { record, code, whole, done }: whole — код одной версии, панель можно запускать; done — что вернули мы. */
 async function resumeLocked(root, { git, waitMs, waitPid, quiet }) {
   let record = null;
+  let done = null;
   let hide = () => {};
   const fail = (code, text, detail) => {
     if (record) recoveryLog(record)(`error: ${detail}`);
     if (code !== BUSY) try { noteFailure(root, text); } catch { /* папка не пишется — причина в stderr */ }
     console.error(text);
-    return { record, code };
+    return { record, code, whole: code === LIBS_LEFT, done };
   };
   try {
     record = readUpdateRecord(root);
@@ -128,13 +136,14 @@ async function resumeLocked(root, { git, waitMs, waitPid, quiet }) {
     const release = await waitFor(() => takeUpdateLock(root) ?? (existsSync(updatePaths(root).record) ? null : "done"), waitMs);
     if (!release) return fail(BUSY, record.texts.busy, "another update is still running");
     if (release !== "done") try {
-      const done = await recoverUpdate(root, git ? { git } : {});
+      done = await recoverUpdate(root, git ? { git } : {});
       if (done) {
-        recoveryLog(record)(`restored ${done.from} (update to ${done.to} was interrupted)${done.moved ? "; the code was switched by hand, left as is" : ""}${done.kept.length ? `; changed files saved to ${done.keepDir}: ${done.kept.join(", ")}` : ""}`);
-        noteRestored(record, done);
+        recoveryLog(record)(`restored ${done.from} (update to ${done.to} ${record.reverted ? "did not work" : "was interrupted"})${done.moved ? "; the code was switched by hand, left as is" : ""}${done.kept.length ? `; changed files saved to ${done.keepDir}: ${done.kept.join(", ")}` : ""}`);
+        // Версия уже возвращена: записка, которая не записалась, не мешает запустить панель.
+        try { noteRestored(record, done); } catch (error) { recoveryLog(record)(`note: ${error.message}`); }
       }
     } finally { leaveUpdateDir(root, release); }
-    return { record, code: 0 };
+    return { record, code: 0, whole: true, done };
   } catch (error) {
     if (!record) return fail(1, gitReason(error), error.stack);
     if (error.noAccess) return fail(1, record.texts.access, error.stack);

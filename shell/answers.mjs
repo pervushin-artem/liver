@@ -3,7 +3,7 @@
 // процесс стоил бы окну ~45 МБ всё время, а вопросы редки (запуск, вход, ссылка наружу, заголовок, сервер замолчал).
 //
 // Правила общие с программой на Electron: desktop/tray-menu.mjs (меню, переходы, страница
-// ошибки, заголовок), desktop/panel-link.mjs (ссылка входа), desktop/server-watch.mjs (сторож
+// ошибки, заголовок), desktop/panel-link.mjs (ссылка входа), console-core/server-watch.mjs (сторож
 // сервера). Второй копии правил на Rust нет.
 //
 // Ответ — { do, ui?, … }:
@@ -30,7 +30,7 @@ import { reopenLiver } from "../console-core/reopen-window.mjs";
 import { formatVersion } from "../console-core/version.mjs";
 import { createWindowRuns } from "../console-core/window-runs.mjs";
 import { panelLoginUrl } from "../desktop/panel-link.mjs";
-import { SERVER_PROBE_HIDDEN_MS, SERVER_PROBE_MS, SERVER_REVIVE_COOLDOWN_MS, createServerWatch, probeDelay } from "../desktop/server-watch.mjs";
+import { SERVER_PROBE_HIDDEN_MS, SERVER_PROBE_MS, SERVER_REVIVE_COOLDOWN_MS, createServerWatch, probeDelay } from "../console-core/server-watch.mjs";
 import { QUIT_PATH, RELOGIN_PATH, RESTARTED_PATH, appMenuTemplate, contextTemplate, errorPage, externalUrl, macUninstallCommand, navigationAction, trayTemplate, windowTitle } from "../desktop/tray-menu.mjs";
 
 const program = join(dirname(fileURLToPath(import.meta.url)), "..");

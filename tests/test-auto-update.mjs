@@ -9,6 +9,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { noteProblem } from "../console-core/update-journal.mjs";
+import { rejectVersion } from "../console-core/update-trial.mjs";
 import { createAutoUpdater } from "../web-panel/auto-update.mjs";
 import { OFFLINE_TTL_MS, createUpdate } from "../web-panel/server-update.mjs";
 
@@ -39,6 +40,21 @@ test("включено: исправление своей версии став�
   // Только новая версия, без исправлений своей — сама не ставится.
   const none = createAutoUpdater({ env, check: async () => info({ patchTarget: null, kind: "release" }), install: async () => assert.fail("новая версия — только кнопкой") });
   assert.deepEqual(await none.run(), { skipped: "none" });
+}));
+
+test("не заработавшая и возвращённая версия: автообновление её больше не ставит, следующую — ставит", () => withHome(async (home) => {
+  const env = { AGENT_CONSOLE_HOME: home };
+  const installed = [];
+  let target = SHA;
+  const auto = createAutoUpdater({ env, check: async () => info({ patchTarget: target }), install: async (sha) => { installed.push(sha); } });
+  auto.setEnabled(true);
+  rejectVersion(home, SHA);
+  assert.deepEqual(await auto.run(), { skipped: "rejected" });
+  target = "b".repeat(40);
+  assert.deepEqual(await auto.run(), { installed: target });
+  assert.deepEqual(installed, [target]);
+  const busy = createAutoUpdater({ env, check: async () => info({ patchTarget: "c".repeat(40) }), install: async () => { throw Object.assign(new Error("занято"), { key: "update.busy" }); } });
+  assert.deepEqual([await busy.run(), busy.failure()], [{ skipped: "busy" }, null], "прошлая версия ещё на испытании — это не неудача");
 }));
 
 test("не встало — причина видна, записки нет, сутки не пробуется никакое (у каждой правки main своя цель)", () => withHome(async (home) => {

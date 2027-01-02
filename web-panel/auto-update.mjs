@@ -7,7 +7,8 @@
 // перезапуска показывает это, пока владелец не закроет. Новая версия сама не ставится никогда.
 // Не встало (свои правки кода, нет сети, самопроверка) — сутки не пробуется никакое (каждая
 // новая правка main — новая цель, по цели пауза не держалась бы), а полоса показывает причину,
-// пока стоящая версия старее той, что не встала.
+// пока стоящая версия старее той, что не встала. Встала, но не заработала и вернулась прежняя
+// (console-core/update-trial.mjs) — эту правку сама панель больше не ставит, только кнопка.
 
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -15,6 +16,7 @@ import { join } from "node:path";
 import { readJsonOrDefault, writeFileAtomic } from "../console-core/fsutil.mjs";
 import { compareVersions } from "../console-core/version.mjs";
 import { consoleHome } from "../console-core/paths.mjs";
+import { rejectedVersion } from "../console-core/update-trial.mjs";
 import { clearInstallPending, installPending, installPendingState, recordInstallFailure } from "../console-core/install-finish.mjs";
 
 const FIRST_MS = 60_000;          // после запуска: служба и окно уже поднялись
@@ -69,7 +71,7 @@ export function createAutoUpdater({ env = process.env, check, install, busy = ()
     // Цель — последняя правка своего старшего номера; номер вершины не узнать или main
     // переписан — сама вершина, как ставит и установщик (install-finish.mjs).
     const target = info.patchTarget ?? (info.available && (info.rewritten || !info.latest) ? info.target : null);
-    if (!info.available || !target) { clearInstallPending(env); return { finished: info.current }; }
+    if (!info.available || !target || rejectedVersion(consoleHome(env), target)) { clearInstallPending(env); return { finished: info.current }; }
     if (busy()) return { skipped: "busy" };
     try {
       await install(target);
@@ -88,6 +90,7 @@ export function createAutoUpdater({ env = process.env, check, install, busy = ()
     if (installPending(env)) return finishInstall(info);
     if (!enabled()) return { skipped: "off" };
     if (!info?.patchTarget) return { skipped: "none" };
+    if (rejectedVersion(consoleHome(env), info.patchTarget)) return { skipped: "rejected" };
     // Владелец как раз обновляет кнопкой — не мешаем и не считаем это неудачей.
     if (busy()) return { skipped: "busy" };
     const failed = readJsonOrDefault(failFile);
@@ -101,6 +104,8 @@ export function createAutoUpdater({ env = process.env, check, install, busy = ()
       return { installed: info.patchTarget };
     } catch (error) {
       rmSync(noticeFile, { force: true });
+      // Прошлая версия ещё на испытании или ставит кто-то другой: это не неудача этой версии.
+      if (error?.key === "update.busy") return { skipped: "busy" };
       const message = String(error?.message ?? error);
       // Ключ словаря — чтобы панель показала причину на своём языке (messageOf).
       const key = typeof error?.key === "string" ? { key: error.key, params: error.params ?? {} } : {};

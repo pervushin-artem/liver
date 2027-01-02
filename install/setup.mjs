@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { bundledCodexPath } from "../console-core/platform/codex-binary.mjs";
-import { panelTranslator } from "../console-core/i18n.mjs";
+import { panelTranslator, readHeadless } from "../console-core/i18n.mjs";
 import { claudeProgram } from "../console-core/platform/programs.mjs";
 import "../console-core/platform/exec-search.mjs"; // не искать программы в текущей папке
 import { computerDriverKind } from "../console-core/platform/computer.mjs";
@@ -30,7 +30,7 @@ const runProgram = async (program, args, options = {}) => (await exec(program, a
  */
 export async function checkMachine({
   platform = process.platform, nodeVersion = process.versions.node, uid = process.getuid?.(), home = homedir(),
-  install = false, run = runProgram, exists = existsSync, codexPath = bundledCodexPath, t = panelTranslator(),
+  install = false, run = runProgram, exists = existsSync, codexPath = bundledCodexPath, t = panelTranslator(), headless = readHeadless(),
 } = {}) {
   // Проверка для Linux и macOS (консоли в tmux); Windows ставит install/install.ps1.
   if (!tmuxConsoles(platform) || !systemKind(platform)) {
@@ -56,12 +56,13 @@ export async function checkMachine({
   const tmux = await version("tmux", ["-V"]);
   if (tmux) add("ok", tmux);
   else add("warn", t("install.setup.no_tmux"));
-  // Управление компьютером: без этих программ агент не увидит экран и не двинет мышь.
-  const computer = computerDriverKind(platform) === "cliclick" ? [["cliclick", ["-V"], "brew install cliclick"]]
+  // Управление компьютером: без этих программ агент не увидит экран и не двинет мышь. На сервере экрана нет.
+  const computer = headless ? [] : computerDriverKind(platform) === "cliclick" ? [["cliclick", ["-V"], "brew install cliclick"]]
     : [["xdotool", ["version"], "apt install xdotool"], ["import", ["-version"], "apt install imagemagick"], ["notify-send", ["--version"], "apt install libnotify-bin"]];
   const missing = [];
   for (const [program, args, hint] of computer) if (!(await version(program, args))) missing.push(`${program} (${hint})`);
   if (missing.length) add("warn", t("install.setup.computer_missing", { list: missing.join(", ") }));
+  else if (headless) add("ok", t("install.setup.headless"));
   else add("ok", t("install.setup.computer_ok"));
 
   if (install && !results.some((r) => r.level === "error")) {

@@ -22,8 +22,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { ensureSupervisor } from "../console-core/index.mjs";
-import { panelTranslator } from "../console-core/i18n.mjs";
-import { closeDesktopApp, desktopAppPids, electronBinary } from "../install/install-desktop.mjs";
+import { panelTranslator, readHeadless } from "../console-core/i18n.mjs";
+import { closeDesktopApp, desktopAppPids } from "../console-core/desktop-app.mjs";
+import { electronBinary } from "../console-core/platform/desktop.mjs";
 import { openUrl as openAddress } from "../console-core/platform/open-url.mjs";
 import { desktopAppEnv, nodeChildEnv } from "../console-core/platform/programs.mjs";
 import { newNonce, sameSecret, sign } from "../console-core/signature.mjs";
@@ -36,11 +37,14 @@ import "../console-core/platform/exec-search.mjs"; // не искать прог
 
 const here = dirname(fileURLToPath(import.meta.url));
 
+/** Сервер, который принял соединение и молчит, завис: ждать его без срока нельзя. */
+const PROBE_MS = 5_000;
+
 /** "ours" — на порту наша панель; "none" — никого; "foreign" — чужой процесс. */
 async function probe(base, secret, fetchImpl) {
   const nonce = newNonce();
   let response;
-  try { response = await fetchImpl(`${base}/api/health?nonce=${nonce}`); } catch { return "none"; }
+  try { response = await fetchImpl(`${base}/api/health?nonce=${nonce}`, { signal: AbortSignal.timeout(PROBE_MS) }); } catch { return "none"; }
   const body = await response.json().catch(() => null);
   return response.ok && sameSecret(sign(secret, "health", nonce), body?.proof) ? "ours" : "foreign";
 }
@@ -163,7 +167,7 @@ export async function main() {
       }
       await openPanel({ supervise, openBrowser: target === "browser" });
       if (target === "app") openDesktopApp();
-      if (target === "missing") throw new Error(tr("open.app_missing"));
+      if (target === "missing") throw new Error(tr(readHeadless() ? "open.headless" : "open.app_missing"));
       console.log(tr(target === "app" ? "open.started_app" : !noBrowser ? "open.started" : supervise ? "open.started_supervisor" : "open.started_no_supervisor"));
     }
   } catch (error) {

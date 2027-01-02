@@ -8,7 +8,9 @@
 //   code/           — копия console-core прежней версии: восстановлению нельзя полагаться на файлы
 //                     программы, они могут быть от двух версий сразу;
 //   resume.mjs, resume.sh — запуск восстановления (update-recover.mjs); resume.sh — для Linux и macOS;
-//   lock            — замок: держит обновление, пока идёт, и восстановление.
+//   trial.json      — та же запись, когда новая версия уже стоит, но ещё не подтвердила, что работает
+//                     (update-trial.mjs): пока она есть, прежние библиотеки и code/ не убираются;
+//   lock            — замок: держит обновление, пока идёт, испытание новой версии и восстановление.
 // Что сказать человеку в самой панели — update-problem.json каталога панели (noteProblem).
 //
 // Кто запускает восстановление — в update-recover.mjs. Имена update.json, resume.mjs, resume.sh и поле
@@ -24,9 +26,10 @@ import { fileURLToPath } from "node:url";
 import { flushDir, flushTree, writeFileDurable } from "./disk-flush.mjs";
 import { tryFileLock } from "./file-lock.mjs";
 import { readJsonOrDefault, readJsonState, retryTransient, writeFileAtomic } from "./fsutil.mjs";
+import { appendLog } from "./log-file.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 import { clearLoginOnce, setLoginOnce } from "./platform/login-once.mjs";
-import { bornAs, pidAlive, processIdentity } from "./platform/processes.mjs";
+import { bornAs, ownBirth, pidAlive, processIdentity } from "./platform/processes.mjs";
 import { longLivedNode } from "./platform/programs.mjs";
 import { resumeEnv } from "./update-gate.mjs";
 
@@ -42,7 +45,7 @@ const OWNER_UNKNOWN_MS = 3_000;
 
 export function updatePaths(root) {
   const dir = join(root, ".liver-update");
-  return { dir, record: join(dir, "update.json"), lock: join(dir, "lock"), code: join(dir, "code"), resume: join(dir, "resume.mjs"), shell: join(dir, "resume.sh") };
+  return { dir, record: join(dir, "update.json"), trial: join(dir, "trial.json"), lock: join(dir, "lock"), code: join(dir, "code"), resume: join(dir, "resume.mjs"), shell: join(dir, "resume.sh") };
 }
 
 /** Запись незаконченного обновления или null. Не читается (занята) — исключение: «не знаю» — не «нет». */
@@ -105,6 +108,9 @@ export const newUpdateId = () => randomBytes(4).toString("hex");
 
 export const libsDir = (root, id) => join(updatePaths(root).dir, `libs-${id}`);
 
+/** Что копируется рядом с кодом ядра: без словарей и их движка (i18n.mjs) оно не загрузится. */
+const CORE_NEEDS = ["locales", join("web-panel", "public", "i18n.js")];
+
 /** Папка .liver-update, которую git не показывает изменением. */
 export function openUpdateDir(root) {
   writeFileDurable(join(updatePaths(root).dir, ".gitignore"), "*\n");
@@ -119,12 +125,13 @@ export async function openUpdateRecord(root, record, { log = () => {}, node = lo
   const paths = updatePaths(root);
   rmSync(paths.code, { recursive: true, force: true });
   cpSync(CORE_DIR, join(paths.code, "console-core"), { recursive: true });
+  for (const path of CORE_NEEDS) cpSync(join(CORE_DIR, "..", path), join(paths.code, path), { recursive: true });
   await flushTree(paths.code);
   writeFileDurable(paths.resume, 'const { resumeUpdate } = await import(new URL("code/console-core/update-recover.mjs", import.meta.url).href);\nprocess.exitCode = await resumeUpdate();\n');
   writeFileDurable(paths.shell, `#!/bin/sh\nexport ELECTRON_RUN_AS_NODE=1\nexec ${shQuote(node.program)} ${shQuote(paths.resume)} "$@"\n`);
   // Без запуска при входе обновление всё равно защищено сторожем и значком программы.
   try { setLoginOnce({ root, node: node.program, electron: node.electron, script: paths.resume, shell: paths.shell }); } catch (error) { log(`login: ${error.message}`); }
-  writeFileDurable(paths.record, `${JSON.stringify({ format: 1, ...record, node: node.program, at: new Date().toISOString() }, null, 2)}\n`);
+  writeFileDurable(paths.record, `${JSON.stringify({ format: 1, ...record, applier: { pid: process.pid, born: ownBirth() }, node: node.program, at: new Date().toISOString() }, null, 2)}\n`);
   return startWatch(node.program, paths.resume, log);
 }
 
@@ -165,21 +172,26 @@ export const noteKept = (home, params) => noteProblem(home, KEPT, params);
 export const settleProblem = (home) => writeProblems(home, keptNotes(home));
 export const dismissProblems = (home) => writeProblems(home, []);
 
-/** Закончить: новая версия целиком на месте — или прежняя целиком возвращена. */
+/** Журнал того, что сделано с обновлением уже без него: update-recovery.log каталога панели. */
+export const recoveryLog = (record) => (line) => {
+  try { appendLog(join(record.home, "update-recovery.log"), `${new Date().toISOString()} [${process.pid}] ${line}\n`); } catch { /* без журнала, но программа возвращается */ }
+};
+
+/** Закончить: новая версия целиком на месте — или прежняя целиком возвращена. Испытание — первым: запись важнее. */
 export function closeUpdateRecord(root) {
-  const { record, dir } = updatePaths(root);
-  retryTransient(() => rmSync(record, { force: true }), { attempts: 20, stepMs: 50 });
+  const { record, trial, dir } = updatePaths(root);
+  for (const file of [trial, record]) retryTransient(() => rmSync(file, { force: true }), { attempts: 20, stepMs: 50 });
   if (existsSync(dir)) flushDir(dir);
 }
 
 /**
- * Убрать всё, кроме записи незаконченного обновления и того, что ей нужно. Зовёт держатель замка —
+ * Убрать всё, кроме записи незаконченного обновления или испытания и того, что им нужно. Зовёт держатель замка —
  * перед тем, как его снять. Занятое (на Windows — программа, запущенная из прежних библиотек)
  * остаётся до следующего обновления.
  */
 export function sweepUpdateDir(root) {
   const paths = updatePaths(root);
-  if (!existsSync(paths.dir) || existsSync(paths.record)) return;
+  if (!existsSync(paths.dir) || existsSync(paths.record) || existsSync(paths.trial)) return;
   try { clearLoginOnce({ root }); } catch { /* разовый запуск без записи ничего не делает */ }
   // Оборвётся и уборка — resume.mjs её повторит: он уходит после библиотек (самого большого), а его код — за ним.
   const last = [paths.resume, paths.shell, paths.code].map((path) => basename(path));
@@ -195,8 +207,8 @@ export function leaveUpdateDir(root, release) {
   release();
   const { dir } = updatePaths(root);
   try {
-    if (readdirSync(dir).join() !== ".gitignore") return;
-    rmSync(join(dir, ".gitignore"));
+    if (readdirSync(dir).some((name) => name !== ".gitignore")) return;
+    rmSync(join(dir, ".gitignore"), { force: true });
     rmdirSync(dir);
   } catch { /* папку уже занял следующий запуск */ }
 }

@@ -250,7 +250,7 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -284,6 +284,51 @@ jobs:
             macOS) node /Applications/Liver/app/tools/check-update.mjs ;;
             *) xvfb-run -a node /opt/Liver/app/tools/check-update.mjs ;;
           esac
+
+  # Сервер без экрана, как у нового человека: одна команда от администратора, дальше — настоящие systemd, sshd и
+  # туннель (tools/check-server.sh). Ubuntu — сама машина, Debian — контейнер с systemd: он и перезагружается.
+  server:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, breaks: server }
+          - { os: ubuntu-22.04, breaks: service }
+          - { os: ubuntu-latest, debian: "13", breaks: service }
+          - { os: ubuntu-latest, debian: "12", breaks: server }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Debian with systemd
+        if: matrix.debian
+        run: |
+          printf 'FROM debian:%s\nRUN apt-get update -q && apt-get install -y -q systemd systemd-sysv dbus\nCMD ["/sbin/init"]\n' "${{ matrix.debian }}" | docker build -q -t liver-server -
+          docker run -d --name server --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp -e CI=1 -v "$PWD:/src:ro" liver-server
+          docker exec server bash -c 'for i in $(seq 60); do case $(systemctl is-system-running) in running|degraded) exit 0;; esac; sleep 1; done; exit 1'
+      - name: Install, failures, tunnel, stop
+        run: |
+          if [ -n "${{ matrix.debian }}" ]; then docker exec server /src/tools/check-server.sh install /src
+          else sudo CI=1 tools/check-server.sh install "$PWD"; fi
+      - name: Reboot
+        run: |
+          if [ -n "${{ matrix.debian }}" ]; then
+            docker restart -t 150 server
+            docker exec server /src/tools/check-server.sh boot
+          else
+            uid=$(id -u liver)
+            sudo systemctl stop "user@$uid.service"
+            sudo systemctl start "user@$uid.service"
+            sudo CI=1 tools/check-server.sh boot
+          fi
+      - name: A version that does not work comes back
+        run: |
+          if [ -n "${{ matrix.debian }}" ]; then docker exec server /src/tools/check-server.sh versions "${{ matrix.breaks }}"
+          else sudo CI=1 tools/check-server.sh versions "${{ matrix.breaks }}"; fi
 
   # Правки панели в Telegram-плагине (console-core/plugin-reply-patch.mjs) на СВЕЖЕМ
   # server.ts из репозитория плагина: красная проверка — плагин переписали, и правки

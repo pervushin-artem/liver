@@ -64,6 +64,7 @@ import { createAccountRoutes } from "./server-accounts.mjs";
 import { createVoice } from "./server-voice.mjs";
 import { createLocalModels } from "./server-local-models.mjs";
 import { createDeepseek } from "./server-deepseek.mjs";
+import { confirmVersion } from "./server-trial.mjs";
 import { createUpdate, restartPanelProcess } from "./server-update.mjs";
 import { createLifecycle } from "./server-lifecycle.mjs";
 import { createDisk, defaultProjectsMove } from "./server-disk.mjs";
@@ -175,6 +176,7 @@ if (isMain(import.meta.url)) {
   const settings = readPanelSettings(process.env, { create: true });
   const { port, panel } = await startServer({ env: process.env, port: settings.port, secret: settings.secret });
   console.log(`web panel: http://127.0.0.1:${port}`);
+  confirmVersion({ port });
   panel.startAutoUpdate();
   // Доставка недостающего (голос, Claude Code, ffmpeg, программа окна) — у настоящей панели. Под проверками
   // (node --test, AGENT_CONSOLE_TEST) сервер не качает сотни мегабайт и не ставит Claude в чужой профиль.

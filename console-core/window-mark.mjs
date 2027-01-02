@@ -1,6 +1,6 @@
 // Метка «окно открыто» своей оболочки — open.json в профиле окна. Ставит и снимает её сама программа окна
 // (shell/src/mark.rs); что значит оставшаяся — window-runs.mjs. Отдельно от него: закрытию программы
-// (install/install-desktop.mjs) доставка окна ни к чему.
+// (desktop-app.mjs) доставка окна ни к чему.
 
 import { rmSync } from "node:fs";
 import { join } from "node:path";

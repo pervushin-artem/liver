@@ -13,12 +13,13 @@ import { translator } from "../console-core/i18n.mjs";
 import { desktopAppEnv, nodeChildEnv } from "../console-core/platform/programs.mjs";
 import { shellProgramIn } from "../console-core/platform/window-shell.mjs";
 import { nodeCommand, panelLoginUrl, parseLoginUrl } from "../desktop/panel-link.mjs";
-import { SERVER_MISSES, SERVER_PROBE_HIDDEN_MS, SERVER_PROBE_MS, createServerWatch, probeDelay, serverAnswers } from "../desktop/server-watch.mjs";
+import { SERVER_MISSES, SERVER_PROBE_HIDDEN_MS, SERVER_PROBE_MS, createServerWatch, probeDelay, serverAnswers } from "../console-core/server-watch.mjs";
 import {
   QUIT_PATH, RELOGIN_PATH, RESTARTED_PATH, RETRY_URL, appMenuTemplate, contextTemplate, errorPage, externalUrl, isQuitRequest, isReloginRequest, navigationAction, permissionAllowed, trayTemplate,
 } from "../desktop/tray-menu.mjs";
 import { joinShortcuts } from "../desktop/shortcuts.mjs";
-import { closeDesktopApp, desktopAppPids, electronBinary, installWindow, launcherPlan } from "../install/install-desktop.mjs";
+import { closeDesktopApp, desktopAppPids } from "../console-core/desktop-app.mjs";
+import { electronBinary, installWindow, launcherPlan } from "../install/install-desktop.mjs";
 import { appScripts } from "./helpers/page-scripts.mjs";
 
 const source = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");

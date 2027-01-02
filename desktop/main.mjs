@@ -15,7 +15,7 @@
 //   программа входит заново сама;
 // - страница не загрузилась или окно упало — страница ошибки с кнопкой «Попробовать снова»;
 // - сервер панели пропал (перезапуск не удался, процесс убит) — программа поднимает его
-//   заново тем же open.mjs и входит (desktop/server-watch.mjs); остановленный нарочно
+//   заново тем же open.mjs и входит (console-core/server-watch.mjs); остановленный нарочно
 //   («Остановить», переезд данных — метка console-core/panel-stop-mark.mjs) — не поднимает;
 // - перезапуск панели прошёл (страница переходит на RESTARTED_PATH) — вход заново всегда.
 // Тексты — на языке панели (settings.json), пока язык не выбран — по-английски.
@@ -38,7 +38,7 @@ import { currentVersion } from "../console-core/code-version.mjs";
 import { formatVersion } from "../console-core/version.mjs";
 import { handOverWindow } from "./handover.mjs";
 import { panelLoginUrl } from "./panel-link.mjs";
-import { createServerWatch, probeDelay } from "./server-watch.mjs";
+import { createServerWatch, probeDelay } from "../console-core/server-watch.mjs";
 import { activeStopMark, startTimeInBackground } from "../console-core/panel-stop-mark.mjs";
 import { VIA_TASK_ARG, noteStartedByTask, processElevated, relaunchThroughTask } from "../console-core/elevation.mjs";
 import { appIconFile, taskbarIdentity } from "../console-core/platform/desktop.mjs";
@@ -221,7 +221,7 @@ function createWindow() {
   watchServer();
 }
 
-// Сторож сервера панели: пропал — поднять и войти заново (desktop/server-watch.mjs). Метку
+// Сторож сервера панели: пропал — поднять и войти заново (console-core/server-watch.mjs). Метку
 // он смотрит в главном процессе окна: время запуска переезда — startTimeInBackground, без
 // синхронного PowerShell (иначе окно замирало бы на секунды на каждой проверке). Окно на
 // экране — каждые 5 с, в трее или свёрнуто — раз в минуту (probeDelay); показали — сразу.

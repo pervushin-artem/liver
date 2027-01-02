@@ -30,6 +30,7 @@
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { isMain } from "../console-core/platform/is-main.mjs";
 
@@ -44,7 +45,9 @@ async function defaultDeps() {
   const open = await import("./open-panel.mjs");
   const { restartReadyFile } = await import("./restart-launch.mjs");
   const elevation = await import("../console-core/elevation.mjs");
+  const { watchTrialAgain } = await import("../console-core/update-gate.mjs");
   return {
+    watchTrial: () => watchTrialAgain(join(dirname(fileURLToPath(import.meta.url)), "..")),
     readFleetStatus: core.readFleetStatus, enqueueCommand: core.enqueueCommand, waitForCommandResult: core.waitForCommandResult,
     ensureSupervisor: core.ensureSupervisor, openPanel: open.openPanel, panelRunning: open.panelRunning,
     desktopAppInstalled: open.desktopAppInstalled, openDesktopApp: open.openDesktopApp, readyFile: restartReadyFile,
@@ -88,7 +91,7 @@ async function restartSteps({ env, argv, log, d, serverWaitMs, exitWaitMs }) {
   }
 
   // Через задачу или нет — решается до ожидания: окно закрывается сразу, пока его сторож
-  // (desktop/server-watch.mjs) не поднял сервер сам с прежними правами.
+  // (console-core/server-watch.mjs) не поднял сервер сам с прежними правами.
   const withWindow = !argv.includes("--no-browser");
   let viaTask = null;
   if (withWindow && d.relaunchTarget) {
@@ -114,6 +117,9 @@ async function restartSteps({ env, argv, log, d, serverWaitMs, exitWaitMs }) {
     if (d.pidAlive(pid)) { log("old server still running: restart cancelled", String(pid)); return false; }
     log("old server gone", String(pid));
   }
+
+  // Сторож испытания прошлого обновления мог выйти, не дождавшись перезапуска (console-core/update-trial.mjs).
+  d.watchTrial?.();
 
   if (viaTask) {
     await stopService({ env, log, d });

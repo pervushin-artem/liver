@@ -19,6 +19,7 @@ The detailed documents are in Russian for now; the browser’s page translation 
 | let a secretary handle personal chats | [СЕКРЕТАРЬ.md](../СЕКРЕТАРЬ.md) — the secretary |
 | understand the risks and what is protected | [БЕЗОПАСНОСТЬ.md](../БЕЗОПАСНОСТЬ.md) — security |
 | install on Linux or macOS | [ПЕРЕНОС.md](../ПЕРЕНОС.md) — Linux and macOS |
+| keep agents on a rented server with no screen | [СЕРВЕР.md](../СЕРВЕР.md) — Liver on a server |
 
 ## I configure and move things
 

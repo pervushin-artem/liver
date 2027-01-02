@@ -135,7 +135,7 @@ console.log(execFileSync(bundledCodexPath(), ["--version"], { windowsHide: true,
 // Второй запуск и выбор прежнего окна второго окна не открывают. Сломанная программа — окно Electron и причина.
 {
   const { openProgram } = await load("console-core/update-recover.mjs");
-  const { closeDesktopApp, desktopAppPids } = await load("install/install-desktop.mjs");
+  const { closeDesktopApp, desktopAppPids } = await load("console-core/desktop-app.mjs");
   const { listShellPids } = await load("console-core/platform/desktop-processes.mjs");
   const { readNewWindow, writeNewWindow } = await load("console-core/i18n.mjs");
   const { ensureWindowShell, placedShell, windowShellStatus } = await load("console-core/window-shell.mjs");

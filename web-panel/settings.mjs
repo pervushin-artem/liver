@@ -15,11 +15,13 @@ import { randomBytes } from "node:crypto";
 import { consoleHome, writeFileAtomic } from "../console-core/index.mjs";
 import { withFileLock } from "../console-core/file-lock.mjs";
 import { readJsonOptional, readJsonOrDefault, readJsonState, retryTransient } from "../console-core/fsutil.mjs";
-import { panelTranslator } from "../console-core/i18n.mjs";
+import { panelTranslator, readHeadless } from "../console-core/i18n.mjs";
 import { securePrivateRoots } from "../console-core/private-dirs.mjs";
 import { openRestartLog } from "./restart-log.mjs";
 
 export const DEFAULT_PORT = 47821;
+/** На сервере без экрана — другой: туннель SSH занимает тот же номер на компьютере человека, где бывает своя панель. */
+export const HEADLESS_PORT = 47822;
 
 export function panelSettingsPath(env = process.env) {
   return join(consoleHome(env), "web-panel.json");
@@ -74,7 +76,7 @@ export function readPanelSettings(env = process.env, { create = false, log = (te
   // Создаёт один: два запуска разом записали бы два разных секрета, и один остался бы с чужим.
   const lock = join(consoleHome(env), "web-panel.lock");
   const say = (key, params) => log(t(key, { path, ...params }));
-  return aboutPlace(() => withFileLock(lock, (held) => aboutFile(() => createSettings(path, { say, write, held })),
+  return aboutPlace(() => withFileLock(lock, (held) => aboutFile(() => createSettings(path, { say, write, held, env })),
     { busy: () => lockBusy(lock) }), lock);
 }
 
@@ -85,7 +87,7 @@ const lockBusy = (path) => Object.assign(new Error("lock is busy"), { code: "EBU
  * записались — отложенный файл возвращается на место: иначе следующий запуск нашёл бы пустое
  * место и уцелевшие секрет и порт пропали бы.
  */
-function createSettings(path, { say, write, held }) {
+function createSettings(path, { say, write, held, env }) {
   let left = null;     // что разобралось в испорченном файле
   let aside = null;
   const found = readJsonState(path, {
@@ -96,7 +98,7 @@ function createSettings(path, { say, write, held }) {
   const kept = left && typeof left === "object" && !Array.isArray(left) ? left : {};
   const settings = {
     ...kept,
-    port: goodPort(kept.port) ? kept.port : DEFAULT_PORT,
+    port: goodPort(kept.port) ? kept.port : readHeadless(env) ? HEADLESS_PORT : DEFAULT_PORT,
     secret: goodSecret(kept.secret) ? kept.secret : randomBytes(32).toString("base64url"),
   };
   // Сразу после переноса: сорвётся запись — владелец уже знает, где его файл.

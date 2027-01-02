@@ -1,7 +1,8 @@
 // Проверка настоящего обновления (checks.yml, install), запускается из поставленной Liver: в ней
 // появляется новая версия с другими библиотеками, её ставит applyUpdate с настоящим npm ci и Electron, и
 // открывается окно. Потом ещё одна версия, но обновление и его сторож убиты посередине: Liver открывают,
-// как после пропажи питания, — возвращается прежняя версия, и окно открывается.
+// как после пропажи питания, — возвращается прежняя версия, и окно открывается. И версия, которая прошла
+// самопроверку, но её сервер панели не запускается: она возвращается сама, панель снова работает.
 // Только для чистых машин CI: закрывает и открывает Liver. На Linux — внутри xvfb-run.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -10,11 +11,13 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { closeDesktopApp, desktopAppPids } from "../console-core/desktop-app.mjs";
 import { electronBinary, headlessOzone } from "../console-core/platform/desktop.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs";
 import { hasPosixModes } from "../console-core/platform/files.mjs";
+import { readFleetStatus } from "../console-core/agent-status.mjs";
+import { rejectedVersion } from "../console-core/update-trial.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
-import { closeDesktopApp, desktopAppPids } from "../install/install-desktop.mjs";
 
 if (!process.env.CI) throw new Error("только для CI");
 const app = join(import.meta.dirname, "..");
@@ -27,13 +30,13 @@ const git = (args, { input, env } = {}) => execFileSync("git", args, { windowsHi
 const head = () => git(["rev-parse", "HEAD"]);
 
 async function until(what, ready, timeoutMs = 180_000) {
-  for (const deadline = Date.now() + timeoutMs; Date.now() < deadline; await sleep(500)) { const got = ready(); if (got) return got; }
+  for (const deadline = Date.now() + timeoutMs; Date.now() < deadline; await sleep(500)) { const got = await ready(); if (got) return got; }
   const log = join(data, "update-recovery.log");
   throw new Error(`не дождались: ${what}\n${existsSync(log) ? readFileSync(log, "utf8") : ""}`);
 }
 
 /** Новая версия — правка поверх нынешней: другие package-lock у моста и программы, часть file:. → sha */
-function release(number) {
+function release(number, { serverFails = false } = {}) {
   const env = { GIT_INDEX_FILE: join(process.env.RUNNER_TEMP, "update.index"), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
   const json = (path, change) => { const value = JSON.parse(git(["show", `HEAD:${path}`])); change(value); return `${JSON.stringify(value, null, 2)}\n`; };
   const part = { name: "liver-check-part", version: number };
@@ -47,6 +50,12 @@ function release(number) {
     }),
     "desktop/check-part/package.json": `${JSON.stringify(part)}\n`,
   };
+  if (serverFails) {
+    const own = git(["show", "HEAD:web-panel/server.mjs"]);
+    const start = "if (isMain(import.meta.url)) {";
+    assert.ok(own.includes(start));
+    files["web-panel/server.mjs"] = `${own.replace(start, `${start}\n  process.exit(7);`)}\n`;
+  }
   git(["read-tree", "HEAD"], { env });
   for (const [path, text] of Object.entries(files)) git(["update-index", "--add", "--cacheinfo", `100644,${git(["hash-object", "-w", "--stdin"], { input: text })},${path}`], { env });
   const sha = git(["commit-tree", git(["write-tree"], { env }), "-p", "HEAD", "-m", `check ${number}`], { env });
@@ -54,12 +63,17 @@ function release(number) {
   return sha;
 }
 
-/** applyUpdate поставленной копии — отдельным процессом, как у сервера панели. options — текст подмен. */
-function update(sha, options = "") {
-  const url = JSON.stringify(pathToFileURL(join(app, "console-core", "update.mjs")).href);
-  const code = `const { applyUpdate } = await import(${url}); console.log(JSON.stringify(await applyUpdate("${sha}", { ${options} })));`;
-  return spawn(process.execPath, ["--input-type=module", "-e", code], { windowsHide: true, stdio: "inherit", env: { ...process.env, AGENT_CONSOLE_HOME: data } });
+const env = { ...process.env, AGENT_CONSOLE_HOME: data };
+/** Код с функцией name из файла поставленной копии — отдельным процессом. */
+function withOwn(path, name, code) {
+  const url = JSON.stringify(pathToFileURL(join(app, ...path)).href);
+  return spawn(process.execPath, ["--input-type=module", "-e", `const { ${name} } = await import(${url}); ${code}`], { windowsHide: true, stdio: "inherit", env });
 }
+/** applyUpdate поставленной копии, как у сервера панели. options — текст подмен. */
+const update = (sha, options = "") => withOwn(["console-core", "update.mjs"], "applyUpdate", `console.log(JSON.stringify(await applyUpdate("${sha}", { ${options} })));`);
+/** Просьба к серверу панели, как у кнопки «Обновить». */
+const askUpdate = (sha) => withOwn(["web-panel", "panel-session.mjs"], "openPanelSession",
+  `const request = await openPanelSession(); await request("POST", "/api/update", { target: "${sha}", window: false }, { timeoutMs: 600_000 });`);
 const exit = (child) => new Promise((done) => { child.once("exit", done); });
 
 /** Открыть Liver, как значком. Снимок окна — на диске и не пустой; окно закрыто. */
@@ -113,4 +127,20 @@ assert.equal(git(["status", "--porcelain"]), "");
 assert.equal(JSON.parse(readFileSync(join(part(), "package.json"), "utf8")).version, "1.0.0", "библиотеки не вернулись");
 assert.deepEqual(JSON.parse(readFileSync(join(data, "update-problem.json"), "utf8")).map(({ key }) => key), ["update.recovered"]);
 console.log(`ok: оборванное обновление до ${second.slice(0, 7)} вернулось на ${first.slice(0, 7)}`);
+
+// Версия, у которой сервер панели не запускается: ставит её сама панель, как по кнопке «Обновить».
+const panelWorks = async () => readFleetStatus(env).running
+  && await exit(spawn(process.execPath, [join(app, "web-panel", "cli.mjs"), "status"], { windowsHide: true, stdio: "ignore", env })) === 0;
+await until("панель работает", panelWorks);
+const third = release("3.0.0", { serverFails: true });
+assert.equal(await exit(askUpdate(third)), 0, "панель не поставила версию");
+assert.equal(head(), third);
+await until("неработающая версия вернулась", () => head() === first, 900_000);
+await until("панель снова работает", panelWorks, 300_000);
+await until("папка обновления убрана", () => !existsSync(join(app, ".liver-update")));
+assert.equal(git(["status", "--porcelain"]), "");
+assert.equal(JSON.parse(readFileSync(join(part(), "package.json"), "utf8")).version, "1.0.0", "библиотеки не вернулись");
+assert.deepEqual(JSON.parse(readFileSync(join(data, "update-problem.json"), "utf8")).map(({ key }) => key), ["update.reverted"]);
+assert.ok(rejectedVersion(data, third), "неудачная версия не запомнена");
+console.log(`ok: неработающая ${third.slice(0, 7)} вернулась на ${first.slice(0, 7)}`);
 process.exit(0);

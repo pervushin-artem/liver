@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { translator } from "../console-core/i18n.mjs";
-import { SERVER_REVIVE_COOLDOWN_MS } from "../desktop/server-watch.mjs";
+import { SERVER_REVIVE_COOLDOWN_MS } from "../console-core/server-watch.mjs";
 import { PAGE_RELEASE_MS, taskbarIdentity } from "../console-core/platform/desktop.mjs";
 import { RELOGIN_MIN_MS, WINDOW, broken, failed, guard, login, navigate, shellUi, start, title } from "../shell/answers.mjs";
 import { PROTOCOL } from "../shell/host.mjs";
