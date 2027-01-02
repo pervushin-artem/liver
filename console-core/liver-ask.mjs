@@ -14,7 +14,7 @@ import { chatLogRoot } from "./chat-log.mjs";
 import { withFileLock } from "./file-lock.mjs";
 import { foreignOrigin, hasForeign, whoText } from "./foreign-log.mjs";
 import { TextError, panelTranslator, translator } from "./i18n.mjs";
-import { LIVER_ACTIONS, liverAction, liverFacts, mayRun } from "./liver-actions.mjs";
+import { LIVER_ACTIONS, askText, liverAction, liverFacts, mayRun } from "./liver-actions.mjs";
 import { appendLog, linesFromEnd } from "./log-file.mjs";
 import { ownerTarget, sendToOwner } from "./owner-message.mjs";
 import { consoleHome } from "./paths.mjs";
@@ -81,7 +81,7 @@ export async function askLiver(actionId, { env = process.env, caller = callerFro
   const t = panelTranslator(env);
   const origin = foreignOrigin(agent.id, { env, now: new Date(now()) });
   const text = [
-    t("liver.ask.head", { name: agent.purpose }), t(`liver.action.${action.id}.ask`),
+    t("liver.ask.head", { name: agent.purpose }), askText(action, facts, t),
     ...(hasForeign(origin) ? [t("liver.ask.foreign", { who: whoText(origin, t) || t("timer.origin.who_unknown") })] : []),
     t("liver.ask.next", { minutes: ASK_MS / 60_000 }),
   ].join("\n\n");

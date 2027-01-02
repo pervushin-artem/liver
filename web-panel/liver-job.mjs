@@ -7,7 +7,7 @@
 // текст ошибки, стек и пути остаются в restart.log.
 // Сообщение уходит в личку владельца агента, через чьего бота просили; другого адресата у дела нет.
 //
-//   node web-panel/liver-job.mjs <дело:номер:движок:агент>
+//   node web-panel/liver-job.mjs <дело:номер:движок:агент[:правка]>
 
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
@@ -110,17 +110,16 @@ export async function runLiverJob(job, { env = process.env, steps = {}, replaceM
   };
 
   async function check() {
-    const update = await Promise.resolve().then(d.update).then((found) => (found.supported ? { available: found.available, latest: found.latest } : { reason: whyUnsupported(found) }))
+    const update = await Promise.resolve().then(d.update).then((found) => (found.supported ? { available: found.available, latest: found.latest, target: found.target, rewritten: found.rewritten } : { reason: whyUnsupported(found) }))
       .catch((error) => ({ reason: reasonOf(error) }));
     return { update, window: { on: readNewWindow(env), ready: desktopAppInstalled() && d.windowState() === "ready" } };
   }
 
-  /** Просьба к серверу и ожидание замены. ask(request) — что просить; своё «нечего делать» — строкой. */
+  /** Просьба к серверу и ожидание замены. ask(request) — что просить. */
   async function replace(ask, done) {
     const request = await d.session({ env });
     const before = { boot: await d.boot({ env }), service: d.fleet(env).supervisor?.pid ?? null, at: Date.now() };
-    const settled = await ask(request);
-    if (settled) return settled;
+    await ask(request);
     let server = false;
     let service = false;
     for (const until = Date.now() + replaceMs; !(server && service) && Date.now() < until;) {
@@ -138,7 +137,7 @@ export async function runLiverJob(job, { env = process.env, steps = {}, replaceM
 
   const restart = () => {
     const window = d.windowOpen();
-    return replace((request) => request("POST", "/api/restart", { window }).then(() => ""), () => t("liver.job.restart.done", { version: d.version() }) + agentsText());
+    return replace((request) => request("POST", "/api/restart", { window }), () => t("liver.job.restart.done", { version: d.version() }) + agentsText());
   };
 
   async function update() {
@@ -147,14 +146,10 @@ export async function runLiverJob(job, { env = process.env, steps = {}, replaceM
     let installed = false;
     try {
       return await replace(async (request) => {
-        const found = await request("POST", "/api/update/check", {}, { timeoutMs: INSTALL_MS });
-        if (found.error) throw new Error(found.error);
-        if (!found.supported) throw new Told(whyUnsupported(found));
-        if (!found.available) return t("liver.job.update.none", { version: from });
-        const result = await request("POST", "/api/update", { target: found.target, window }, { timeoutMs: INSTALL_MS });
+        // Ровно та правка, которую назвали владельцу; годится ли она, проверяет сама установка (applyUpdate).
+        const result = await request("POST", "/api/update", { target: job.commit, window }, { timeoutMs: INSTALL_MS });
         installed = true;
         if (!result.restarting) throw new Error(result.restartError);
-        return "";
       }, () => t("liver.job.update.done", { from, to: d.version() }) + agentsText());
     } catch (error) {
       if (!installed) throw error;

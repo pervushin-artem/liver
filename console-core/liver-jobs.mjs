@@ -1,6 +1,6 @@
 // Дела самой панели — перезапуск, обновление, выбор окна, — начатые без её страницы: из Telegram
 // (telegram-liver.mjs, liver-ask.mjs). Просьба идёт обычной очередью команд службы: действие liver,
-// значение «дело:номер:движок:агент». Служба отвечает сразу, а дело делает отдельный процесс с её правами
+// значение «дело:номер:движок:агент», у обновления ещё «:правка» — та, что назвали владельцу. Служба отвечает сразу, а дело делает отдельный процесс с её правами
 // (web-panel/liver-job.mjs): перезапуск меняет и саму службу, и сервер.
 //
 // Ход дела — runtime/liver-jobs/<номер>.json, пишет его только этот процесс:
@@ -22,7 +22,7 @@ import { nodeChildEnv } from "./platform/programs.mjs";
 const KINDS = ["check", "restart", "update", "winnew", "winold"];
 const ID = "[A-Za-z0-9_-]{16}";
 // Заглавные и «_» бывают у имён папок Codex старой схемы (folderNameIssue, id-rules.mjs).
-const VALUE_RE = new RegExp(`^(${KINDS.join("|")}):(${ID}):(${ENGINES.join("|")}):([A-Za-z0-9_][A-Za-z0-9_-]{0,${ID_MAX_LENGTH - 1}})$`);
+const VALUE_RE = new RegExp(`^(${KINDS.join("|")}):(${ID}):(${ENGINES.join("|")}):([A-Za-z0-9_][A-Za-z0-9_-]{0,${ID_MAX_LENGTH - 1}})(?::([0-9a-f]{40}))?$`);
 const OWN_FILE_RE = new RegExp(`^${ID}\\.json(?:\\.tmp-.+)?$`);
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", "web-panel", "liver-job.mjs");
 const KEEP_MS = 24 * 3600_000;
@@ -30,13 +30,14 @@ const KEEP_MS = 24 * 3600_000;
 const jobsDir = (env) => join(consoleHome(env), "runtime", "liver-jobs");
 const jobFile = (env, id) => join(jobsDir(env), `${id}.json`);
 
-/** Значение действия liver; target — «движок:id» агента, чьему владельцу сказать итог. */
-export const liverJobValue = (kind, id, target) => `${kind}:${id}:${target}`;
+/** Значение действия liver; target — «движок:id» агента, чьему владельцу сказать итог; commit — что ставить (update). */
+export const liverJobValue = (kind, id, target, commit = "") => `${kind}:${id}:${target}${commit ? `:${commit}` : ""}`;
 
-/** Разбор значения: { kind, id, agent: { engine, id } } или null. */
+/** Разбор значения: { kind, id, agent: { engine, id }, commit } или null. */
 export function parseLiverJob(value) {
   const match = VALUE_RE.exec(String(value ?? ""));
-  return match ? { kind: match[1], id: match[2], agent: { engine: match[3], id: match[4] } } : null;
+  if (!match || (match[1] === "update") !== Boolean(match[5])) return null;
+  return { kind: match[1], id: match[2], agent: { engine: match[3], id: match[4] }, commit: match[5] ?? "" };
 }
 
 /** Убрать записи старше KEEP_MS: только свои файлы; папка — ссылка — не наша, в ней не удаляют. */

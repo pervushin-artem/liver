@@ -16,7 +16,7 @@ import { enqueueCommand, readCommandResult } from "./agent-status.mjs";
 import { chatReason } from "./chat-reason.mjs";
 import { readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
 import { messageOf } from "./i18n.mjs";
-import { LIVER_ACTIONS, liverAction, liverFacts, liverStatusText, mayRun } from "./liver-actions.mjs";
+import { LIVER_ACTIONS, askText, liverAction, liverFacts, liverStatusText, mayRun, whyNot } from "./liver-actions.mjs";
 import { liverJobValue, readLiverJob } from "./liver-jobs.mjs";
 import { pidAlive } from "./platform/processes.mjs";
 import { callbackData, newToken } from "./telegram-command-base.mjs";
@@ -67,8 +67,10 @@ export function createLiverCommand({ env, target, t, say, call, log, now, store,
   const minutes = Math.round(confirmMs / 60_000);
   const asked = (chatId, messageId, extra) => ({ version: 1, token: newToken(), chatId: String(chatId), messageId: Number(messageId), state: "asked", askedAt: now(), expiresAt: now() + confirmMs, ...extra });
   const keep = (record) => { store.write(record); store.arm(record); };
-  let confirming = null; // ключ и действие последнего вопроса этого процесса
-  const factsOf = (record) => ({ ...liverFacts(env), ...record.checked });
+  // Помнит только этот процесс, а не файл запроса: последний заданный вопрос и проверенное службой для меню.
+  let confirming = null; // { token, action, checked }
+  let verified = null; // { token, checked }
+  const factsOf = (record) => ({ ...liverFacts(env), ...(verified?.token === record.token ? verified.checked : {}) });
 
   const menuText = (facts) => say(`${liverStatusText(facts, t)}${facts.running ? `\n\n${t("liver.telegram.hint", { minutes })}` : ""}`);
   const offered = (facts) => LIVER_ACTIONS.filter((action) => action.available(facts));
@@ -94,8 +96,8 @@ export function createLiverCommand({ env, target, t, say, call, log, now, store,
   }
 
   /** Отдать службе; номер команды. */
-  function send(action, jobId) {
-    return enqueueCommand(env, action.job ? { action: "liver", value: liverJobValue(action.id, jobId, target) } : action.command);
+  function send(action, jobId, commit = "") {
+    return enqueueCommand(env, action.job ? { action: "liver", value: liverJobValue(action.id, jobId, target, commit) } : action.command);
   }
 
   /** /liver: состояние и кнопки; новая версия и новое окно — как только служба проверит. */
@@ -115,48 +117,63 @@ export function createLiverCommand({ env, target, t, say, call, log, now, store,
   }
 
   let redraw = Promise.resolve(); // правка меню после проверки: вопрос не должен оказаться под ней
-  async function check(record) {
+  /** Спросить службу о новой версии и новом окне; не ответила — { checked } без ответа. */
+  async function probe() {
     const jobId = newToken();
     const commandId = send({ id: "check", job: true }, jobId);
-    let found = null;
-    for (const until = now() + CHECK_MS; !found && now() < until;) {
+    for (const until = now() + CHECK_MS; now() < until;) {
       await sleep(stepMs);
       const refused = readCommandResult(env, commandId);
       if (refused && !refused.ok) break;
       const job = readLiverJob(env, jobId);
-      if (job?.state === "done") found = job.data ?? {};
+      if (job?.state === "done") return { ...job.data, checked: true };
     }
+    return { checked: true };
+  }
+
+  async function check(record) {
+    const checked = await probe();
     const current = store.read();
     if (current?.token !== record.token || current.step !== "menu") return; // уже выбрали, закрыли или вышел срок
-    const fresh = { ...current, checked: { ...found, checked: true } };
-    store.write(fresh);
-    const facts = factsOf(fresh);
-    redraw = call("editMessageText", { chat_id: fresh.chatId, message_id: fresh.messageId, text: menuText(facts), reply_markup: menuKeyboard(facts, fresh.token) }).catch(quiet("меню не обновлено"));
+    verified = { token: current.token, checked };
+    const facts = factsOf(current);
+    redraw = call("editMessageText", { chat_id: current.chatId, message_id: current.messageId, text: menuText(facts), reply_markup: menuKeyboard(facts, current.token) }).catch(quiet("меню не обновлено"));
     await redraw;
   }
 
   /** Нажатие действующей кнопки (владелец, чат, сообщение, ключ и срок уже проверены). */
   async function press(choice, record, answer) {
     const action = liverAction(choice);
-    const known = record.step === "menu" ? action && action.available(factsOf(record)) : action && choice === record.action;
+    const known = record.step === "menu" ? action && mayRun(action, factsOf(record)) : action && choice === record.action;
     if (!known && choice !== "no") { store.arm(record); await answer(t("telegram.command.stale")); return; }
     // Забирается до первого ожидания: второе нажатие уже ничего не найдёт.
+    const facts = factsOf(record);
     const taken = store.take(record.token);
     if (!taken) { await answer(t("telegram.command.stale")); return; }
     await answer();
     await redraw;
     if (choice === "no") await edit(taken, say(t(taken.step === "menu" ? "liver.telegram.closed" : "liver.telegram.cancelled"))).catch(quiet("отмена не показана"));
-    else if (confirming?.token === taken.token && confirming.action === choice) await run(action, taken);
-    else await ask(action, taken);
+    else if (confirming?.token === taken.token && confirming.action === choice) await run(action, taken, confirming.checked);
+    else if (action.checked && !facts.checked) void probeAndAsk(action, taken).catch(quiet("вопрос после проверки")); // приём сообщений её не ждёт
+    else await ask(action, taken, facts);
   }
 
-  async function ask(action, before) {
+  /** О чём меню ещё не знает (просьба агента, новый процесс): сначала проверка, чтобы в вопросе был номер версии. */
+  async function probeAndAsk(action, before) {
+    await edit(before, say(t("liver.telegram.checking"))).catch(quiet("проверка не показана"));
+    const facts = { ...liverFacts(env), ...await probe() };
+    if (store.read()) await edit(before, say(t("liver.telegram.expired"))); // тем временем открыли другое
+    else await ask(action, before, facts);
+  }
+
+  async function ask(action, before, facts) {
+    if (!mayRun(action, facts)) { await edit(before, say(t("liver.telegram.failed", { reason: whyNot(action, facts, t) }))); return; }
     const record = asked(before.chatId, before.messageId, { step: "confirm", action: action.id });
-    confirming = { token: record.token, action: action.id };
+    confirming = { token: record.token, action: action.id, checked: { update: facts.update, window: facts.window, checked: facts.checked } };
     keep(record);
     await call("editMessageText", {
       chat_id: record.chatId, message_id: record.messageId, reply_markup: confirmKeyboard(action, record.token, t),
-      text: say(`${t(`liver.action.${action.id}.ask`)}\n\n${t("liver.telegram.hint", { minutes })}`),
+      text: say(`${askText(action, facts, t)}\n\n${t("liver.telegram.hint", { minutes })}`),
     }).catch((error) => { // вопроса не видно — подтверждать нечего, под чужими словами он не останется
       confirming = null;
       store.take(record.token);
@@ -164,18 +181,18 @@ export function createLiverCommand({ env, target, t, say, call, log, now, store,
     });
   }
 
-  async function run(action, taken) {
+  async function run(action, taken, checked) {
     const refuse = (reason) => edit(taken, say(t("liver.telegram.failed", { reason }))).catch(quiet("отказ не показан"));
-    const facts = liverFacts(env);
+    const facts = { ...liverFacts(env), ...checked };
     if (!facts.running) { await refuse(t("liver.status.service.down")); return; }
-    if (!mayRun(action, facts)) { await refuse(t("liver.telegram.nothing")); return; }
+    if (!mayRun(action, facts)) { await refuse(whyNot(action, facts, t)); return; }
     // Отметка — до правки сообщения: снимут процесс между ней и командой — новый скажет, что не начато.
     const starting = { ...taken, action: action.id, state: "starting", queuedAt: now(), ...(action.job ? { jobId: newToken() } : {}) };
     store.write(starting);
     await edit(taken, say(t(`liver.action.${action.id}.doing`))).catch(quiet("начало не показано")); // до команды: потом процесс могут снять
     if (!store.take(starting.token)) { log("правка сообщения шла слишком долго: действие уже названо неначатым"); return; }
     const queued = { ...starting, state: "queued", queuedAt: now() };
-    try { queued.commandId = send(action, queued.jobId); } catch (error) {
+    try { queued.commandId = send(action, queued.jobId, action.id === "update" ? facts.update.target : ""); } catch (error) {
       log(`команда не отдана: ${error?.message ?? error}`);
       await refuse(error?.key ? messageOf(error, t) : t("restart.telegram.not_queued"));
       return;

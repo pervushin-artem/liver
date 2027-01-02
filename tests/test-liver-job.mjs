@@ -12,7 +12,7 @@ import test from "node:test";
 
 import { enqueueCommand, readFleetStatus } from "../console-core/agent-status.mjs";
 import { tryFileLock } from "../console-core/file-lock.mjs";
-import { readNewWindow, translator } from "../console-core/i18n.mjs";
+import { readNewWindow, translator, writeNewWindow } from "../console-core/i18n.mjs";
 import { liverJobValue, parseLiverJob, readLiverJob } from "../console-core/liver-jobs.mjs";
 import { OwnerMessageError } from "../console-core/owner-message.mjs";
 import { beginPause, markStopped, writePause } from "../console-core/agent-pause.mjs";
@@ -37,7 +37,8 @@ import { OWNER, liverWorld } from "./helpers/liver-world.mjs";
 const JOB_CLI = fileURLToPath(new URL("../console-core/liver-job-cli.mjs", import.meta.url));
 const T = translator("en");
 const SECRET = "s".repeat(43);
-const jobOf = (kind) => parseLiverJob(liverJobValue(kind, newToken(), "claude:cook"));
+const COMMIT = "c".repeat(40);
+const jobOf = (kind) => parseLiverJob(liverJobValue(kind, newToken(), "claude:cook", kind === "update" ? COMMIT : ""));
 const failed = (kind, reason) => T(`liver.job.${kind}.failed`, { reason });
 const DETAILS = T("liver.job.details", { file: restartLogName });
 const KEPT = T("liver.job.agents_kept");
@@ -68,7 +69,6 @@ function fakeSteps({ stuck = [], answers = {}, ...own } = {}) {
   } };
 }
 const FAST = { replaceMs: 300, stepMs: 10, tellMs: 200, tellStepMs: 10 };
-const FOUND = { supported: true, available: true, target: "abc" };
 
 /** Сделать дело на подставных шагах: что просили, что сказали, что записано. */
 async function run(w, kind, options) {
@@ -122,19 +122,13 @@ test("на паузе о работе агентов не говорят: они
   assert.deepEqual(texts, [serviceText(`${T("liver.job.restart.done", { version: "1.0" })} ${T("liver.job.agents_paused")}`, T)]);
 });
 
-test("обновление: нет новой версии, поставлена, не поставлена, поставлена без перезапуска — разными словами", async (t) => {
+test("обновление: ставится названная владельцу правка; поставлена, не поставлена, поставлена без перезапуска — разными словами", async (t) => {
   const w = liverWorld(t);
-  const update = async (answers, options) => run(w, "update", { answers: { "/api/update/check": FOUND, ...answers }, ...options });
+  const update = async (answers, options) => run(w, "update", { answers, ...options });
   const texts = (text) => [serviceText(text, T)];
-  const none = await update({ "/api/update/check": { supported: true, available: false } });
-  assert.deepEqual([none.texts, none.asked.length, none.state.ok], [texts(T("liver.job.update.none", { version: "1.0" })), 1, true]);
   const done = await update({ "/api/update": { restarting: true } });
-  assert.deepEqual(done.asked.at(-1), ["POST", "/api/update", { target: "abc", window: false }]);
+  assert.deepEqual(done.asked, [["POST", "/api/update", { target: COMMIT, window: false }]]);
   assert.deepEqual(done.texts, texts(`${T("liver.job.update.done", { from: "1.0", to: "1.1" })} ${KEPT}`));
-  assert.deepEqual((await update({ "/api/update/check": { error: "no network" } })).texts, texts(failed("update", foreign("no network"))));
-  assert.deepEqual((await update({ "/api/update/check": { supported: false } })).texts, texts(failed("update", T("liver.job.unsupported"))));
-  const unreadable = T("liver.job.git_unreadable", { error: "dubious ownership at …" });
-  assert.deepEqual((await update({ "/api/update/check": { supported: false, problem: "dubious ownership at '/home/runneradmin/app'" } })).texts, texts(failed("update", `${unreadable} ${DETAILS}`)), "почему git не читается — не теряется");
   assert.deepEqual((await update({ "/api/update": new Error("disk full") })).texts, texts(failed("update", foreign("disk full"))));
   const stuck = (reason) => texts(failed("update", T("liver.job.update.stuck", { version: "1.1", reason })));
   assert.deepEqual((await update({ "/api/update": { restarting: false, restartError: "no helper" } })).texts, stuck(foreign("no helper")));
@@ -144,6 +138,7 @@ test("обновление: нет новой версии, поставлена
 test("окно: новое — только готовое; выбранное открывается заново, если Liver открыт", async (t) => {
   const w = liverWorld(t);
   const texts = (text) => [serviceText(text, T)];
+  writeNewWindow(w.env, false);
   assert.deepEqual((await run(w, "winnew")).texts, texts(failed("winnew", T("liver.job.window.not_ready"))));
   assert.equal(readNewWindow(w.env), false);
   assert.deepEqual((await run(w, "winnew", { windowState: () => "ready" })).texts, texts(T("liver.job.window.saved")));
@@ -156,12 +151,14 @@ test("окно: новое — только готовое; выбранное �
 
 test("проверка новой версии ничего не меняет и не пишет владельцу", async (t) => {
   const w = liverWorld(t);
-  const found = await run(w, "check", { update: async () => ({ supported: true, available: true, latest: "9.9.9" }) });
-  assert.deepEqual([found.asked, found.said, found.state.data.update], [[], [], { available: true, latest: "9.9.9" }]);
+  const found = await run(w, "check", { update: async () => ({ supported: true, available: true, latest: "9.9.9", target: COMMIT, rewritten: true }) });
+  assert.deepEqual([found.asked, found.said, found.state.data.update], [[], [], { available: true, latest: "9.9.9", target: COMMIT, rewritten: true }]);
   const offline = await run(w, "check", { update: async () => { throw new Error("no network"); } });
   assert.deepEqual(offline.state.data.update, { reason: foreign("no network") });
-  const broken = await run(w, "check", { update: async () => ({ supported: false, problem: "bad index" }) });
-  assert.deepEqual(broken.state.data.update, { reason: `${T("liver.job.git_unreadable", { error: "bad index" })} ${DETAILS}` });
+  const manual = await run(w, "check", { update: async () => ({ supported: false }) });
+  assert.deepEqual(manual.state.data.update, { reason: T("liver.job.unsupported") });
+  const broken = await run(w, "check", { update: async () => ({ supported: false, problem: "dubious ownership at '/home/runneradmin/app'" }) });
+  assert.deepEqual(broken.state.data.update, { reason: `${T("liver.job.git_unreadable", { error: "dubious ownership at …" })} ${DETAILS}` });
 });
 
 test("дело одно за раз, и каждое — один раз: повтор того же номера ничего не делает", async (t) => {

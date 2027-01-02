@@ -28,10 +28,28 @@ export const LIVER_ACTIONS = Object.freeze([
   { id: "sleepoff", command: { action: "sleep", value: "off" }, available: (facts) => facts.sleep === true },
   { id: "sleepon", command: { action: "sleep", value: "on" }, available: (facts) => facts.sleep === false },
   { id: "winnew", job: true, checked: true, available: (facts) => Boolean(facts.window?.ready && !facts.window.on) },
-  { id: "winold", job: true, checked: true, available: (facts) => Boolean(facts.window?.on) },
+  { id: "winold", job: true, checked: true, available: (facts) => Boolean(facts.window?.ready && facts.window.on) },
 ]);
 
 export const liverAction = (id) => LIVER_ACTIONS.find((action) => action.id === id) ?? null;
+/** Номер новой версии; его история без меток — начало правки, как в окне обновления. */
+const updateName = ({ latest, target }) => (latest ? formatVersion(latest) : String(target ?? "").slice(0, 7));
+
+/** Вопрос о действии. Непроверенное обновление — без номера; историю на GitHub переписали — сказать до согласия. */
+export function askText(action, facts, t) {
+  if (action.id !== "update") return t(`liver.action.${action.id}.ask`);
+  if (!facts.update?.available) return t("liver.ask.update");
+  const text = t("liver.action.update.ask", { version: updateName(facts.update) });
+  return facts.update.rewritten ? `${text}\n\n${t("update.rewritten_note")}` : text;
+}
+
+/** Почему действие сейчас ни к чему (mayRun — нет). */
+export function whyNot(action, facts, t) {
+  if (action.id === "update" && (!facts.update || facts.update.reason)) return t("liver.status.update.unknown", { reason: facts.update?.reason || t("liver.status.update.no_answer") });
+  if (action.id === "winnew" && !facts.window?.on) return t("liver.job.window.not_ready");
+  return t("liver.telegram.nothing");
+}
+
 /** Есть ли что делать; того, что ещё не проверено, не отрицает. */
 export const mayRun = (action, facts) => (action.checked && !facts.checked) || action.available(facts);
 
@@ -60,7 +78,7 @@ export function liverFacts(env = process.env) {
 function updateLine({ update, checked }, t) {
   if (!checked) return t("liver.status.update.checking");
   if (!update || update.reason) return t("liver.status.update.unknown", { reason: update?.reason || t("liver.status.update.no_answer") });
-  return update.available ? t("liver.status.update.available", { latest: formatVersion(update.latest ?? "?") }) : t("liver.status.update.none");
+  return update.available ? t("liver.status.update.available", { latest: updateName(update) }) : t("liver.status.update.none");
 }
 
 /** Состояние панели словами. */

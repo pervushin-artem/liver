@@ -176,7 +176,7 @@ try {
     Assert-Equal 'забранные команды удалены, временный файл не тронут' ((@([IO.Directory]::GetFiles($commands) | ForEach-Object { [IO.Path]::GetFileName($_) }) | Sort-Object) -join ',') 'aaaaaaaa06.json.tmp-1,bad name!.json'
 
     # Предел значения — один на обе стороны очереди; самое длинное дело панели — с id агента в 64 знака.
-    $longest = 'restart:' + ('a' * 16) + ':claude:' + ('b' * 64)
+    $longest = 'update:' + ('a' * 16) + ':claude:' + ('b' * 64) + ':' + ('c' * 40)
     & $write 'bbbbbbbb01.json' ('{"action":"liver","value":"' + $longest + '","issuedAt":"' + $iso + '"}')
     & $write 'bbbbbbbb02.json' ('{"action":"pause","value":"program:' + ('c' * 64) + '","issuedAt":"' + $iso + '"}')
     & $write 'bbbbbbbb03.json' ('{"action":"pause","value":"' + ('d' * ($script:panelActions.ValueMaxLength + 1)) + '","issuedAt":"' + $iso + '"}')

@@ -16,7 +16,7 @@ import { chatReason } from "../console-core/chat-reason.mjs";
 import { createForeignLog } from "../console-core/foreign-log.mjs";
 import { availableLanguages, translator } from "../console-core/i18n.mjs";
 import { ID_MAX_LENGTH } from "../console-core/id-rules.mjs";
-import { LIVER_ACTIONS, liverFacts, liverStatusText } from "../console-core/liver-actions.mjs";
+import { LIVER_ACTIONS, askText, liverAction, liverFacts, liverStatusText } from "../console-core/liver-actions.mjs";
 import { askLiver } from "../console-core/liver-ask.mjs";
 import { claimLiverJob, liverJobValue, parseLiverJob, readLiverJob, updateLiverJob } from "../console-core/liver-jobs.mjs";
 import { createPausedListener } from "../console-core/liver-paused.mjs";
@@ -31,6 +31,7 @@ import { AGENT, GROUP, GUEST, OWNER, buttons, command, fakeApi, liverWorld, pres
 const TIMERS = fileURLToPath(new URL("../console-core/timers.mjs", import.meta.url));
 const T = translator("en");
 const say = (text) => serviceText(text, T);
+const SHA = "ab12cd3".padEnd(40, "0");
 const label = (id) => T(`liver.action.${id}.button`);
 const make = (w, api, extra = {}) => createPanelCommands({ stateDir: w.stateDir, call: api.call, env: w.env, agent: AGENT, stepMs: 10, ...extra });
 const pauseAll = (w, keys = ["claude:cook"]) => writePause(markStopped(beginPause(null, keys.map((key) => ({
@@ -45,6 +46,12 @@ async function menu(commands, api) {
   const sent = api.of("sendMessage").at(-1);
   const messageId = api.lastId;
   return { sent, messageId, data: (id) => buttons(sent).find((b) => b.text === label(id))?.callback_data };
+}
+/** Служба ответила на проверку, которой ещё никто не взял. */
+async function answerCheck(w, data) {
+  const job = await until(() => w.checks().map(({ value }) => parseLiverJob(value)).find(({ id }) => !readLiverJob(w.env, id)), { what: "просьба проверить" });
+  claimLiverJob(w.env, job);
+  updateLiverJob(w.env, job.id, { state: "done", ok: true, data });
 }
 /** Меню и выбор действия: вопрос и его кнопки. */
 async function choose(commands, api, id) {
@@ -197,18 +204,54 @@ test("новая версия и новое окно — кнопками, ко�
   const commands = make(w, api);
   const { sent, messageId, data } = await menu(commands, api);
   assert.ok(sent.text.includes(T("liver.status.update.checking")) && !data("update") && !data("winnew"));
-  const [check] = w.checks();
-  const job = parseLiverJob(check.value);
-  claimLiverJob(w.env, job);
-  updateLiverJob(w.env, job.id, { state: "done", ok: true, data: { update: { available: true, latest: "99.1.0" }, window: { on: false, ready: true } } });
+  await answerCheck(w, { update: { available: true, latest: "99.1.0", target: SHA }, window: { on: false, ready: true } });
   const redrawn = await until(() => edits(api).at(-1), { what: "меню после проверки" });
   assert.equal(redrawn.message_id, messageId);
   assert.ok(redrawn.text.includes("99.1"), redrawn.text);
   const update = buttons(redrawn).find((b) => b.text === label("update"));
   assert.ok(update && buttons(redrawn).some((b) => b.text === label("winnew")) && !buttons(redrawn).some((b) => b.text === label("winold")));
   await commands.callback(press(update.callback_data, { messageId }));
-  await commands.callback(press(buttons(edits(api).at(-1))[0].callback_data, { messageId }));
-  assert.equal(parseLiverJob(w.commands()[0].value).kind, "update");
+  const asked = edits(api).at(-1);
+  assert.ok(asked.text.includes("99.1") && !asked.text.includes(T("update.rewritten_note")), asked.text);
+  await commands.callback(press(buttons(asked)[0].callback_data, { messageId }));
+  const sent2 = parseLiverJob(w.commands()[0].value);
+  assert.deepEqual([sent2.kind, sent2.commit], ["update", SHA], "ставится названное");
+});
+
+test("окно: предлагается другое, чем выбрано; пока новое не готово — ни одного: откроется прежнее", () => {
+  const offered = (window) => ["winnew", "winold"].filter((id) => liverAction(id).available({ window, checked: true }));
+  assert.deepEqual([{ on: true, ready: true }, { on: false, ready: true }, { on: true, ready: false }, { on: false, ready: false }].map(offered), [["winold"], ["winnew"], [], []]);
+});
+
+test("вопрос об обновлении: номер не известен — начало правки; историю переписали — сказано до согласия", (t) => {
+  const ask = (update) => askText(liverAction("update"), { update, checked: true }, T);
+  assert.ok(ask({ available: true, latest: null, target: SHA }).includes("ab12cd3"));
+  const status = liverStatusText({ ...liverFacts(liverWorld(t).env), running: true, sleep: true, checked: true, update: { available: true, latest: null, target: SHA } }, T);
+  assert.ok(status.includes("ab12cd3") && !status.includes("?"), status);
+  assert.ok(ask({ available: true, latest: "99.1.0", target: SHA, rewritten: true }).endsWith(T("update.rewritten_note")));
+});
+
+test("агент просит обновить: номера ещё никто не знает — бот проверяет сам и спрашивает уже с ним", async (t) => {
+  const w = liverWorld(t);
+  w.service();
+  const api = fakeApi();
+  const commands = make(w, api);
+  const pressRequest = async (update) => {
+    await askLiver("update", { env: w.env, caller, send: async () => 901 });
+    await commands.callback(press(`lvr-liver:update:${record(w).token}`, { messageId: 901 }));
+    assert.equal(edits(api).at(-1).text, say(T("liver.telegram.checking")));
+    const seen = edits(api).length;
+    await answerCheck(w, { update });
+    return until(() => edits(api)[seen], { what: "вопрос после проверки" });
+  };
+  const none = await pressRequest({ available: false });
+  assert.equal(none.text, say(T("liver.telegram.failed", { reason: T("liver.telegram.nothing") })));
+  const asked = await pressRequest({ available: true, latest: "99.1.0", target: SHA, rewritten: true });
+  assert.ok(asked.text.includes("99.1") && asked.text.includes(T("update.rewritten_note")), asked.text);
+  assert.deepEqual(w.commands(), []);
+  await until(() => existsSync(join(w.stateDir, LIVER_FILE)), { what: "запрос" });
+  await commands.callback(press(buttons(asked)[0].callback_data, { messageId: 901 }));
+  assert.equal(parseLiverJob(w.commands()[0].value).commit, SHA);
 });
 
 test("действие службы: её ответ — владельцу; пауза — без своего «готово», об отказе говорит", async (t) => {
@@ -268,7 +311,7 @@ test("итог дела панели: сказал исполнитель — в
 
 /** Чего владелец из Telegram менять не может: доступ, токены, роли, код 2FA. Каталог — только это. */
 const foreignActions = (actions) => actions.filter(({ id, job, command: own }) => !/^[a-z0-9]{1,8}$/.test(id)
-  || (job ? !parseLiverJob(liverJobValue(id, newToken(), "claude:cook")) : !["pause", "sleep"].includes(own?.action) || !["on", "off"].includes(own.value))).map(({ id }) => id);
+  || (job ? !parseLiverJob(liverJobValue(id, newToken(), "claude:cook", id === "update" ? SHA : "")) : !["pause", "sleep"].includes(own?.action) || !["on", "off"].includes(own.value))).map(({ id }) => id);
 
 test("каталог: только перезапуск, обновление, пауза, сон и окно; у каждого действия — тексты на всех языках", () => {
   assert.deepEqual(foreignActions(LIVER_ACTIONS), []);
@@ -281,9 +324,10 @@ test("каталог: только перезапуск, обновление, �
 test("очередь службы: действие liver — только дело, номер и агент известного вида", () => {
   const id = newToken();
   const valid = (value) => { try { validateCommand({ action: "liver", value }); return true; } catch { return false; } };
-  for (const kind of ["check", "restart", "update", "winnew", "winold"]) assert.ok(valid(liverJobValue(kind, id, "codex:artist")), kind);
+  for (const kind of ["check", "restart", "update", "winnew", "winold"]) assert.ok(valid(liverJobValue(kind, id, "codex:artist", kind === "update" ? SHA : "")), kind);
+  assert.ok(!valid(liverJobValue("update", id, "codex:artist")) && !valid(liverJobValue("restart", id, "codex:artist", SHA)), "правка — у обновления, и только у него");
   // Самый длинный id годится; длиннее — нет. Предел самой очереди — один для служб всех систем (Test-AgentStatus.ps1).
-  assert.ok(valid(liverJobValue("restart", id, `claude:${"b".repeat(ID_MAX_LENGTH)}`)));
+  assert.ok(valid(liverJobValue("update", id, `claude:${"b".repeat(ID_MAX_LENGTH)}`, SHA)));
   assert.ok(!valid(liverJobValue("restart", id, `claude:${"b".repeat(ID_MAX_LENGTH + 1)}`)));
   assert.ok(validateCommand({ action: "pause", value: `program:${"я".repeat(64)}` }));
   for (const value of ["", "restart", `quit:${id}:claude:cook`, `restart:${id}:secretary:x`, `restart:short:claude:cook`, `restart:../../../../ab:claude:cook`, `restart:${id}:claude:../x`, `restart:${id}:claude:cook --x`, `restart:${id}:claude:cook\n`]) {
@@ -447,7 +491,7 @@ test("пауза: прошлое действие уже кончилось — 
   w.service({ "claude:cook": "closed" });
   pauseAll(w);
   const jobId = newToken();
-  const job = parseLiverJob(liverJobValue("update", jobId, "claude:cook"));
+  const job = parseLiverJob(liverJobValue("update", jobId, "claude:cook", SHA));
   const left = (state) => {
     writeFileSync(join(w.stateDir, LIVER_FILE), JSON.stringify({ version: 1, token: newToken(), chatId: OWNER, messageId: 77, state: "queued", step: "confirm", action: "update", queuedAt: Date.now(), jobId, commandId: newToken() }));
     updateLiverJob(w.env, jobId, state);
