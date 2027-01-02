@@ -38,7 +38,7 @@ import { uptime } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { loadConfig, registryOrNull } from "../console-core/config.mjs";
+import { loadConfig } from "../console-core/config.mjs";
 import { windowsProgram } from "../console-core/platform/exec-search.mjs"; // и не искать программы в текущей папке
 import { pidAlive, processInfoFromPs } from "../console-core/platform/processes.mjs";
 import { windowsPowerShellEnv } from "../console-core/winps.mjs";
@@ -47,7 +47,7 @@ import { engineIdOf } from "../console-core/engines.mjs";
 import { withFileLock } from "../console-core/file-lock.mjs";
 import { readJsonRequired, retryTransient, writeFileAtomic } from "../console-core/fsutil.mjs";
 import { unregisteredAgentDirs } from "../console-core/isolation.mjs";
-import { hasLegacyData, LIVER_MARKER, consoleHome, secretaryRoot, legacyDataDirs, liverDataRoot, liverDataTarget, liverDirs, stateDirOrProblem } from "../console-core/paths.mjs";
+import { hasLegacyData, LIVER_MARKER, consoleHome, secretaryRoot, legacyDataDirs, liverDataRoot, liverDataTarget, liverDirs } from "../console-core/paths.mjs";
 import { liverMoveFile } from "../console-core/move-pending.mjs";
 import { undoJournal } from "../console-core/undo-journal.mjs";
 
@@ -367,33 +367,8 @@ export function refuseLiveUnderTest(env, what) {
  * progress({ done, total, waiting }) — пока служба останавливает агентов: сколько
  * остановилось и кого ещё ждём (по именам). Сбой — MoveError с кодом.
  */
-export async function stopEverything(env, log, saved, options = {}) {
+export async function stopEverything(env, log, saved, { stopPanel = true, progress = () => {}, quitWaitMs = QUIT_WAIT_MS, exitWaitMs = SUPERVISOR_EXIT_WAIT_MS, isAlive = pidAlive, stepMs = 500, settleMs = 3000 } = {}) {
   refuseLiveUnderTest(env, "остановка службы");
-  const restoreMarks = await rememberStopMarks(env, log);
-  // Сбой остановки — тоже: часть агентов служба уже успела отметить.
-  try { await stopServiceAndPanel(env, log, saved, options); } finally { restoreMarks(); }
-}
-
-/**
- * Отметки «остановлен человеком» у агентов Claude и Codex: остановку для переезда или удаления человек о них
- * не просил. Возвращает функцию, которая снимает появившиеся с этих пор, — каталоги ещё на прежнем месте.
- */
-async function rememberStopMarks(env, log) {
-  const { clearStopped, stoppedAt } = await import("../console-core/operator-stop.mjs");
-  const unmarked = (agent) => {
-    try { return stoppedAt(agent) === null; }
-    catch (error) { log(`${agent.id}: отметка «остановлен» не прочитана: ${error.message}`); return false; } // остановке это не помеха
-  };
-  const agents = (registryOrNull(env)?.agents ?? []).map((agent) => ({ id: agent.id, stateDir: stateDirOrProblem(agent, env).stateDir }))
-    .filter((agent) => agent.stateDir && unmarked(agent));
-  return () => {
-    for (const agent of agents) {
-      try { clearStopped(agent); } catch (error) { log(`${agent.id}: отметка «остановлен» не снята: ${error.message}`); }
-    }
-  };
-}
-
-async function stopServiceAndPanel(env, log, saved, { stopPanel = true, progress = () => {}, quitWaitMs = QUIT_WAIT_MS, exitWaitMs = SUPERVISOR_EXIT_WAIT_MS, isAlive = pidAlive, stepMs = 500, settleMs = 3000 }) {
   const { commandsDir, enqueueCommand, readCommandResult, readFleetStatus } = await import("../console-core/agent-status.mjs");
   const { stopDaemon } = await import("../console-core/timers.mjs");
   // Нынешние места (до переезда данных — прежние, после — Liver).
@@ -404,6 +379,7 @@ async function stopServiceAndPanel(env, log, saved, { stopPanel = true, progress
   saved.stoppedSecretaries = existsSync(legacy.secretary) ? readdirSync(legacy.secretary).filter((n) => existsSync(join(legacy.secretary, n, "operator-stop.json"))) : [];
   const status = readFleetStatus(env);
   const { agentTitle } = await import("../console-core/move-progress.mjs");
+  const { registryOrNull } = await import("../console-core/config.mjs");
   const title = agentTitle(registryOrNull(env));
   saved.before = status.agents.map(({ key, name, pid, state }) => ({ key, name: title(name), pid, state }));
   if (status.reason === "unreadable") throw new MoveError("service-unknown", {}, "снимок службы не читается: работает ли она — неизвестно");

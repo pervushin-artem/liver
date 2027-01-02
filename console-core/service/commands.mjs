@@ -51,7 +51,8 @@ export function createCommands(service) {
       // Сначала отметка выхода: присмотр, сон и таймеры больше никого не поднимают.
       run.quitting = true;
       if (value !== "agents") return answer(true, "registry.service.quit");
-      const outcome = await stopAll(agents, servicePause.dismiss(agents));
+      // Выход — не решение о каждом агенте: отметок «остановлен человеком» Claude и Codex не получают.
+      const outcome = await stopAll(agents, servicePause.dismiss(agents), { byOwner: false });
       return outcome.failed.length ? partial(outcome) : answer(true, "registry.service.quit_all");
     }
     if (action === "stop-all") {

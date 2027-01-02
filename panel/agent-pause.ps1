@@ -15,9 +15,6 @@ $script:pauseCacheStamp = [DateTime]::MinValue
 $script:pauseNextTick = [DateTime]::MinValue
 $script:pauseEnforced = $false
 $script:pauseGreeted = $false
-# Кого владелец остановил, пока лаунчер ещё поднимался (процесса нет — остановить нечего): ключ →
-# до какого времени останавливать, если всё-таки встанет. Новый запуск (Start-AgentFromRow) снимает.
-$script:pauseLateStops = @{}
 # Как часто проверять паузу: свой срок и программу — раз в 10 с, порцию подъёма — раз в 3 с.
 $script:pauseTickSeconds = 3
 
@@ -58,8 +55,9 @@ function Test-PauseHoldsAgent([string]$Key, [switch]$OrStarting) {
 }
 
 # Владелец останавливает агентов посреди подъёма: ждущих порции и поднимающихся подъём больше не
-# трогает (dismissFromResume в ядре). Возвращает имена тех, чей подъём отменён.
-function Stop-PauseResumeOf([object[]]$Rows) {
+# трогает (dismissFromResume в ядре). -Collective — как у Stop-AgentRowsBounded. Возвращает имена тех, чей
+# подъём отменён.
+function Stop-PauseResumeOf([object[]]$Rows, [switch]$Collective) {
     $pause = Get-FleetPause
     if (-not $pause -or [string]$pause.state -ne 'resuming') { return @() }
     $held = @($Rows | Where-Object { $_ -and (Test-PauseHoldsAgent ([string]$_.Key) -OrStarting) })
@@ -71,28 +69,11 @@ function Stop-PauseResumeOf([object[]]$Rows) {
     foreach ($row in $held) {
         if (@($answer.dismissed) -notcontains [string]$row.Key) { continue }
         $names += [string]$row.Бот
-        Set-AgentOperatorIntent $row $true   # порция отметку сняла: без неё его поднял бы сторож
-        if ($starting -contains [string]$row.Key -and -not ((Test-RowOccupied $row) -and @(Get-RowStopTargets $row).Count -gt 0)) { $script:pauseLateStops[[string]$row.Key] = (Get-Date).AddMinutes(2) }
+        if (-not $Collective -or $row.Kind -eq 'secretary') { Set-AgentOperatorIntent $row $true }   # порция отметку сняла: без неё его поднял бы сторож
+        if ($starting -contains [string]$row.Key -and -not ((Test-RowOccupied $row) -and @(Get-RowStopTargets $row).Count -gt 0)) { Add-LateStop $row }
     }
     if ($names.Count -gt 0) { Write-SupervisorLog ('пауза агентов: подъём отменён владельцем: {0}' -f ($names -join ', ')) }
     return $names
-}
-
-# Лаунчер, открытый до остановки, всё-таки встал — остановить: решение владельца уже принято.
-function Stop-PauseLateStarts {
-    if ($script:pauseLateStops.Count -eq 0) { return }
-    $script:processSnapshot = $null
-    $fresh = @(Get-AgentStatusRows)
-    foreach ($key in @($script:pauseLateStops.Keys)) {
-        $row = Find-RowByKey $fresh $key
-        if ($row -and (Test-RowOccupied $row)) {
-            Write-SupervisorLog ('пауза агентов: {0} встал после остановки, останавливаю' -f $row.Бот)
-            $result = Stop-AgentRowsBounded @($row)
-            if (@($result.Failed).Count -gt 0 -and (Get-Date) -lt $script:pauseLateStops[$key]) { continue }
-        }
-        elseif ((Get-Date) -lt $script:pauseLateStops[$key]) { continue }
-        $script:pauseLateStops.Remove($key)
-    }
 }
 
 function Select-RowsNotHeldByPause([object[]]$Rows) {
@@ -108,24 +89,11 @@ function Test-PauseNoticesOverdue {
 }
 
 function Invoke-PauseCli([string]$Command, $InputObject) {
-    $out = Join-Path ([IO.Path]::GetTempPath()) ("panel-pause-out-{0}.json" -f [guid]::NewGuid().ToString('N'))
-    $in = Join-Path ([IO.Path]::GetTempPath()) ("panel-pause-in-{0}.json" -f [guid]::NewGuid().ToString('N'))
-    $savedPreference = $ErrorActionPreference
-    try {
-        [IO.File]::WriteAllText($in, (ConvertTo-Json -InputObject $InputObject -Depth 8 -Compress), (New-Object Text.UTF8Encoding $false))
-        $ErrorActionPreference = 'Continue'
-        $null = & node $script:pauseCli $Command --input $in --json-out $out 2>$null
-        $ErrorActionPreference = $savedPreference
-        if (-not (Test-Path -LiteralPath $out)) { throw (Get-PanelText 'ps.timers.no_node') }
-        $result = [IO.File]::ReadAllText($out, [Text.Encoding]::UTF8) | ConvertFrom-Json
-        if ($result.error) { throw [string]$result.error }
-        $script:pauseCacheStamp = [DateTime]::MinValue   # файл паузы мог измениться — перечитать
-        return $result
-    }
-    finally {
-        $ErrorActionPreference = $savedPreference
-        foreach ($file in @($in, $out)) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
-    }
+    $result = Invoke-NodeJson @($script:pauseCli, $Command) $InputObject
+    if ($null -eq $result) { throw (Get-PanelText 'ps.timers.no_node') }
+    if ($result.error) { throw [string]$result.error }
+    $script:pauseCacheStamp = [DateTime]::MinValue   # файл паузы мог измениться — перечитать
+    return $result
 }
 
 # Строка флота для ядра (agent-pause.mjs rememberAgent): что агент делал до паузы. Фоновая
@@ -168,7 +136,7 @@ function Invoke-AgentPause([string]$Value, [object[]]$Rows) {
     Write-SupervisorLog ('пауза агентов: останавливаю {0}' -f $alive.Count)
     $failed = @()
     if ($alive.Count -gt 0) {
-        $result = Stop-AgentRowsBounded $alive -ByPause -OnProgress {
+        $result = Stop-AgentRowsBounded $alive -Collective -OnProgress {
             param($Done, $Total, $Waiting)
             if (((Get-Date) - $script:lastPublishAt).TotalSeconds -lt 2) { return }
             Publish-PanelStatus $script:latestRows (Get-PanelText 'pause.notice.stopping' @{ done = $Done; total = $Total })
@@ -193,24 +161,10 @@ function Invoke-AgentPause([string]$Value, [object[]]$Rows) {
 function Stop-PauseModelServer {
     $configPath = Join-Path (Get-AgentConsoleHome) 'model-server\config.json'
     if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) { return '' }
-    $out = Join-Path ([IO.Path]::GetTempPath()) ("panel-pause-models-{0}.json" -f [guid]::NewGuid().ToString('N'))
-    $savedAgent = $env:AGENT_CONSOLE_AGENT_ID
-    $savedPreference = $ErrorActionPreference
-    try {
-        $env:AGENT_CONSOLE_AGENT_ID = $null
-        $ErrorActionPreference = 'Continue'
-        $null = & node $script:pauseModelCli 'stop' '--json-out' $out 2>$null
-        if (-not (Test-Path -LiteralPath $out)) { throw 'node: model server CLI gave no answer' }
-        $result = [IO.File]::ReadAllText($out, [Text.Encoding]::UTF8) | ConvertFrom-Json
-        if ($result.error) { throw [string]$result.error }
-        if ($result.stopped) { return ' ' + (Get-PanelText 'pause.answer.models_stopped') }
-        return ''
-    }
-    finally {
-        $env:AGENT_CONSOLE_AGENT_ID = $savedAgent
-        $ErrorActionPreference = $savedPreference
-        Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
-    }
+    $result = Invoke-NodeJson @($script:pauseModelCli, 'stop') $null 60   # занятый демон выходит до полуминуты
+    if ($null -eq $result) { throw 'node: model server CLI gave no answer' }
+    if ($result.error) { throw [string]$result.error }
+    return $(if ($result.stopped) { ' ' + (Get-PanelText 'pause.answer.models_stopped') } else { '' })
 }
 
 # Тик паузы — из цикла супервизора: свой конец паузы (срок, закрытая программа) и порции
@@ -218,7 +172,7 @@ function Stop-PauseModelServer {
 function Invoke-AgentPauseTick([object[]]$Rows) {
     if ((Get-Date) -lt $script:pauseNextTick) { return '' }
     $script:pauseNextTick = (Get-Date).AddSeconds($script:pauseTickSeconds)
-    Stop-PauseLateStarts
+    Stop-LateStarts   # и остановленных без всякой паузы: тик — тот же, раз в 3 с
     $pause = Get-FleetPause
     if (-not $pause) { return '' }
     # Досказать людям: первый тик — то, что не успел прежний супервизор; отметка — не доделала отправка.
@@ -241,7 +195,7 @@ function Invoke-AgentPauseTick([object[]]$Rows) {
             $late = @($Rows | Where-Object { -not $_.Problem -and (Test-RowOccupied $_) -and ($early -or $listed -contains [string]$_.Key) })
             if ($late.Count -gt 0) {
                 Write-SupervisorLog ('пауза агентов: поднялись во время остановки, останавливаю: {0}' -f (@($late | ForEach-Object { $_.Бот }) -join ', '))
-                $null = Stop-AgentRowsBounded $late -ByPause
+                $null = Stop-AgentRowsBounded $late -Collective
             }
         }
         # Отметить остановленных: им в чат уйдёт «на паузе». Остановленный только что ($late)

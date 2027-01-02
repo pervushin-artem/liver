@@ -28,9 +28,9 @@ import { addTimer, fireNow, listStartRequests, loadTimers, readInbox, takeEvents
 
 const MIN = 60_000;
 
-test("подъёмы: 1, 5, 15 минут, три за час, дальше — только человек", () => {
+test("подъёмы: 1, 5, 15 минут, три за час; сдавшийся — через 1, 2, 4 и по 6 часов, новое сообщение — через 15 минут; проработал 15 минут — счёт с начала", () => {
   const state = newRestartState();
-  const at = (minutes) => decideRestart(state, { alive: false, now: minutes * MIN });
+  const at = (minutes, extra) => decideRestart(state, { alive: false, now: minutes * MIN, ...extra });
   assert.equal(at(0), "wait");
   assert.equal(at(0.9), "wait");
   assert.equal(at(1), "restart");
@@ -44,9 +44,24 @@ test("подъёмы: 1, 5, 15 минут, три за час, дальше — 
   assert.equal(at(25), "restart");
   noteRestartAttempt(state, 25 * MIN);
   assert.equal(at(26), "gave-up");
-  assert.equal(at(500), "gave-up", "час прошёл, но сам больше не поднимается");
-  assert.equal(decideRestart(state, { alive: true, now: 501 * MIN }), "alive");
-  assert.equal(at(502), "wait", "ожил — счёт новый");
+  // Редкие попытки: срок — от падения, замеченного через минуту после прежней.
+  let fell = 26;
+  for (const hours of [1, 2, 4, 6, 6]) {
+    const due = fell + hours * 60;
+    assert.deepEqual([at(due - 1), at(due)], ["gave-up", "restart"], `через ${hours} ч`);
+    noteRestartAttempt(state, due * MIN);
+    fell = due + 1;
+    assert.equal(at(fell), "gave-up");
+  }
+  assert.deepEqual([at(fell + 14, { message: true }), at(fell + 15, { message: true })], ["gave-up", "restart"], "новое сообщение — раньше, но с выдержкой");
+  noteRestartAttempt(state, (fell + 15) * MIN);
+  const alive = (minutes) => { assert.equal(decideRestart(state, { alive: true, now: minutes * MIN }), "alive"); return state.gaveUpAt; };
+  const up = fell + 16;
+  assert.ok(alive(up) && alive(up + 14), "ожил — ещё не починился");
+  assert.equal(at(up + 15), "gave-up", "упал раньше срока — по-прежнему «падает»");
+  assert.ok(alive(up + 20));
+  assert.equal(alive(up + 35), null, "проработал положенное");
+  assert.deepEqual([at(up + 100), at(up + 101)], ["wait", "restart"], "счёт новый");
 });
 
 test("пока держат — попытка не тратится и отсчёт не начинается", () => {
@@ -325,7 +340,9 @@ test("падения: подъёмы по правилам, потом «пад�
   assert.equal(t.started.length, 3);
   t.time += 600 * MIN;
   assert.equal((await t.settle(service))["codex:cx"], "crash-loop");
-  assert.equal(t.started.length, 3);
+  assert.equal(t.started.length, 4, "спустя часы — одна редкая попытка");
+  assert.equal((await t.settle(service))["codex:cx"], "crash-loop");
+  assert.equal(t.started.length, 4);
   t.diesAtOnce = false;
   assert.equal((await t.command(service, "start", "codex:cx")).ok, true);
   assert.equal((await t.settle(service))["codex:cx"], "starting");

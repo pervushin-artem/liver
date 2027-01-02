@@ -1,16 +1,23 @@
-﻿# Правила подъёма упавшего — одни для сторожа секретарей (Invoke-SecretaryWatch) и для подъёма ради принятой
-# работы (Invoke-PendingWorkWake). Те же, что у службы Linux и macOS (console-core/service/restart-policy.mjs),
-# числа — restart в console-core\supervisor-policy.json:
+﻿# Правила подъёма упавшего — одни для сторожа секретарей (Invoke-SecretaryWatch), подъёма ради принятой
+# работы (Invoke-PendingWorkWake) и нового сообщения тому, кого уже поднимали (New-SupervisorSleepActions).
+# Те же, что у службы Linux и macOS (console-core/service/restart-policy.mjs), числа — restart в
+# console-core\supervisor-policy.json:
 #   - выдержка перед подъёмом растёт: 1, 5, 15 минут от момента, когда падение замечено;
-#   - третий подъём за час — последний: следующее падение в том же часе останавливает подъёмы, строка
-#     становится «ПАДАЕТ» и зовёт человека. Бесконечный круг прятал бы поломку за видимостью работы;
-#   - сдавшись, ждут человека (или пока агент не оживёт), а не пока попытки выйдут из часового окна.
-# Здесь только решения; запускает вызывающий. $State — его память: каталог агента -> запись.
+#   - третий подъём за час — последний частый: следующее падение в том же часе — «сдались». Строка становится
+#     «ПАДАЕТ», человеку сказано один раз. Дальше — редкие одиночные попытки, через 1, 2, 4 и по 6 часов: сбой
+#     сети ночью не оставит агента лежать до утра, а поломку частый круг не прячет;
+#   - сдавшемуся верят, когда он проработал steadyMinutes: тогда счёт сброшен и сказано, что он поднят. Упал
+#     раньше — он по-прежнему «ПАДАЕТ», и отсчёт попыток продолжается;
+#   - новое сообщение сдавшемуся редкой попытки не ждёт: с прошлого падения должна пройти только самая долгая
+#     обычная выдержка.
+# Здесь только решения; запускает вызывающий. $State — его память: каталог агента -> запись { DownSince —
+# замеченное падение; Restarts — когда поднимали; AwaitingUp — поднят, но живым ещё не виден; UpSince — с какого
+# момента снова жив; GaveUpAt — когда сдались ($null — нет); Retries — попыток с тех пор }.
 
 # Сдались ли: строка тогда «ПАДАЕТ», а не «упал».
 function Test-RaiseGaveUp([hashtable]$State, [string]$Dir) {
     $entry = $State[$Dir]
-    return [bool]($entry -and $entry.GaveUp)
+    return [bool]($entry -and $entry.GaveUpAt)
 }
 
 # Чем неживой агент отличается от спящего: 'crash-loop' — сдались, 'crashed' — поднимали, а он снова лежит;
@@ -18,12 +25,37 @@ function Test-RaiseGaveUp([hashtable]$State, [string]$Dir) {
 function Get-RaiseStateCode([hashtable]$State, [string]$Dir) {
     $entry = $(if ($State) { $State[$Dir] })
     if (-not $entry) { return '' }
-    if ($entry.GaveUp) { return 'crash-loop' }
+    if ($entry.GaveUpAt) { return 'crash-loop' }
     return $(if (@($entry.Restarts).Count -gt 0 -and $entry.DownSince) { 'crashed' } else { '' })
 }
 
 function Reset-RaiseMemory([hashtable]$State, [string]$Dir) {
     if ($State.ContainsKey($Dir)) { $State.Remove($Dir) }
+}
+
+function New-RaiseEntry($DownSince = $null) {
+    return [pscustomobject]@{ DownSince = $DownSince; Restarts = @(); AwaitingUp = $false; UpSince = $null; GaveUpAt = $null; Retries = 0 }
+}
+
+# Когда поднимать упавшего; падение не замечено — $null. -Message — его ждёт новое сообщение.
+function Get-RaiseDueAt($Entry, [switch]$Message) {
+    if (-not $Entry -or -not $Entry.DownSince) { return $null }
+    $policy = (Get-SupervisorPolicy).restart
+    $steps = @($policy.backoffMinutes); $done = @($Entry.Restarts).Count; $unit = 1
+    if ($Entry.GaveUpAt -and $Message) { $done = $steps.Count }
+    elseif ($Entry.GaveUpAt) { $steps = @($policy.retryHours); $done = [int]$Entry.Retries; $unit = 60 }
+    return ([datetime]$Entry.DownSince).AddMinutes($unit * [int]$steps[[Math]::Min($done, $steps.Count - 1)])
+}
+
+# Поднимать ли сейчас ради нового сообщения: счёта подъёмов нет или агент после них работал — сразу, упавшего
+# — по выдержке. Падение ещё не замечено — та же выдержка от самого подъёма: работа могла не прочитаться, и
+# замечать его некому.
+function Test-RaiseForMessage($Entry, [datetime]$Now) {
+    if (-not $Entry) { return $true }
+    if ($Entry.DownSince -and -not $Entry.AwaitingUp) { return ($Now -ge (Get-RaiseDueAt $Entry -Message)) }
+    if (-not $Entry.AwaitingUp -and -not $Entry.GaveUpAt) { return $true }
+    $raisedAt = @($Entry.Restarts)[-1]
+    return (-not $raisedAt -or $Now -ge $raisedAt.AddMinutes([int]@((Get-SupervisorPolicy).restart.backoffMinutes)[-1]))
 }
 
 function Resolve-RaisePlan {
@@ -35,24 +67,13 @@ function Resolve-RaisePlan {
     Строка: Dir, ProcessId (>0 — служба жива), StateCode ('manual' — тоже жива, запущена вручную), OperatorStopped, Disabled.
 
     .OUTPUTS
-    Revive — строки к подъёму; GaveUp — кто сдался ИМЕННО на этом тике (для журнала,
-    один раз); Recovered — кто снова жив после подъёма; Skipped — остальные
-    неживые с причиной. -FirstAtOnce — первый подъём без выдержки: агент не упал, его ждёт работа. Не заданные выдержки, предел и окно — из restart в
-    console-core\supervisor-policy.json (Get-SupervisorPolicy).
+    Revive — строки к подъёму (сдавшиеся — к редкой попытке: о ней не уведомляют); GaveUp — кто сдался ИМЕННО на
+    этом тике (для журнала, один раз); Recovered — чей подъём удался, { Row; DownSince — когда упал; UpAt — когда
+    ожил; GaveUp — из сдавшихся, такой уже проработал положенное }; Skipped — остальные неживые с причиной.
+    -FirstAtOnce — первый подъём без выдержки: агент не упал, его ждёт работа.
     #>
-    param(
-        [object[]]$Rows,
-        [hashtable]$State,
-        [datetime]$Now,
-        [int[]]$BackoffMinutes = @(),
-        [int]$MaxRestarts = 0,
-        [int]$WindowMinutes = 0,
-        [switch]$FirstAtOnce
-    )
+    param([object[]]$Rows, [hashtable]$State, [datetime]$Now, [switch]$FirstAtOnce)
     $policy = (Get-SupervisorPolicy).restart
-    if (@($BackoffMinutes).Count -eq 0) { $BackoffMinutes = @($policy.backoffMinutes | ForEach-Object { [int]$_ }) }
-    if ($MaxRestarts -le 0) { $MaxRestarts = [int]$policy.maxRestarts }
-    if ($WindowMinutes -le 0) { $WindowMinutes = [int]$policy.windowMinutes }
 
     $revive = @(); $gaveUp = @(); $recovered = @(); $skipped = @()
     foreach ($row in @($Rows)) {
@@ -64,13 +85,19 @@ function Resolve-RaisePlan {
 
         if ([int]$row.ProcessId -gt 0 -or [string]$row.StateCode -eq 'manual') {
             if ($entry) {
-                if ($entry.AwaitingUp) { $recovered += [pscustomobject]@{ Row = $row; DownSince = $entry.DownSince } }
+                if (-not $entry.UpSince) { $entry.UpSince = $Now }
+                if (-not $entry.GaveUpAt) { if ($entry.AwaitingUp) { $recovered += [pscustomobject]@{ Row = $row; DownSince = $entry.DownSince; UpAt = $Now; GaveUp = $false } } }
+                elseif (($Now - $entry.UpSince).TotalMinutes -ge [int]$policy.steadyMinutes) {
+                    $recovered += [pscustomobject]@{ Row = $row; DownSince = $entry.GaveUpAt; UpAt = $entry.UpSince; GaveUp = $true }
+                    $entry.GaveUpAt = $null
+                    $entry.Retries = 0
+                }
                 $entry.DownSince = $null
                 $entry.AwaitingUp = $false
-                $entry.GaveUp = $false
             }
             continue
         }
+        if ($entry) { $entry.UpSince = $null }
 
         # Решение оператора сильнее правил: остановленного не поднимаем и не помним.
         if ($row.OperatorStopped) { Reset-RaiseMemory $State $dir; $skipped += [pscustomobject]@{ Dir = $dir; Reason = 'operator-stop' }; continue }
@@ -82,26 +109,17 @@ function Resolve-RaisePlan {
         # Вкладка уже открыта (кнопкой, стартом или прошлым подъёмом) — ждём её.
         if ([string]$row.StateCode -eq 'starting') { $skipped += [pscustomobject]@{ Dir = $dir; Reason = 'starting' }; continue }
 
-        if (-not $entry) {
-            $entry = [pscustomobject]@{ DownSince = $(if ($FirstAtOnce) { $Now.AddDays(-1) }); Restarts = @(); AwaitingUp = $false; GaveUp = $false }
-            $State[$dir] = $entry
-        }
+        if (-not $entry) { $entry = $State[$dir] = New-RaiseEntry $(if ($FirstAtOnce) { $Now.AddDays(-1) }) }
         # Подъём, после которого служба так и не ожила, — тоже падение: отсчёт заново.
         if (-not $entry.DownSince -or $entry.AwaitingUp) { $entry.DownSince = $Now; $entry.AwaitingUp = $false }
-        $entry.Restarts = @($entry.Restarts | Where-Object { ($Now - $_).TotalMinutes -lt $WindowMinutes })
+        $entry.Restarts = @($entry.Restarts | Where-Object { ($Now - $_).TotalMinutes -lt [int]$policy.windowMinutes })
 
         $done = $entry.Restarts.Count
-        if ($entry.GaveUp -or $done -ge $MaxRestarts) {
-            if (-not $entry.GaveUp) { $entry.GaveUp = $true; $gaveUp += $row }
-            $skipped += [pscustomobject]@{ Dir = $dir; Reason = 'exhausted' }
-            continue
-        }
-        $wait = $BackoffMinutes[[Math]::Min($done, $BackoffMinutes.Count - 1)]
-        if (($Now - $entry.DownSince).TotalMinutes -lt $wait) {
-            $skipped += [pscustomobject]@{ Dir = $dir; Reason = 'backoff'; Attempt = $done + 1; DueAt = $entry.DownSince.AddMinutes($wait) }
-            continue
-        }
-        $revive += $row
+        if (-not $entry.GaveUpAt -and $done -ge [int]$policy.maxRestarts) { $entry.GaveUpAt = $Now; $entry.Retries = 0; $gaveUp += $row }
+        $due = Get-RaiseDueAt $entry
+        if ($Now -ge $due) { $revive += $row; continue }
+        if ($entry.GaveUpAt) { $skipped += [pscustomobject]@{ Dir = $dir; Reason = 'exhausted'; DueAt = $due } }
+        else { $skipped += [pscustomobject]@{ Dir = $dir; Reason = 'backoff'; Attempt = $done + 1; DueAt = $due } }
     }
     return [pscustomobject]@{ Revive = @($revive); GaveUp = @($gaveUp); Recovered = @($recovered); Skipped = @($skipped) }
 }
@@ -113,6 +131,6 @@ function Set-RaiseAttempted([hashtable]$State, [string]$Dir, [datetime]$Now) {
     if (-not $entry) { return 0 }
     $entry.Restarts = @($entry.Restarts) + $Now
     $entry.AwaitingUp = $true
+    if ($entry.GaveUpAt) { $entry.Retries++ }
     return @($entry.Restarts).Count
 }
-

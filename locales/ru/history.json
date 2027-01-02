@@ -12,7 +12,7 @@
   "history.state.stopped": "Остановлен",
   "history.state.disabled": "Выключен",
   "history.state.crashed": "Упал",
-  "history.state.crash_loop": "Падает раз за разом — панель перестала поднимать",
+  "history.state.crash_loop": "Падает раз за разом — панель пробует поднять редко",
   "history.state.limit": "Исчерпан лимит подписки {service}",
   "history.state.api_stall": "Оборвался на сбое связи с моделью",
   "history.state.need_login": "Вышел из аккаунта — нужен вход",

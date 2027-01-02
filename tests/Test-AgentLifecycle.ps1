@@ -651,18 +651,34 @@ try {
         if ($script:wakeSaid -eq (Get-PanelText 'registry.service.notice.gave_up' @{ name = 'a'; count = 3 })) { $gaveUpAt += $minute }
         $codes += Get-RaiseStateCode $script:pendingWake.Tried 'C:\x\a'
     }
-    Assert-True 'подъёмы — через 5 и 15 минут после падения, всего три за час, дальше не по кругу' (($raisedAt -join ',') -eq '6,22') ($raisedAt -join ',')
+    Assert-True 'подъёмы — через 5 и 15 минут после падения, всего три за час, дальше — через час и два' (($raisedAt -join ',') -eq '6,22,83') ($raisedAt -join ',')
     Assert-True 'сдались — сказано один раз' (($gaveUpAt -join ',') -eq '23') ($gaveUpAt -join ',')
     Assert-True 'видно человеку: сначала «упал», потом «ПАДАЕТ» — и через час тоже' ((@($codes | Select-Object -Unique) -join ',') -eq 'crashed,crash-loop') (@($codes | Select-Object -Unique) -join ',')
     $script:agentTokens = @{}; $script:agentTokenMissAt = @{}
     function global:Read-AgentBotToken([string]$Dir) { return '1:a' }
     Assert-True 'и в строке — «ПАДАЕТ», а не «спит»' ((Get-SleepStatusCode 'C:\x\a') -eq 'crash-loop') (Get-SleepStatusCode 'C:\x\a')
     $alive = New-DownRow 'a' 'idle'; $alive.ProcessId = 7
-    $null = Invoke-WakeLook @($alive) $t0.AddHours(4)
-    Assert-True 'ожил (подняло сообщение или человек) — больше не «ПАДАЕТ»' ((Get-RaiseStateCode $script:pendingWake.Tried 'C:\x\a') -eq '')
+    # Сбой кончился к третьему часу: следующая редкая попытка удаётся, и агент берёт задание.
+    $raisedAt = @()
+    foreach ($minute in 181..230) { if (-not $raisedAt.Count -and (Invoke-WakeLook @(New-DownRow 'a') $t0.AddMinutes($minute)) -eq 'a') { $raisedAt += $minute; $quiet = -not $script:wakeSaid } }
+    Assert-True 'поднялся сам, без уведомления о попытке' (($raisedAt -join ',') -eq '204' -and $quiet) ($raisedAt -join ',')
+    $upAt = $t0.AddMinutes(205)
+    $null = Invoke-WakeLook @($alive) $upAt
+    Assert-True 'ожил — ещё не починился' ((Get-RaiseStateCode $script:pendingWake.Tried 'C:\x\a') -eq 'crash-loop')
+    $null = Invoke-WakeLook @($alive) $upAt.AddMinutes(15)
+    Assert-True 'проработал 15 минут — больше не «ПАДАЕТ», и это сказано' ((Get-RaiseStateCode $script:pendingWake.Tried 'C:\x\a') -eq '' -and $script:wakeSaid -eq (Get-PanelText 'registry.service.notice.recovered' @{ name = 'a'; down = $t0.AddMinutes(23).ToString('HH:mm'); up = $upAt.ToString('HH:mm') })) $script:wakeSaid
     $script:workFor = @()
     $null = Invoke-WakeLook @(New-DownRow 'a' 'crashed') $t0.AddHours(5)
     Assert-True 'работы больше нет — счёт забыт' (-not $script:pendingWake.Tried.ContainsKey('C:\x\a'))
+    # Новое сообщение: кого не поднимали — сразу, сдавшегося — с выдержкой и в тот же счёт.
+    $script:raised = @(); $script:pendingWake.Tried = @{}
+    Assert-True 'счёта нет — сразу' ((Start-AgentForMessage (New-DownRow 'a') $t0) -eq $true -and $script:raised.Count -eq 1 -and $script:pendingWake.Tried.Count -eq 0)
+    $entry = New-RaiseEntry $t0
+    $entry.GaveUpAt = $t0; $script:pendingWake.Tried['C:\x\a'] = $entry; $script:raised = @()
+    Assert-True 'сдавшийся: рано — не поднят, попытка не потрачена' ((Start-AgentForMessage (New-DownRow 'a') $t0.AddMinutes(14)) -eq $false -and $script:raised.Count -eq 0 -and $entry.Retries -eq 0)
+    Assert-True 'выдержка вышла — поднят молча, попытка в счёте' ([string](Start-AgentForMessage (New-DownRow 'a') $t0.AddMinutes(15)) -eq 'quiet' -and $script:raised.Count -eq 1 -and $entry.Retries -eq 1)
+    Assert-True 'падение не замечено (работа не читается) — та же выдержка от подъёма, а не навсегда' ((Start-AgentForMessage (New-DownRow 'a') $t0.AddMinutes(29)) -eq $false -and $script:raised.Count -eq 1 -and [string](Start-AgentForMessage (New-DownRow 'a') $t0.AddMinutes(30)) -eq 'quiet')
+    $script:pendingWake.Tried = @{}
     $script:otherWork = 'unknown'; $script:supervisorProblems = @{}
     Assert-True 'работа не читается — не поднимают, причина в журнале об этом агенте' ((Invoke-WakeLook @(New-DownRow 'a') $t0) -eq '' -and $script:supervisorProblems.ContainsKey('work:claude:a'))
     $script:otherWork = 'none'; $script:workWord = 'due'; $script:workFor = @('a'); $script:pendingWake.Tried = @{}
@@ -698,6 +714,19 @@ try {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $hung = @(Invoke-NodeLines @($slowScript, 'hang') 2)
     Assert-True 'завис — снят по сроку, цикл идёт дальше' ($hung.Count -eq 0 -and $clock.Elapsed.TotalSeconds -ge 2 -and $clock.Elapsed.TotalSeconds -lt 20) "$($clock.Elapsed.TotalSeconds) с"
+
+    $clock.Restart()
+    $answer = Invoke-Node @($slowScript, 'hang') 2
+    Assert-True 'код выхода: завис — его нет, ошибка — с выводом' ($null -eq $answer.Code -and $clock.Elapsed.TotalSeconds -lt 20 -and (Invoke-Node @($slowScript, 'fail')).Code -eq 3 -and @((Invoke-Node @($slowScript, 'fail')).Lines)[0] -eq 'x')
+    $jsonScript = Join-Path $root 'json.mjs'
+    [IO.File]::WriteAllText($jsonScript, "import { readFileSync, writeFileSync } from 'node:fs'; const arg = (name) => process.argv[process.argv.indexOf(name) + 1]; if (process.argv[2] === 'hang') setInterval(() => {}, 1000); else if (process.argv[2] === 'echo') writeFileSync(arg('--json-out'), JSON.stringify({ got: JSON.parse(readFileSync(arg('--input'), 'utf8')).text, error: 'e' })), process.exitCode = 1;", (New-Object Text.UTF8Encoding $false))
+    $text = 'Кириллица "в кавычках" & | %PATH%'
+    $answer = Invoke-NodeJson @($jsonScript, 'echo') @{ text = $text }
+    Assert-True 'ответ файлом — и при коде ошибки, текст дошёл ровно' ($answer.got -ceq $text -and $answer.error -eq 'e') ($answer | ConvertTo-Json -Compress)
+    Assert-True 'ответа нет или завис — пусто' ($null -eq (Invoke-NodeJson @($jsonScript, 'silent')) -and $null -eq (Invoke-NodeJson @($jsonScript, 'hang') $null 2))
+    $tree = Get-SupervisorAst $repoRoot
+    $bare = @($tree.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -in @('node', 'node.exe') }, $true) | ForEach-Object { $_.Extent.Text })
+    Assert-True 'цикл не зовёт node без срока' ($bare.Count -eq 0) ($bare -join '; ')
 
     Write-Host 'Дела тика — по строкам последнего прохода:' -ForegroundColor Cyan
     $script:duties = @()

@@ -21,7 +21,8 @@ export function createDueWork(service) {
    * Поднять агента к сроку (таймер, расписание). Решение проверяется в очереди агента: пока
    * просьба ждала, владелец мог его запустить или остановить, а правила перезапуска — поднять.
    * Упавшего поднимают правила перезапуска, а не срок, ждущего порции после паузы — пауза. Спящего и закрытого — как кнопкой
-   * «Запустить» (так и на Windows): отказ возвращается с причиной. null — служба выходит.
+   * «Запустить» (так и на Windows): отказ возвращается с причиной. started: false — этот вызов никого не
+   * запускал: агент уже работает или его поднимет кто-то другой, в ответе — кто. null — служба выходит.
    */
   function raiseForWork(agent) {
     return exclusive(agent, async () => {
@@ -29,7 +30,10 @@ export function createDueWork(service) {
       const broken = brokenAnswer(agent);
       if (broken) return broken;
       const decisions = readDecisions();
-      if (pidOf(agent) || servicePause.holds()(agent.key) || (isWanted(agent, decisions.wanted) && !decisions.sleeping.has(agent.key))) return answer(true, "registry.service.starting", { name: agent.key });
+      const others = (key) => ({ ...answer(true, key, { name: agent.key }), started: false });
+      if (pidOf(agent)) return others("registry.service.already_running");
+      if (servicePause.holds()(agent.key)) return others("registry.service.raise_after_pause");
+      if (isWanted(agent, decisions.wanted) && !decisions.sleeping.has(agent.key)) return others("registry.service.raise_by_rules");
       if (blocked(agent)) return answer(false, "registry.service.access_blocked", { name: agent.key });
       return start(agent);
     });
@@ -49,7 +53,8 @@ export function createDueWork(service) {
         timers.fail(id, result.message, env);
         log(`${agent.key}: таймер не поднял: ${result.message}`);
         notify("ps.notice.timers.start_failed", { bot: agent.name, reason: result.message });
-      } else notify("ps.notice.timers.starting", { bot: agent.name });
+      } else if (result.started === false) log(`${agent.key}: подошёл срок таймера: ${result.message}`);
+      else notify("ps.notice.timers.starting", { bot: agent.name });
     }
     timers.clear(id, env);
   }

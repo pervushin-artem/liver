@@ -229,16 +229,10 @@ function Get-ClaudeSessionActivity([string]$Dir) {
 # Лимит подписки Claude по транскрипту: Known — ответил ли node, Limit — {at, until} или $null (не лимит).
 function Get-ClaudeTranscriptLimit([string]$Transcript) {
     $unknown = [pscustomobject]@{ Known = $false; Limit = $null }
-    $savedPreference = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $answer = [string](@(& node (Join-Path $repoRoot 'console-core\transcript-activity.mjs') limit $Transcript 2>$null) -join '').Trim()
-        if ($LASTEXITCODE -ne 0 -or -not $answer) { return $unknown }
-        if ($answer -eq 'null') { return [pscustomobject]@{ Known = $true; Limit = $null } }
-        return [pscustomobject]@{ Known = $true; Limit = ($answer | ConvertFrom-Json) }
-    }
-    catch { return $unknown }
-    finally { $ErrorActionPreference = $savedPreference }
+    $answer = @(Invoke-NodeLines @((Join-Path $repoRoot 'console-core\transcript-activity.mjs'), 'limit', $Transcript)) -join ''
+    if (-not $answer) { return $unknown }
+    if ($answer -eq 'null') { return [pscustomobject]@{ Known = $true; Limit = $null } }
+    try { return [pscustomobject]@{ Known = $true; Limit = ($answer | ConvertFrom-Json) } } catch { return $unknown }
 }
 
 # Действует ли лимит подписки {at, until}: до срока; срок неизвестен — usageLimit.unknownHours
@@ -369,11 +363,7 @@ function Update-AccessGuardLine([switch]$Force) {
     if (-not $Force -and (Get-Date) -lt $script:accessGuardNext) { return }
     $script:accessGuardNext = (Get-Date).AddMinutes(2)
     $cli = Join-Path $repoRoot 'console-core\guard-cli.mjs'
-    $savedPreference = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try { $status = (@(& node $cli status --json 2>$null) -join "`n") | ConvertFrom-Json }
-    catch { $status = $null }
-    finally { $ErrorActionPreference = $savedPreference }
+    try { $status = (@((Invoke-Node @($cli, 'status', '--json')).Lines) -join "`n") | ConvertFrom-Json } catch { $status = $null }   # ответ — и при коде ошибки
     if (-not $status) { $script:accessGuardLine = Get-PanelText 'ps.access.check_failed'; $script:accessGuardAlarm = $true; return }
     $blocked = @{}
     # Профили чатов (claude-chats) — строка своего агента (Get-AccessGuardRowKey): неодобренные не дают поднять её.

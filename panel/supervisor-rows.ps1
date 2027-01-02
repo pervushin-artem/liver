@@ -256,7 +256,7 @@ function Get-SecretaryOwnLook($Bot, [bool]$NoToken, [bool]$OperatorStopped) {
     if ($process) { $script:launchRequestedAt.Remove($bot.Dir) }
     # В резерве (operator-stop.json) остаётся и без токена: запускать его никто не собирается — как rowState в
     # ядре. Неживой секретарь без этой отметки — упал: он не спит
-    # никогда. Такого поднимает сторож (Invoke-SecretaryWatch), а сдавшийся сторож
+    # никогда. Такого поднимает сторож (Invoke-SecretaryWatch), а сдавшийся (дальше он пробует редко)
     # даёт «ПАДАЕТ». «Закрыт» у секретаря не бывает: упавший не должен выглядеть штатным.
     $state = $(if ($copies.Count -gt 1) { 'duplicate' }
         elseif ($process) { 'online' }

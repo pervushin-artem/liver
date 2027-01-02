@@ -144,8 +144,9 @@ export function createWindowsDecider({ env = process.env } = {}) {
     const memory = restarts.get(agent.key);
     if (wake && (!memory || decideRestart(memory, { alive: false, now: at }) === "restart")) row.wake = wake;
     // Поднимали, а он снова лежит с той же работой: не «спит», а упал.
-    if (!memory || !["sleeping", "sleep-probe-failed", "closed"].includes(row.state) || !(memory.gaveUp || (memory.attempts.length && memory.downSince !== null))) return;
-    row.state = memory.gaveUp ? "crash-loop" : "crashed";
+    const gaveUp = (memory?.gaveUpAt ?? null) !== null;
+    if (!memory || !["sleeping", "sleep-probe-failed", "closed"].includes(row.state) || !(gaveUp || (memory.attempts.length && memory.downSince !== null))) return;
+    row.state = gaveUp ? "crash-loop" : "crashed";
     row.restartAt = restartDueAt(memory);
   }
 
@@ -174,7 +175,8 @@ export function createWindowsDecider({ env = process.env } = {}) {
     if (state !== "down") return;
     const memory = restarts.get(agent.key) ?? newRestartState();
     restarts.set(agent.key, memory);
-    row.state = decideRestart(memory, { alive: false, now: at }) === "gave-up" ? "crash-loop" : "crashed";
+    decideRestart(memory, { alive: false, now: at });
+    row.state = memory.gaveUpAt === null ? "crashed" : "crash-loop";
     row.restartAt = restartDueAt(memory);
   }
 

@@ -74,8 +74,24 @@ try {
 
     Assert-True 'остановка человеком отмечена у каждого' (($script:intents -join ',') -eq 'Один,Два,Три,Четыре,Пять,Разработчик,Упрямый') ($script:intents -join ',')
     $script:intents = @()
-    $null = Stop-AgentRowsBounded @($rows[0], $rows[2], $rows[4]) -GraceSeconds 1 -VerifySeconds 1 -ByPause
-    Assert-True 'паузой — только у секретаря: остальных она поднимет сама' (($script:intents -join ',') -eq 'Три') ($script:intents -join ',')
+    $null = Stop-AgentRowsBounded @($rows[0], $rows[2], $rows[4]) -GraceSeconds 1 -VerifySeconds 1 -Collective
+    Assert-True 'паузой и «Всё» — только у секретаря: это не решение о каждом агенте' (($script:intents -join ',') -eq 'Три') ($script:intents -join ',')
+
+    Write-Host 'Остановлен, пока поднимался:' -ForegroundColor Cyan
+    $launchGraceSeconds = 120
+    $script:launchRequestedAt = @{ 'C:\x\late' = (Get-Date) }
+    $late = [pscustomobject]@{ Key = 'claude:late'; Бот = 'Поздний'; Kind = 'claude'; ProcessId = 0; Dir = 'C:\x\late'; StateCode = 'starting' }
+    function Get-AgentStatusRows { return @($late) }
+    Assert-True 'гасить нечего — запомнен' ((Stop-RisingAgent $late) -and $script:lateStops.ContainsKey('claude:late'))
+    Stop-LateStarts
+    Assert-True 'ещё не встал — ждём' ($script:lateStops.Count -eq 1)
+    $lateProcess = Start-FakeAgent
+    $procs += $lateProcess
+    $late.ProcessId = $lateProcess.Id; $late.StateCode = 'idle'
+    Stop-LateStarts
+    Assert-True 'встал — остановлен' ($lateProcess.HasExited -and $script:lateStops.Count -eq 0)
+    $late.ProcessId = 0; $late.StateCode = 'sleeping'; $script:launchRequestedAt = @{}
+    Assert-True 'не поднимается — помнить нечего' (-not (Stop-RisingAgent $late) -and $script:lateStops.Count -eq 0)
 
     Write-Host 'Метка переезда (та же, что у console-core/panel-stop-mark.mjs):' -ForegroundColor Cyan
     $home2 = Join-Path ([IO.Path]::GetTempPath()) ('agent-quit-' + [guid]::NewGuid().ToString('N'))

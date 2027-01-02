@@ -4,6 +4,7 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 
+import { localTimeZone, nextRun } from "../cron-schedule.mjs";
 import { chatsDirOf, routerDirOf } from "../engines.mjs";
 import { readJsonOptional } from "../fsutil.mjs";
 import { stoppedAt } from "../operator-stop.mjs";
@@ -21,8 +22,9 @@ const namesIn = (dir) => {
 };
 
 /**
- * Что ждёт агента на диске: accepted — принятое, но не начатое; due — сроки расписания Codex (мс), до
- * которых осталось не больше запаса на подъём; unread — часть файлов не прочиталась (занят, испорчен).
+ * Что ждёт агента на диске: accepted — принятое, но не начатое; due — подошедшие сроки расписания Codex:
+ * at — срок (мс), до него осталось не больше запаса на подъём, cron — само задание, если оно повторяется;
+ * unread — часть файлов не прочиталась (занят, испорчен).
  * Нечитаемое не мешает увидеть остальное.
  */
 function readWork(agent, { env, now }) {
@@ -38,8 +40,9 @@ function readWork(agent, { env, now }) {
     look(() => {
       const schedule = readJsonOptional(join(agent.stateDir, "state", "schedule.json"));
       // Просроченное по сроку жизни задание мост просто удалит.
-      const crons = (schedule?.crons ?? []).filter((c) => !(Date.parse(c.expiresAt) <= now)).map((c) => c.nextRunAt);
-      found.due = [...crons, ...(schedule?.wakeups ?? []).map((w) => w.runAt)].map((at) => Date.parse(at)).filter((at) => at - CODEX_LEAD_MS <= now);
+      const crons = (schedule?.crons ?? []).filter((c) => !(Date.parse(c.expiresAt) <= now)).map((cron) => ({ at: Date.parse(cron.nextRunAt), cron }));
+      const wakeups = (schedule?.wakeups ?? []).map((w) => ({ at: Date.parse(w.runAt) }));
+      found.due = [...crons, ...wakeups].filter(({ at }) => at - CODEX_LEAD_MS <= now);
     });
     return found;
   }
@@ -66,6 +69,13 @@ export function pendingWork(agent, { env = process.env, now = Date.now() } = {})
 }
 
 /**
+ * Наступил ли после остановки (мс) срок задания, подошедшего раньше неё: у повторяющегося следующий срок —
+ * по его же расписанию, nextRunAt на диске передвинет только мост. Без запаса на подъём: поднятый мост
+ * просроченное выполнит сразу, и поднятый заранее выполнил бы его ещё раз, в сам срок.
+ */
+const cameAfter = (cron, stopped, now) => nextRun(String(cron.expression), cron.timezone || localTimeZone(), new Date(stopped)).getTime() <= now;
+
+/**
  * Поднимать ли лежащего ради работы на диске: "work" — ждёт принятая, "due" — подходит срок расписания,
  * "none" — незачем, "unknown" — не прочиталось (поднимать вслепую незачем: агент упёрся бы в то же).
  * Остановленного человеком (operator-stop.mjs) принятое раньше не поднимает; срок, наступающий
@@ -73,8 +83,16 @@ export function pendingWork(agent, { env = process.env, now = Date.now() } = {})
  */
 export function wakingWork(agent, { env = process.env, now = Date.now() } = {}) {
   const { accepted, due, unread } = readWork(agent, { env, now });
-  const stopped = stoppedAt(agent);
-  if (stopped === null && accepted) return "work";
-  if (due.some((at) => stopped === null || at > stopped)) return "due";
-  return unread ? "unknown" : "none";
+  if (!accepted && !due.length) return unread ? "unknown" : "none";
+  let unclear = unread;
+  try {
+    const stopped = stoppedAt(agent);
+    if (stopped === null) return accepted ? "work" : "due";
+    for (const { at, cron } of due) {
+      if (at > stopped) return "due";
+      // Негодное выражение — дело этого задания: остальным сроком оно не помеха.
+      try { if (cron && cameAfter(cron, stopped, now)) return "due"; } catch { unclear = true; }
+    }
+  } catch { return "unknown"; } // остановлен ли он человеком, не узнать
+  return unclear ? "unknown" : "none";
 }

@@ -75,15 +75,16 @@ function Invoke-SecretaryWatch([object[]]$Rows) {
     $secretaries = @($Rows | Where-Object { $_.Kind -eq 'secretary' })
     if ($secretaries.Count -eq 0) { return '' }
     $now = Get-Date
-    $plan = Resolve-RaisePlan -Rows $secretaries -State $script:secretaryWatch -Now $now -MaxRestarts $secretaryReviveMax
+    $plan = Resolve-RaisePlan -Rows $secretaries -State $script:secretaryWatch -Now $now
+    $max = [int](Get-SupervisorPolicy).restart.maxRestarts
     # Событие — ключ и подстановки: строка уведомлений — на языке панели, журнал —
     # по-русски, как все журналы.
     $events = @()
     foreach ($item in $plan.Recovered) {
-        $events += @{ Key = 'ps.notice.secretary.recovered'; Params = @{ bot = $item.Row.Бот; down = $item.DownSince.ToString('HH:mm'); up = $now.ToString('HH:mm') } }
+        $events += @{ Key = 'ps.notice.secretary.recovered'; Params = @{ bot = $item.Row.Бот; down = $item.DownSince.ToString('HH:mm'); up = $item.UpAt.ToString('HH:mm') } }
     }
     foreach ($row in $plan.GaveUp) {
-        $events += @{ Key = 'ps.notice.secretary.gave_up'; Params = @{ bot = $row.Бот; count = $secretaryReviveMax } }
+        $events += @{ Key = 'ps.notice.secretary.gave_up'; Params = @{ bot = $row.Бот; count = $max } }
     }
     foreach ($row in $plan.Revive) {
         # Строка могла устареть: живая копия или держатель замка — не поднимать второй. Зависшую уборку
@@ -94,14 +95,19 @@ function Invoke-SecretaryWatch([object[]]$Rows) {
         if ($lock.Held -and -not $lock.Stuck) { continue }
         $attempt = Set-RaiseAttempted -State $script:secretaryWatch -Dir ([string]$row.Dir) -Now $now
         Add-ShadowDone 'restart' ([string]$row.Key) $now
-        try {
-            Start-AgentFromRow $row -Unattended
-            $events += @{ Key = 'ps.notice.secretary.reviving'; Params = @{ bot = $row.Бот; attempt = $attempt; max = $secretaryReviveMax } }
-        }
-        catch { $events += @{ Key = 'ps.notice.secretary.revive_failed'; Params = @{ bot = $row.Бот; attempt = $attempt; max = $secretaryReviveMax; error = $_.Exception.Message } } }
+        $rare = Test-RaiseGaveUp $script:secretaryWatch ([string]$row.Dir)
+        $event = @{ Key = 'ps.notice.secretary.reviving'; Params = @{ bot = $row.Бот; attempt = $attempt; max = $max } }
+        try { Start-AgentFromRow $row -Unattended }
+        catch { $event.Key = 'ps.notice.secretary.revive_failed'; $event.Params.error = $_.Exception.Message }
+        if ($rare) { Write-RareRaise $row $event.Params.error } else { $events += $event }
     }
     foreach ($event in $events) { Write-SupervisorLog (Get-PanelText $event.Key $event.Params -Lang 'ru') }
     return (@($events | ForEach-Object { Get-PanelText $_.Key $_.Params }) -join ' ')
+}
+
+# Редкая попытка поднять сдавшегося (restart-policy.ps1): о «ПАДАЕТ» человеку уже сказано — только в журнал.
+function Write-RareRaise($Row, [string]$Failure = '') {
+    Write-SupervisorLog ('{0}: «ПАДАЕТ», редкая попытка подъёма{1}' -f $Row.Бот, $(if ($Failure) { " не удалась: $Failure" }))
 }
 
 # Возвращает '' или причину, по которой выбор не записан на диск: он действует до
@@ -160,13 +166,8 @@ function Get-SleepStatusCode([string]$Dir) {
 function Test-ClaudeTrustPromptLikely([string]$AgentId) {
     $cached = $script:trustProbe[$AgentId]
     if ($cached -and ((Get-Date) - $cached.At).TotalSeconds -lt 30) { return $cached.Untrusted }
-    $answer = ''
-    $savedPreference = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try { $answer = [string](@(& node (Join-Path $repoRoot 'console-core\workspace-trust.mjs') check --agent $AgentId 2>$null) -join '').Trim() }
-    catch { $answer = '' }
-    finally { $ErrorActionPreference = $savedPreference }
-    $untrusted = ($answer -eq 'false')
+    $answer = Invoke-Node @((Join-Path $repoRoot 'console-core\workspace-trust.mjs'), 'check', '--agent', $AgentId)
+    $untrusted = ((@($answer.Lines) -join '') -eq 'false')   # и при коде ошибки: «не доверена» — тоже ответ
     $script:trustProbe[$AgentId] = @{ At = (Get-Date); Untrusted = $untrusted }
     return $untrusted
 }
@@ -197,7 +198,7 @@ function Test-AgentPendingWork($Row) {
 # поднимает супервизор — и при выключенном сне, как служба Linux и macOS (rowState): с принятым до сна
 # сообщением, письмом таймера, подошедшим сроком расписания Codex (задание мост возьмёт сам). Первый
 # подъём — сразу, дальше — правила упавших (restart-policy.ps1): лёг, не взяв работу, — «упал», три раза за
-# час — «ПАДАЕТ», и ждут человека. Разом — не больше, чем проба Telegram спрашивает за раз, остальных —
+# час — «ПАДАЕТ», и пробуют редко. Разом — не больше, чем проба Telegram спрашивает за раз, остальных —
 # через её шаг. Работа не читается — такого не поднимают; ядро не ответило — следующий вопрос через 5 минут:
 # каждый безответный держит цикл до своего срока.
 # Возвращает { Raised — поднят ли кто-то; Notice — строка уведомления }.
@@ -230,6 +231,8 @@ function Invoke-PendingWorkWake([object[]]$Rows, [datetime]$Now = (Get-Date)) {
     $plan = Resolve-RaisePlan -Rows ($risen + $working) -State $memory.Tried -Now $Now -FirstAtOnce
     $max = [int](Get-SupervisorPolicy).restart.maxRestarts
     $said = @($plan.GaveUp | ForEach-Object { @{ Key = 'registry.service.notice.gave_up'; Params = @{ name = $_.Бот; count = $max } } })
+    # «ПАДАЕТ» было сказано — говорится и что прошло. Обычный подъём ради работы — не новость.
+    $said += @($plan.Recovered | Where-Object { $_.GaveUp } | ForEach-Object { @{ Key = 'registry.service.notice.recovered'; Params = @{ name = $_.Row.Бот; down = $_.DownSince.ToString('HH:mm'); up = $_.UpAt.ToString('HH:mm') } } })
     $raised = 0
     foreach ($row in $plan.Revive) {
         $dir = [string]$row.Dir
@@ -246,7 +249,8 @@ function Invoke-PendingWorkWake([object[]]$Rows, [datetime]$Now = (Get-Date)) {
         $attempt = Set-RaiseAttempted $memory.Tried $dir $Now
         Add-ShadowDone 'restart' ([string]$row.Key) $Now
         $script:sleepState.LastLaunchAt[$dir] = $Now   # выдержка пробы Telegram: второй раз не поднимет
-        if ($attempt -gt 1) { $said += @{ Key = 'registry.service.notice.reviving'; Params = @{ name = $row.Бот; attempt = $attempt; max = $max } } }
+        if (Test-RaiseGaveUp $memory.Tried $dir) { Write-RareRaise $row }
+        elseif ($attempt -gt 1) { $said += @{ Key = 'registry.service.notice.reviving'; Params = @{ name = $row.Бот; attempt = $attempt; max = $max } } }
         elseif ($why[$dir] -eq 'due') { $said += @{ Key = 'ps.notice.schedule.codex_wake'; Params = @{ bot = $row.Бот } } }
         else { Write-SupervisorLog "сон: у агента $($row.Бот) есть принятая работа — поднимаю" }
         $raised++
@@ -260,14 +264,9 @@ function Invoke-PendingWorkWake([object[]]$Rows, [datetime]$Now = (Get-Date)) {
 function Update-AgentCodeChangedAt {
     if ((Get-Date) -lt $script:codeCheckNext) { return }
     $script:codeCheckNext = (Get-Date).AddMinutes(1)
-    $savedPreference = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $answer = [string](@(& node (Join-Path $repoRoot 'console-core\agent-code.mjs') changed-at 2>$null) -join '').Trim()
-        if ($LASTEXITCODE -eq 0 -and $answer) { $script:codeChangedAt = [DateTimeOffset]::Parse($answer).UtcDateTime }
-    }
-    catch { }
-    finally { $ErrorActionPreference = $savedPreference }
+    $answer = @(Invoke-NodeLines @((Join-Path $repoRoot 'console-core\agent-code.mjs'), 'changed-at')) -join ''
+    $at = [DateTimeOffset]::MinValue
+    if ([DateTimeOffset]::TryParse($answer, [ref]$at)) { $script:codeChangedAt = $at.UtcDateTime }
 }
 
 function Set-RowOutdated([object[]]$Rows) {
@@ -303,12 +302,7 @@ function New-SupervisorSleepActions {
         GetToken  = { param($dir) Get-AgentToken $dir }
         # Запущенный мимо панели мог остаться с отметкой прежней остановки: уснувшего она держать не должна.
         StopAgent = { param($row) Stop-AgentFromRow $row -Drain; Clear-AgentOperatorStop ([string]$row.Dir); Add-ShadowDone 'sleep' ([string]$row.Key) (Get-Date) }
-        # $false — замок занят: лаунчер ещё поднимается или убирает, попытку повторит следующая проба.
-        StartAgent = {
-            param($row)
-            try { $null = Start-AgentFromRow $row -Unattended } catch { if (Test-AgentLockedError $_) { return $false }; throw }
-            return $true
-        }
+        StartAgent = { param($row) Start-AgentForMessage $row }
         HasBackgroundWork = {
             param($row)
             $pidValue = [int]$row.ProcessId
@@ -330,6 +324,25 @@ function New-SupervisorSleepActions {
         StartProbe = { param($token) Start-TelegramProbe $script:sleepHttp $token }
         PollProbe  = { param($handle) Read-TelegramProbe $handle }
     }
+}
+
+# Поднять ради нового сообщения. Кого уже поднимали ради работы, а он упал, — по выдержке тех же правил
+# (restart-policy.ps1), и попытка идёт в тот же счёт. $false — рано или замок занят (лаунчер ещё поднимается или
+# убирает): повторит следующая проба. 'quiet' — поднят, но говорить не о чем: о «ПАДАЕТ» уже сказано.
+function Start-AgentForMessage($Row, [datetime]$Now = (Get-Date)) {
+    $dir = [string]$Row.Dir
+    $raises = $(if ($script:pendingWake) { $script:pendingWake.Tried } else { @{} })
+    if (-not (Test-RaiseForMessage $raises[$dir] $Now)) { return $false }
+    $failure = $null
+    try { $null = Start-AgentFromRow $Row -Unattended } catch { if (Test-AgentLockedError $_) { return $false }; $failure = $_ }
+    if ($raises[$dir]) {
+        [void](Set-RaiseAttempted $raises $dir $Now)
+        Add-ShadowDone 'restart' ([string]$Row.Key) $Now
+    }
+    if ($failure) { throw $failure }
+    if (-not (Test-RaiseGaveUp $raises $dir)) { return $true }
+    Write-RareRaise $Row
+    return 'quiet'
 }
 
 function Update-AgentSleep([object[]]$Rows) {

@@ -662,7 +662,6 @@ const SILENT_CATCHES = new Map(Object.entries({
   "panel/i18n.ps1": 1,
   "panel/launch-all.ps1": 4,
   "panel/supervisor-launch.ps1": 2,
-  "panel/supervisor-wake-sleep.ps1": 1,
   "secretary-bridge/bridge.mjs": 1,
   "web-panel/open-panel.mjs": 1,
   "web-panel/public/app-agent.js": 2,

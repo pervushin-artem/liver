@@ -689,7 +689,8 @@ test("оба супервизора зовут ensure; Windows без файла
   assert.match(launchAll, /\$null = Invoke-ModelServerEnsure/);
   const ps = readFileSync(join(ROOT, "panel", "agent-model-server.ps1"), "utf8");
   const body = ps.slice(ps.indexOf("function Invoke-ModelServerEnsure"));
-  assert.ok(body.indexOf("Test-Path -LiteralPath (Get-ModelServerConfigPath)") < body.indexOf("& node"), "проверка файла — до node");
+  const [checked, asked] = [body.indexOf("Test-Path -LiteralPath $configPath"), body.indexOf("Invoke-NodeJson")];
+  assert.ok(checked > 0 && checked < asked, "проверка файла — до node");
 
   const { createService } = await import("../console-core/service/service.mjs");
   let calls = 0;

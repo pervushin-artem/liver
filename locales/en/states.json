@@ -48,7 +48,7 @@
   "state.crashed.label": "crashed",
   "state.crashed.hint": "the secretary or agent exited without the Stop button; the panel restarts it itself after 1, 5 and 15 min",
   "state.crash-loop.label": "CRASHING",
-  "state.crash-loop.hint": "the secretary or agent crashed again after three restarts within an hour; the panel no longer restarts it; the reason is in launch.log or bridge.log in its folder",
+  "state.crash-loop.hint": "the secretary or agent crashed again after three restarts within an hour; the panel now tries rarely: after 1, 2 and 4 hours, then every 6 hours; the reason is in launch.log or bridge.log in its folder",
   "state.reserve.label": "in reserve",
   "state.reserve.hint": "the secretary is in reserve: switched off on purpose (with the To reserve or Stop button); the panel does not start it on its own start or by the watchdog, and this is not a fault; to put it back to work, use Bring back from reserve",
   "state.closed.label": "closed",

@@ -155,7 +155,6 @@ try {
     function Get-SecretaryProcess([string]$AgentDir) { return $null }
     function Get-AgentLockState([string]$Dir) { return [pscustomobject]@{ Held = $false; Stuck = $false } }
     $script:secretaryWatch = @{}
-    $secretaryReviveMax = 3
     $script:statusPath = Join-Path $runtime 'status.json'
     $script:stateTracker = New-AgentStateTracker
     $script:supervisorStartedAt = Get-Date

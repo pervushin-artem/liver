@@ -5,7 +5,7 @@
 // для супервизора Windows сверяется золотыми наборами tests/fixtures/supervisor-parity/.
 
 import { OUTDATED_IDLE_MINUTES, isOutdated } from "../agent-code.mjs";
-import { MAX_RESTARTS, decideRestart, newRestartState, noteRestartAttempt } from "./restart-policy.mjs";
+import { MAX_RESTARTS, decideRestart, newRestartState, noteRestartAttempt, recoveredFrom } from "./restart-policy.mjs";
 import { IDLE_MS } from "./sleep.mjs";
 
 // Подъёмов за один проход присмотра (проход — раз в секунду). После загрузки машины
@@ -86,8 +86,9 @@ export function planSleep(rows, memory, { decisions, busy, quitting, codeChanged
 
 /**
  * Правила перезапуска на этом проходе. rows — строки присмотра: живые (pid) и лежащие,
- * которых держать запущенными (state "down" из rowState). memory — Map key → состояние
- * перезапусков (restart-policy.mjs), меняется на месте: это память между проходами.
+ * которых держать запущенными (state "down" из rowState; message — сдавшегося ждёт новое сообщение).
+ * memory — Map key → состояние перезапусков (restart-policy.mjs), меняется на месте: это память между
+ * проходами. Сдавшийся «падает», пока не проработает положенное; о его редких попытках не уведомляют.
  * Сверх порции START_BURST — на следующем проходе: попытка не тратится.
  * @returns Map key → {state?, start, notices: [{key, params}], first: [{key, params}]}:
  *   state — код для лежащего, start — поднять; notices — после уведомлений самой строки
@@ -96,15 +97,13 @@ export function planSleep(rows, memory, { decisions, busy, quitting, codeChanged
 export function planRestarts(rows, memory, { now, quitting }) {
   const plans = new Map();
   let launches = 0;
-  for (const { agent, pid, state } of rows) {
+  for (const { agent, pid, state, message } of rows) {
     const plan = { start: false, notices: [], first: [] };
     if (pid) {
       const restart = memory.get(agent.key) ?? newRestartState();
       // Поднят после падения: когда упал и когда ожил — чтобы утром было видно, что было ночью.
-      if (restart.awaitingUp && restart.downSince !== null && !restart.quietUp && restart.attempts.length) {
-        plan.first.push({ key: "registry.service.notice.recovered", params: { name: agent.name, down: clock(restart.downSince), up: clock(now) } });
-      }
-      restart.gaveUpNoticed = false;
+      const fell = recoveredFrom(restart, now);
+      if (fell !== null && !restart.quietUp) plan.first.push({ key: "registry.service.notice.recovered", params: { name: agent.name, down: clock(fell), up: clock(restart.upSince ?? now) } });
       restart.quietUp = false;
       decideRestart(restart, { alive: true, now });
       plans.set(agent.key, plan);
@@ -120,23 +119,18 @@ export function planRestarts(rows, memory, { now, quitting }) {
       restart.boot = true; // первый подъём после запуска службы — не падение, в уведомления не идёт
     }
     plans.set(agent.key, plan);
-    const decision = decideRestart(restart, { alive: false, now });
-    if (decision === "restart" && !quitting) {
-      plan.state = "starting";
-      if (launches >= START_BURST) continue;
-      launches++;
-      noteRestartAttempt(restart, now);
-      plan.start = true;
-      restart.quietUp = restart.boot; // подъём после запуска службы — и его «ожил» тоже не новость
-      if (restart.boot) restart.boot = false;
-      else plan.notices.push({ key: "registry.service.notice.reviving", params: { name: agent.name, attempt: restart.attempts.length, max: MAX_RESTARTS } });
-      continue;
-    }
-    if (decision === "gave-up" && !restart.gaveUpNoticed) {
-      restart.gaveUpNoticed = true;
-      plan.notices.push({ key: "registry.service.notice.gave_up", params: { name: agent.name, count: MAX_RESTARTS } });
-    }
-    plan.state = decision === "gave-up" ? "crash-loop" : "crashed";
+    const known = restart.gaveUpAt !== null;
+    const raise = decideRestart(restart, { alive: false, now, message }) === "restart" && !quitting;
+    const gaveUp = restart.gaveUpAt !== null;
+    if (gaveUp && !known) plan.notices.push({ key: "registry.service.notice.gave_up", params: { name: agent.name, count: MAX_RESTARTS } });
+    plan.state = gaveUp ? "crash-loop" : raise ? "starting" : "crashed";
+    if (!raise || launches >= START_BURST) continue;
+    launches++;
+    noteRestartAttempt(restart, now);
+    plan.start = true;
+    restart.quietUp = restart.boot; // подъём после запуска службы — и его «ожил» тоже не новость
+    if (restart.boot) restart.boot = false;
+    else if (!gaveUp) plan.notices.push({ key: "registry.service.notice.reviving", params: { name: agent.name, attempt: restart.attempts.length, max: MAX_RESTARTS } });
   }
   return plans;
 }

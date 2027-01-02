@@ -12,6 +12,7 @@ import { enqueueCommand, readCommandResult, readFleetStatus } from "../console-c
 import { hasBackgroundWork, hasWorkingDescendants } from "../console-core/platform/processes.mjs";
 import { killAgent } from "../console-core/platform/agent-stop.mjs";
 import { pendingWork, wakingWork } from "../console-core/service/agent-work.mjs";
+import { workAnswers } from "../console-core/service/pending-work.mjs";
 import { createService } from "../console-core/service/service.mjs";
 import { SUPERVISOR_POLICY } from "../console-core/supervisor-policy.mjs";
 import { FLOOD_MS, IDLE_MS, createSleepWatch, hideToken, pendingUpdates } from "../console-core/service/sleep.mjs";
@@ -344,18 +345,80 @@ test("работа лежащего не читается: его не подн�
   assert.deepEqual(t.started, ["codex:cx"]);
 }));
 
-test("лёг, не взяв работу: подъёмы по выдержке и до предела, дальше — «ПАДАЕТ», а не по кругу", () => withWorld(async (t) => {
+/** Минута, в которую агенты падают на старте; состояние и подъёмы Codex. */
+async function brokenMinute(t, service) {
+  for (const a of [t.cx, t.chat]) if (service.pidOf(a)) t.alive.delete(service.pidOf(a));
+  return (await t.step(service, 60_000))["codex:cx"];
+}
+const noticeOf = (t) => readFleetStatus(t.env, { now: new Date(t.time) }).notice ?? "";
+const raisedCodex = (t) => t.started.filter((key) => key === "codex:cx").length;
+
+test("сбой на 2 часа: подъёмы по выдержке, «ПАДАЕТ», дальше редко; сбой прошёл — поднялся сам и задание выполнил", () => withWorld(async (t) => {
   const service = t.make();
   await asleep(t, service);
   acceptWork(t);
+  rmSync(join(t.chat.stateDir, "chats"), { recursive: true }); // строка уведомлений одна — говорит только Codex
   const states = new Set();
-  for (let i = 0; i < 120; i++) {
-    for (const a of [t.cx, t.chat]) if (service.pidOf(a)) t.alive.delete(service.pidOf(a)); // падает на старте
-    states.add((await t.step(service, 60_000))["codex:cx"]);
-  }
-  const raised = t.started.filter((key) => key === "codex:cx").length;
-  assert.ok(raised >= 2 && raised <= 1 + SUPERVISOR_POLICY.restart.maxRestarts, `подъёмов за два часа: ${raised}`);
+  const shown = new Set();
+  const look = () => shown.add(noticeOf(t));
+  for (let i = 0; i < 120; i++) { states.add(await brokenMinute(t, service)); look(); }
+  const during = raisedCodex(t);
+  assert.ok(during >= 2 && during <= 2 + SUPERVISOR_POLICY.restart.maxRestarts, `подъёмов за два часа: ${during}`);
   assert.ok(states.has("crash-loop"), [...states].join(", "));
+  // Связь вернулась: следующая попытка удаётся, агент берёт задание.
+  let state;
+  for (let i = 0; i < 240 && !service.pidOf(t.cx); i++) state = (await t.step(service, 60_000))["codex:cx"];
+  assert.equal(raisedCodex(t), during + 1, "без человека, одной попыткой");
+  rmSync(join(t.cx.stateDir, "state", "state.json"));
+  for (let i = 0; i <= SUPERVISOR_POLICY.restart.steadyMinutes + 1; i++) { state = (await t.step(service, 60_000))["codex:cx"]; look(); }
+  assert.equal(state, "idle");
+  const said = (key) => [...shown].filter((line) => line.includes(panelTranslator(t.env)(key, { name: "cx", count: 3, down: "§", up: "§" }).split("§")[0])).length;
+  assert.deepEqual([said("registry.service.notice.gave_up"), said("registry.service.notice.recovered")], [1, 1], [...shown].join("\n"));
+}));
+
+test("сдавшегося поднимает новое сообщение — не раньше 15 минут после падения", () => withWorld(async (t) => {
+  const service = t.make();
+  await asleep(t, service);
+  acceptWork(t);
+  for (let i = 0; i < 60 && (await brokenMinute(t, service)) !== "crash-loop"; i++);
+  t.started.length = 0;
+  t.count = 1;
+  for (let i = 0; i < 13; i++) await brokenMinute(t, service);
+  assert.equal(raisedCodex(t), 0, "рано");
+  for (let i = 0; i < 5; i++) await brokenMinute(t, service);
+  assert.equal(raisedCodex(t), 1, "выдержка вышла, а до редкой попытки ещё далеко");
+}));
+
+test("«Остановить» → «Всё» — не решение о каждом: агентов не отмечает, принятая до него работа при следующем запуске поднимает", () => withWorld(async (t) => {
+  let service = t.make();
+  for (const a of [t.cx, t.chat]) assert.equal((await t.command(service, "start", a.key)).ok, true);
+  await t.step(service);
+  acceptWork(t);
+  assert.equal((await t.command(service, "quit", "", "agents")).ok, true);
+  assert.deepEqual([marked(t), service.pidOf(t.cx), service.pidOf(t.chat)], [[false, false], 0, 0]);
+  await service.finish();
+  t.started.length = 0;
+  service = t.make();
+  for (let i = 0; i < 3; i++) await t.step(service, 10_000);
+  assert.deepEqual([...t.started].sort(), ["claude:chat", "codex:cx"]);
+}));
+
+test("срок таймера у упавшего: поднимают правила перезапуска — «запускаю» не говорится", () => withWorld(async (t) => {
+  let asked = [];
+  const service = t.make({ timers: { ensureDaemon() {}, requests: () => asked, waiting: () => true, clear() { asked = []; }, fail() {}, reportSleeping() {} } });
+  assert.equal((await t.command(service, "start", "claude:chat")).ok, true);
+  await t.step(service);
+  t.alive.delete(service.pidOf(t.chat));
+  assert.equal((await t.step(service))["claude:chat"], "crashed");
+  t.started.length = 0;
+  asked = [{ agent: "chat" }];
+  service.syncTimers();
+  await soon();
+  const log = t.logs.join("\n");
+  assert.ok(log.includes(panelTranslator(t.env)("registry.service.raise_by_rules", { name: "claude:chat" })), log);
+  assert.deepEqual([t.started, asked], [[], []], "просьба снята, второго подъёма нет");
+  await t.step(service);
+  assert.ok(!noticeOf(t).includes(panelTranslator(t.env)("ps.notice.timers.starting", { bot: "chat" })), noticeOf(t));
 }));
 
 test("сон переживает перезапуск службы; «Остановить» усыпляет, как на Windows; сон выключен — «закрыт»", () => withWorld(async (t) => {
@@ -458,11 +521,28 @@ test("поднимать ли лежащего: принятое — да, ср�
   assert.equal(check(cx), "due", "срок после остановки");
   put(cx, "operator-stop.json", { stoppedAt: iso(120_000) });
   assert.equal(check(cx), "none", "срок, прошедший к остановке, — прежняя работа");
+  // Повторяющееся задание, просроченное ещё до остановки: nextRunAt стоит, но следующий срок по расписанию наступит.
+  const overdue = (expression) => put(cx, "state/schedule.json", { crons: [{ expression, timezone: "UTC", nextRunAt: iso(-3600_000) }] });
+  put(cx, "operator-stop.json", { stoppedAt: iso(-5 * 60_000) });
+  overdue("30 * * * *");
+  assert.equal(check(cx), "none", "после остановки срока ещё не было");
+  overdue("58 * * * *");
+  assert.equal(check(cx), "due", "после остановки наступил следующий срок");
+  overdue("не cron");
+  assert.equal(check(cx), "unknown");
   put(cx, "state/schedule.json", "{сломан");
   assert.equal(check(cx), "unknown");
   put(cx, "state/schedule.json", {});
   put(cx, "operator-stop.json", "не json");
   assert.equal(check(cx), "none", "испорченная отметка — тоже отметка");
+}));
+
+test("отметка «остановлен человеком» не читается у одного — ответ о нём «unknown», об остальных — как есть", () => withWorld(({ cx, env }) => {
+  const inbox = join(env.AGENT_CONSOLE_HOME, "timers", "inbox", "chat");
+  mkdirSync(inbox, { recursive: true });
+  writeFileSync(join(inbox, "1.json"), JSON.stringify({ id: "e1", agent: "chat", prompt: "x" })); // работа есть, а каталог — нет
+  writeFileSync(join(cx.stateDir, "state", "state.json"), JSON.stringify({ queuedInputs: [{}] }));
+  assert.deepEqual(workAnswers("wake", ["claude", "chat", "негодный\0путь", "codex", "cx", cx.stateDir], env), ["unknown", "work"]);
 }));
 
 test("работа на диске: Codex и Claude; не прочиталось — «есть», пусто — «нет»", () => withWorld(async ({ cx, chat, env, time }) => {

@@ -95,7 +95,8 @@ export function createSupervise(service) {
   /**
    * Лежащий агент: ступень лестницы (rowState). Факты — геттерами: диск, доступ и проба Telegram
    * спрашиваются, только когда ступень до них дошла. Спящего пора будить — сон снимается здесь,
-   * а поднимут его правила перезапуска (planRestarts), с теми же проверками.
+   * а поднимут его правила перезапуска (planRestarts), с теми же проверками. О сдавшемся Telegram спрашивают
+   * так же: новое сообщение поднимает и его, с выдержкой (restart-policy.mjs).
    */
   function observeDown(agent, row, decisions, held, said) {
     const facts = {
@@ -115,6 +116,8 @@ export function createSupervise(service) {
       if (reason === "message") said.push({ key: "ps.notice.sleep.waking", params: { bot: agent.name } });
     }
     row.state = state;
+    const gaveUp = (restarts.get(agent.key)?.gaveUpAt ?? null) !== null;
+    if (state === "down" && gaveUp && decisions.sleepEnabled && agent.kind !== "secretary") row.message = facts.probe === "wake";
   }
 
   /**
@@ -161,6 +164,7 @@ export function createSupervise(service) {
         for (const { key, params } of [...plan?.first ?? [], ...said.get(agent.key) ?? [], ...plan?.notices ?? []]) notify(key, params);
         if (plan?.state) row.state = plan.state;
         if (plan?.start) {
+          if (row.message) watch.forget(agent.key); // ждёт ли ещё — после подъёма спросят заново
           // Пока подъём ждал очереди, владелец мог остановить агента или уже запустить его.
           exclusive(agent, async () => { if (!run.quitting && isWanted(agent, wantedKeys()) && !pidOf(agent)) await startProcess(agent); })
             .catch((error) => log(`${agent.key}: не поднялся: ${error.message}`));

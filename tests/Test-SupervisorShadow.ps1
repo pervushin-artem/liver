@@ -113,7 +113,7 @@ try {
     $down = New-ShadowRow @{ StateCode = 'sleeping'; ProcessId = 0; ProcessIds = @(); ChannelUp = $false }
     foreach ($at in 200, 204, 280, 300) { Invoke-Compare $at $down (New-ShadowAnswerRow @{ state = 'sleeping'; pid = 0; copies = 0; channel = $false; wake = 'work' }) }
     Assert-Equal 'решатель будит, а агент лежит полторы минуты — расхождение' (Get-ShadowCount 'wake') 1
-    $script:secretaryWatch['C:\x\s'] = @{ DownSince = $start; Restarts = @(); AwaitingUp = $false; GaveUp = $false }
+    $script:secretaryWatch['C:\x\s'] = New-RaiseEntry $start
     $crashed = New-ShadowRow @{ Key = 'secretary:s'; Kind = 'secretary'; StateCode = 'crashed'; ProcessId = 0; ProcessIds = @(); ChannelUp = $false; Dir = 'C:\x\s' }
     $restartAt = ConvertTo-ShadowMs $start.AddMinutes(@((Get-SupervisorPolicy).restart.backoffMinutes)[0])
     foreach ($at in 0, 4) { Invoke-Compare $at $crashed (New-ShadowAnswerRow @{ key = 'secretary:s'; state = 'crashed'; pid = 0; copies = 0; channel = $false; restartAt = $restartAt }) }
@@ -123,13 +123,15 @@ try {
 
     # Лежащий агент с работой: падение супервизор замечает раз в минуту, решатель — на проходе.
     Reset-Shadow
-    $script:pendingWake = @{ Tried = @{ 'C:\x\a' = [pscustomobject]@{ DownSince = $start; Restarts = @($start); AwaitingUp = $false; GaveUp = $false } } }
+    $script:pendingWake = @{ Tried = @{ 'C:\x\a' = [pscustomobject]@{ DownSince = $start; Restarts = @($start); AwaitingUp = $false; GaveUpAt = $null; Retries = 0 } } }
     $fallen = New-ShadowRow @{ StateCode = 'crashed'; ProcessId = 0; ProcessIds = @(); ChannelUp = $false }
     $dueAt = ConvertTo-ShadowMs $start.AddMinutes(@((Get-SupervisorPolicy).restart.backoffMinutes)[1])
     foreach ($at in 0, 100) { Invoke-Compare $at $fallen (New-ShadowAnswerRow @{ state = 'crashed'; pid = 0; copies = 0; channel = $false; restartAt = $dueAt - 50000 }) }
     Assert-Equal 'срок второго подъёма агента — из той же памяти, расхождение до минуты допустимо' (Get-ShadowCount 'restart') 0
     foreach ($at in 200, 300) { Invoke-Compare $at $fallen (New-ShadowAnswerRow @{ state = 'crashed'; pid = 0; copies = 0; channel = $false; restartAt = $dueAt + 600000 }) }
     Assert-Equal 'другой срок — расхождение' (Get-ShadowCount 'restart') 1
+    $script:pendingWake.Tried['C:\x\a'].GaveUpAt = $start
+    Assert-Equal 'сдавшийся — срок редкой попытки' (Get-ShadowRestartAt $fallen) (ConvertTo-ShadowMs $start.AddHours(@((Get-SupervisorPolicy).restart.retryHours)[0]))
     $script:pendingWake = $null
 
     Write-Host 'Строка взята из ответа — сверяются только решения супервизора:' -ForegroundColor Cyan

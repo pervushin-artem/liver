@@ -363,7 +363,7 @@ function Update-SleepState($State, [object[]]$Rows, $Now, $Config, $Actions) {
                     $State.LastLaunchAt.Remove($dir)
                     continue
                 }
-                $notice = Get-PanelText 'ps.notice.sleep.waking' @{ bot = $row.Бот }
+                if ([string]$started -ne 'quiet') { $notice = Get-PanelText 'ps.notice.sleep.waking' @{ bot = $row.Бот } }
             }
             continue
         }

@@ -21,6 +21,7 @@ function Invoke-SecretaryReserve($Row, [string]$Name) {
     # Ждал подъёма после паузы: отметку поставила пауза, а не владелец, — его решение исполняется.
     $lifted = @(Stop-PauseResumeOf @($Row))
     if (-not $alive -and $lifted.Count -eq 0 -and (Test-AgentOperatorStop ([string]$Row.Dir))) { return (New-PanelActionResult $false (Get-PanelText 'ps.action.reserve_already' @{ name = $Name })) }
+    $null = Stop-RisingAgent $Row
     Set-AgentOperatorIntent $Row $true
     if ($alive) { Stop-AgentFromRow $Row }
     return (New-PanelActionResult $true (Get-PanelText 'ps.action.reserve_done' @{ name = $Name }))

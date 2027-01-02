@@ -385,9 +385,40 @@ function Get-RowStopTargets($Row) {
     return @($ids | ForEach-Object { [pscustomobject]@{ Root = [int]$_; Marker = $marker } })
 }
 
-# -ByPause — останавливает пауза: она всех поднимет сама, и агентов Claude и Codex отметкой «остановлен человеком»
-# не держит (секретаря — держит: его поднял бы сторож).
-function Stop-AgentRowsBounded([object[]]$Rows, [int]$GraceSeconds = 25, [int]$VerifySeconds = 5, [int]$LockSeconds = (Get-AgentLockWaitSeconds), [scriptblock]$OnProgress = $null, [switch]$ByPause) {
+# Кого остановили, пока лаунчер ещё поднимался (ни процесса, ни замка — гасить нечего): ключ → до какого
+# времени останавливать, если всё-таки встанет. Новый запуск (Start-AgentFromRow) снимает.
+$script:lateStops = @{}
+
+function Add-LateStop($Row) { $script:lateStops[[string]$Row.Key] = (Get-Date).AddMinutes(2) }
+
+# Запуск отдан, но остановить ещё нечего: запомнить — остановит Stop-LateStarts. Зовётся до решения человека
+# (Set-AgentOperatorIntent): оно снимает саму отметку о запуске.
+function Stop-RisingAgent($Row) {
+    if ((Test-RowOccupied $Row) -or -not (Test-AgentRising ([string]$Row.Dir))) { return $false }
+    Add-LateStop $Row
+    return $true
+}
+
+# Лаунчер, открытый до остановки, всё-таки встал — остановить: решение человека уже принято.
+function Stop-LateStarts {
+    if ($script:lateStops.Count -eq 0) { return }
+    $script:processSnapshot = $null
+    $fresh = @(Get-AgentStatusRows)
+    foreach ($key in @($script:lateStops.Keys)) {
+        $row = Find-RowByKey $fresh $key
+        if ($row -and (Test-RowOccupied $row)) {
+            Write-SupervisorLog ('{0} встал после остановки, останавливаю' -f $row.Бот)
+            $result = Stop-AgentRowsBounded @($row)
+            if (@($result.Failed).Count -gt 0 -and (Get-Date) -lt $script:lateStops[$key]) { continue }
+        }
+        elseif ((Get-Date) -lt $script:lateStops[$key]) { continue }
+        $script:lateStops.Remove($key)
+    }
+}
+
+# -Collective — останавливает пауза или выход супервизора с агентами: это не решение о каждом из них, и агентов
+# Claude и Codex отметка «остановлен человеком» не держит (секретаря — держит: его поднял бы сторож).
+function Stop-AgentRowsBounded([object[]]$Rows, [int]$GraceSeconds = 25, [int]$VerifySeconds = 5, [int]$LockSeconds = (Get-AgentLockWaitSeconds), [scriptblock]$OnProgress = $null, [switch]$Collective) {
     $entries = @()
     $report = {
         if (-not $OnProgress) { return }
@@ -427,7 +458,7 @@ function Stop-AgentRowsBounded([object[]]$Rows, [int]$GraceSeconds = 25, [int]$V
                 Handles = @($targets | ForEach-Object { Get-AgentProcessHandle $_.Root } | Where-Object { $_ }); Asked = ''; Gone = $false; Error = ''; Unconfirmed = $false
             }
             try {
-                if (-not $ByPause -or $row.Kind -eq 'secretary') { Set-AgentOperatorIntent $row $true }
+                if (-not $Collective -or $row.Kind -eq 'secretary') { Set-AgentOperatorIntent $row $true }
                 $entry.Asked = [string](Stop-AgentFromRow $row -NoWait)
             }
             catch { $entry.Error = $_.Exception.Message; $entry.Unconfirmed = $true }

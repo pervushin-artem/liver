@@ -517,7 +517,7 @@ try {
     Write-Host 'Лимит подписки: «не узнал» — не «не лимит»:' -ForegroundColor Cyan
     $script:nodeCalls = 0
     $script:nodeAnswer = ''
-    function node { $script:nodeCalls++; $global:LASTEXITCODE = $(if ($script:nodeAnswer) { 0 } else { 1 }); $script:nodeAnswer }
+    function Invoke-NodeLines { $script:nodeCalls++; if ($script:nodeAnswer) { $script:nodeAnswer } }
     [IO.File]::WriteAllText($next, '{"type":"assistant","timestamp":"2026-12-01T10:00:00.000Z","isApiErrorMessage":true,"message":{"content":[]}}' + "`n", $utf8)
     Assert-Equal 'node не ответил — обычный обрыв' (Get-ClaudeAgentActivity $agentDir).StallKind 'transient'
     $null = Get-ClaudeAgentActivity $agentDir
@@ -529,7 +529,7 @@ try {
     $script:nodeAnswer = ''
     Assert-Equal 'служебная запись после того же обрыва — ответ прежний' (Get-ClaudeAgentActivity $agentDir).StallKind 'limit'
     Assert-Equal 'и node ради неё не запускается' $script:nodeCalls 2
-    Remove-Item function:node
+    . (Get-RealFunction 'Invoke-NodeLines')
     $missing = Get-ClaudeTranscriptLimit $next
     Assert-Equal 'настоящий ответ «не лимит» известен' ('{0}|{1}' -f $missing.Known, $missing.Limit) 'True|'
     $lock = [IO.File]::Open($next, 'Open', 'ReadWrite', 'None')

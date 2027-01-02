@@ -140,7 +140,10 @@ test("лежащий с принятой работой: остановленн�
   assert.equal(at(5 + BACKOFF_MINUTES[1]).wake, "work", "выдержка вышла");
   raise(11); at(14); raise(30);
   assert.equal(at(33).state, "crash-loop");
-  assert.deepEqual([at(200).state, at(200).wake], ["crash-loop", undefined], "и через час — ждёт человека");
+  assert.deepEqual([at(92).state, at(92).wake, at(92).restartAt], ["crash-loop", undefined, w.now + 93 * MINUTE], "редкая попытка — через час");
+  assert.deepEqual([at(93).state, at(93).wake], ["crash-loop", "work"]);
+  raise(93);
+  assert.equal(at(95).restartAt, w.now + (95 + 120) * MINUTE, "не ожил — следующая через два");
   const reset = at(201, { done: [{ do: "reset", key: KEY, at: w.now + 201 * MINUTE }] });
   assert.deepEqual([reset.state, reset.wake], ["sleeping", "work"]);
 }));

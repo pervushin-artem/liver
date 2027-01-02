@@ -16,12 +16,7 @@ function Get-ModelServerConfigPath { return (Join-Path (Get-AgentConsoleHome) 'm
 # $false: лишнее предупреждение лучше молча запущенного агента, который ответит «работать не могу».
 function Test-AgentModelOn($Engine, [string]$AgentId) {
     if (-not $Engine -or $Engine.modelServer -ne $true) { return $true }
-    $savedPreference = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try { $answer = [string](@(& node $script:modelServerCli model-on ([string]$Engine.id) $AgentId 2>$null) -join '').Trim() }
-    catch { $answer = '' }
-    finally { $ErrorActionPreference = $savedPreference }
-    return ($answer -eq 'true')
+    return ((@(Invoke-NodeLines @($script:modelServerCli, 'model-on', [string]$Engine.id, $AgentId)) -join '') -eq 'true')
 }
 
 # disabled | paused | running | started | replacing; сбой запуска node — исключение с текстом ядра.
@@ -35,25 +30,8 @@ function Invoke-ModelServerEnsure {
         $enabled = ($config.enabled -eq $true) -or ($config.deepseek -and $config.deepseek.enabled -eq $true)
     } catch { $enabled = $false }
     if (-not $enabled) { return 'disabled' }
-    $out = Join-Path ([IO.Path]::GetTempPath()) ("panel-models-out-{0}.json" -f [guid]::NewGuid().ToString('N'))
-    # Агентская переменная, унаследованная панелью, закрыла бы команду (она не для агента).
-    $savedAgent = $env:AGENT_CONSOLE_AGENT_ID
-    $savedEngine = $env:AGENT_CONSOLE_ENGINE
-    $env:AGENT_CONSOLE_AGENT_ID = $null
-    $env:AGENT_CONSOLE_ENGINE = $null
-    $savedPreference = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $null = & node $script:modelServerCli 'ensure' '--json-out' $out 2>$null
-        if (-not (Test-Path -LiteralPath $out)) { throw 'node: model server CLI gave no answer' }
-        $result = [IO.File]::ReadAllText($out, [Text.Encoding]::UTF8) | ConvertFrom-Json
-        if ($result.error) { throw [string]$result.error }
-        return [string]$result.result
-    }
-    finally {
-        $env:AGENT_CONSOLE_AGENT_ID = $savedAgent
-        $env:AGENT_CONSOLE_ENGINE = $savedEngine
-        $ErrorActionPreference = $savedPreference
-        Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
-    }
+    $result = Invoke-NodeJson @($script:modelServerCli, 'ensure')
+    if ($null -eq $result) { throw 'node: model server CLI gave no answer' }
+    if ($result.error) { throw [string]$result.error }
+    return [string]$result.result
 }

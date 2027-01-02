@@ -12,7 +12,7 @@
   "history.state.stopped": "Stopped",
   "history.state.disabled": "Disabled",
   "history.state.crashed": "Crashed",
-  "history.state.crash_loop": "Keeps crashing — the panel stopped restarting it",
+  "history.state.crash_loop": "Keeps crashing — the panel now tries to restart it rarely",
   "history.state.limit": "{service} subscription limit reached",
   "history.state.api_stall": "Interrupted by a model connection problem",
   "history.state.need_login": "Signed out — needs a sign-in",

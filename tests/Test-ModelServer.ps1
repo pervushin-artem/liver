@@ -28,10 +28,10 @@ $env:AGENT_CONSOLE_SECRETARY_HOME = Join-Path $root 'data\secretary'
 try {
     Write-Host 'Без настройки локальных моделей:' -ForegroundColor Cyan
     $script:nodeCalls = 0
-    function node { $script:nodeCalls++ }
+    function Invoke-Node { $script:nodeCalls++ }
     Assert-Equal 'ответ — выключено' (Invoke-ModelServerEnsure) 'disabled'
     Assert-Equal 'node не вызывался' $script:nodeCalls 0
-    Remove-Item Function:\node
+    . (Get-RealFunction 'Invoke-Node')
 
     Write-Host 'С файлом настройки — решает ядро:' -ForegroundColor Cyan
     $dir = Join-Path $env:AGENT_CONSOLE_HOME 'model-server'
@@ -45,10 +45,10 @@ try {
     # Включён только DeepSeek (его шлюз — в том же демоне): node зовётся и без локальной модели.
     [IO.File]::WriteAllText((Join-Path $dir 'config.json'), '{"enabled": false, "deepseek": {"enabled": true, "consentAt": "2026-12-27T00:00:00Z"}}', (New-Object Text.UTF8Encoding $false))
     $script:nodeCalls = 0
-    function node { $script:nodeCalls++; [IO.File]::WriteAllText([string]$args[3], '{"result":"started"}', (New-Object Text.UTF8Encoding $false)) }
+    function Invoke-Node([string[]]$Arguments) { $script:nodeCalls++; [IO.File]::WriteAllText($Arguments[3], '{"result":"started"}', (New-Object Text.UTF8Encoding $false)) }
     Assert-Equal 'включён DeepSeek — ядро зовётся' (Invoke-ModelServerEnsure) 'started'
     Assert-Equal 'node вызван один раз' $script:nodeCalls 1
-    Remove-Item Function:\node
+    . (Get-RealFunction 'Invoke-Node')
 
     Write-Host 'Модель агента включена? (строка уведомлений при запуске):' -ForegroundColor Cyan
     $local = Get-EngineInfo 'local'; $cloud = Get-EngineInfo 'deepseek'

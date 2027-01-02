@@ -271,7 +271,8 @@ function Get-ShadowMemory([object[]]$Rows) {
         if ($script:channelLostAt[$dir]) { $known.lostSince = ConvertTo-ShadowMs $script:channelLostAt[$dir] }
         $entry = Get-ShadowRaises $row
         if ($entry) {
-            $known.restart = [ordered]@{ downSince = (ConvertTo-ShadowMs $entry.DownSince); attempts = @($entry.Restarts | ForEach-Object { ConvertTo-ShadowMs $_ }); awaitingUp = [bool]$entry.AwaitingUp; gaveUp = [bool]$entry.GaveUp }
+            $known.restart = [ordered]@{ downSince = (ConvertTo-ShadowMs $entry.DownSince); attempts = @($entry.Restarts | ForEach-Object { ConvertTo-ShadowMs $_ }); awaitingUp = [bool]$entry.AwaitingUp
+                upSince = (ConvertTo-ShadowMs $entry.UpSince); gaveUpAt = (ConvertTo-ShadowMs $entry.GaveUpAt); retries = [int]$entry.Retries }
         }
         if ($known.Count) { $memory[[string]$row.Key] = $known }
     }
@@ -415,12 +416,8 @@ function Get-ShadowSleepAt($Row, [datetime]$Now) {
     return ConvertTo-ShadowMs $at
 }
 
-function Get-ShadowRestartAt($Row) {
-    $entry = Get-ShadowRaises $Row
-    if (-not $entry -or -not $entry.DownSince -or $entry.GaveUp) { return $null }
-    $backoff = @((Get-SupervisorPolicy).restart.backoffMinutes)
-    return ConvertTo-ShadowMs ([datetime]$entry.DownSince).AddMinutes([int]$backoff[[Math]::Min(@($entry.Restarts).Count, $backoff.Count - 1)])
-}
+# Когда супервизор поднимет упавшего (мс) — и сдавшегося, к редкой попытке; подъёмов не было — $null.
+function Get-ShadowRestartAt($Row) { return ConvertTo-ShadowMs (Get-RaiseDueAt (Get-ShadowRaises $Row)) }
 
 function Compare-ShadowPass($Answer, [datetime]$Now) {
     $theirs = @{}

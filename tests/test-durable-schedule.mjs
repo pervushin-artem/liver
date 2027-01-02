@@ -422,6 +422,15 @@ test("исполнитель: спящего поднимает, живому п
   assert.equal(t.schedule.pending, 1, "через час — снова");
 }));
 
+test("исполнитель: поднимает не он (правила перезапуска, пауза) — «запускаю» не говорит, причина — в журнале", () => withDir(async (dir) => {
+  const t = runner(dir, [useHourly, resHourly]);
+  t.startResult = { ok: true, started: false, message: "поднимут правила" };
+  t.schedule.sweep([t.row]);
+  await t.deliver();
+  assert.deepEqual([t.started, t.notices], [["claude:sh"], ["ps.notice.schedule.due"]]);
+  assert.ok(t.logs.some((line) => line.includes("поднимут правила")), t.logs.join("\n"));
+}));
+
 // Копия расписания или отметка о выполнении не записались — не молча: строка журнала один раз
 // на тему, задание в памяти помнится отправленным и не набирается второй раз, отметка
 // повторяется обходом и ложится на диск, когда запись снова проходит (как у Windows).

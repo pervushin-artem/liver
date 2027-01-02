@@ -11,25 +11,10 @@
 # кириллица в задании превратилась бы в мусор. Возвращает ответ ядра; не ответило — { ok = $false;
 # error }: вызывающий выбирает безопасную сторону.
 function Invoke-DurableScheduleCli([string]$Command, $InputObject) {
-    $stamp = [guid]::NewGuid().ToString('N')
-    $in = Join-Path ([IO.Path]::GetTempPath()) "panel-schedule-in-$stamp.json"
-    $out = Join-Path ([IO.Path]::GetTempPath()) "panel-schedule-out-$stamp.json"
-    $savedPreference = $ErrorActionPreference
-    try {
-        [IO.File]::WriteAllText($in, (ConvertTo-Json -InputObject $InputObject -Depth 8 -Compress), (New-Object Text.UTF8Encoding $false))
-        $ErrorActionPreference = 'Continue'
-        $null = & node $durableScheduleCli $Command --input $in --json-out $out 2>$null
-        $ErrorActionPreference = $savedPreference
-        if (-not [IO.File]::Exists($out)) { return [pscustomobject]@{ ok = $false; error = (Get-PanelText 'ps.timers.no_node' -Lang 'ru') } }
-        $answer = [IO.File]::ReadAllText($out, [Text.Encoding]::UTF8) | ConvertFrom-Json
-        if (-not $answer) { return [pscustomobject]@{ ok = $false; error = 'empty answer' } }
-        return $answer
-    }
+    try { $answer = Invoke-NodeJson @($durableScheduleCli, $Command) $InputObject 60 }   # читает транскрипты всех агентов
     catch { return [pscustomobject]@{ ok = $false; error = $_.Exception.Message } }
-    finally {
-        $ErrorActionPreference = $savedPreference
-        foreach ($file in @($in, $out)) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
-    }
+    if ($null -eq $answer) { return [pscustomobject]@{ ok = $false; error = (Get-PanelText 'ps.timers.no_node' -Lang 'ru') } }
+    return $answer
 }
 
 # Отметка о срабатывании — в момент доставки, по сути задания ($JobKey — key из ответа sweep), а не

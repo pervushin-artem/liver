@@ -10,6 +10,7 @@ import { OUTDATED_IDLE_MINUTES } from "../console-core/agent-code.mjs";
 import { activityFrom, fleetFrom } from "../console-core/service/fleet.mjs";
 import { CONFIRM_MS, createLockWatch } from "../console-core/service/lock-watch.mjs";
 import { START_BURST, STARTUP_LIMIT, planRestarts, planSleep, planStartup, rowState } from "../console-core/service/supervise-plan.mjs";
+import { SUPERVISOR_POLICY } from "../console-core/supervisor-policy.mjs";
 
 const MINUTE = 60_000;
 const NOW = Date.parse("2026-12-30T12:00:00Z");
@@ -125,7 +126,7 @@ test("planRestarts: упал снова — выдержка, уведомлен
   assert.deepEqual([up.first.map((n) => n.key), up.start, up.state], [["registry.service.notice.recovered"], false, undefined]);
   assert.match(up.first[0].params.down, /^\d\d:\d\d$/);
   assert.deepEqual(plan(at + 2000, { ...row, pid: 77, state: "idle" }).first, [], "«ожил» — один раз");
-  // Падает раз за разом: третий подъём за час — последний, дальше «падает» до команды человека.
+  // Падает раз за разом: третий подъём за час — последний частый, дальше «падает» и редкие попытки.
   at += 3000;
   assert.equal(plan(at).state, "crashed", "упал снова — выдержка длиннее");
   at += BACKOFF_MINUTES[2] * MINUTE;
@@ -134,6 +135,17 @@ test("planRestarts: упал снова — выдержка, уведомлен
   const gaveUp = plan(at);
   assert.deepEqual([gaveUp.state, gaveUp.start, gaveUp.notices.map((n) => n.key)], ["crash-loop", false, ["registry.service.notice.gave_up"]]);
   assert.deepEqual(plan(at + BACKOFF_MINUTES.at(-1) * MINUTE).notices, [], "«падает» — одно уведомление");
+  assert.equal(plan(at + BACKOFF_MINUTES.at(-1) * MINUTE, { ...row, message: true }).start, true, "его ждёт новое сообщение");
+  at += BACKOFF_MINUTES.at(-1) * MINUTE + 1000;
+  plan(at);
+  at += SUPERVISOR_POLICY.restart.retryHours[1] * 60 * MINUTE;
+  const rare = plan(at);
+  assert.deepEqual([rare.state, rare.start, rare.notices], ["crash-loop", true, []], "редкая попытка — молча, строка прежняя");
+  const live = { ...row, pid: 78, state: "idle" };
+  assert.deepEqual(plan(at + 1000, live).first, [], "ожил — ещё не починился");
+  const steadyAt = at + 1000 + SUPERVISOR_POLICY.restart.steadyMinutes * MINUTE;
+  assert.deepEqual(plan(steadyAt, live).first.map((n) => n.key), ["registry.service.notice.recovered"], "проработал положенное");
+  assert.deepEqual(plan(steadyAt + 1000, live).first, [], "и это — один раз");
 });
 
 test("planRestarts: служба выходит — никого не поднимает; не «down» и не живых не трогает", () => {

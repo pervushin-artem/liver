@@ -626,6 +626,8 @@ export function createDurableSchedule({ now = Date.now, log = () => {}, notify =
         // Попытка отмечается и при отказе: иначе её повторял бы каждый тик.
         item.launchedAt = at;
         launches.push(Promise.resolve().then(() => start(row.agent)).then((result) => {
+          // started: false — поднимает не этот вызов (правила перезапуска, пауза): о подъёме не говорим.
+          if (result?.started === false) { log(`${row.agent.key}: подошло задание по расписанию: ${result.message}`); return; }
           if (result?.ok !== false) { notify("ps.notice.schedule.starting", { bot }); return; }
           if (!item.startFailed) {
             item.startFailed = true;

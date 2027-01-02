@@ -3,7 +3,7 @@
 # Окно Windows Terminal закрывается вместе со службой секретаря, поэтому супервизор поднимает
 # секретарей не только при своём старте. Здесь каждое правило сторожа проверяется отдельно, и
 # каждое краснеет по существу: упавший поднимается, остановленный оператором — нет, неодобренный —
-# нет, выдержка растёт 1-5-15 минут, после трёх подъёмов за час сторож сдаётся вслух.
+# нет, выдержка растёт 1-5-15 минут, после трёх подъёмов за час сторож говорит «падает» и дальше пробует редко.
 #
 # Вторая половина — связка с настоящим кодом панели: Invoke-SecretaryWatch и действия
 # «Остановить»/«Запустить» — настоящие (tests\helpers\SupervisorSource.ps1), с подменённым запуском.
@@ -114,7 +114,7 @@ $row = New-Row 'sec'; $row.Disabled = $true
 $plan = Plan $row $state 30
 Assert-True 'выключенный не поднимается' ($plan.Revive.Count -eq 0 -and $plan.Skipped[0].Reason -eq 'disabled')
 
-Write-Host 'Выдержка 1-5-15 и отказ после трёх подъёмов за час:' -ForegroundColor Cyan
+Write-Host 'Выдержка 1-5-15, после трёх подъёмов за час — «ПАДАЕТ» и редкие попытки:' -ForegroundColor Cyan
 # Служба падает сразу после каждого подъёма. Минута за минутой — когда сторож поднимает?
 $state = @{}
 $revivedAt = @()
@@ -134,10 +134,24 @@ Assert-True 'сдался ровно один раз — на следующей
 Assert-True 'сдавшийся виден как «ПАДАЕТ»' (Test-RaiseGaveUp $state 'sec')
 $plan = Plan (New-Row 'sec') $state 59
 Assert-True 'до конца часа больше не поднимаем' ($plan.Revive.Count -eq 0 -and $plan.Skipped[0].Reason -eq 'exhausted')
-foreach ($minute in 61.5, 90, 600) { $plan = Plan (New-Row 'sec') $state $minute }
-Assert-True 'и когда окно в час прошло: сдавшийся ждёт человека, как у службы Linux и macOS' ($plan.Revive.Count -eq 0 -and $plan.GaveUp.Count -eq 0 -and (Test-RaiseGaveUp $state 'sec')) ("причина: {0}" -f (@($plan.Skipped | ForEach-Object Reason) -join ','))
-Plan (New-Row 'sec' 4242 'online') $state 601 | Out-Null
-Assert-True 'ожил — счёт с начала' (-not (Test-RaiseGaveUp $state 'sec'))
+# Дальше служба не поднимается вовсе: смерть замечена на 27-й минуте, а после попытки — через минуту.
+$rareAt = @(); $gaveUpAgain = 0
+for ($minute = 60; $minute -le 1700; $minute++) {
+    $plan = Plan (New-Row 'sec') $state $minute
+    $gaveUpAgain += $plan.GaveUp.Count
+    foreach ($r in $plan.Revive) { Set-RaiseAttempted -State $state -Dir 'sec' -Now (At $minute) | Out-Null; $rareAt += $minute }
+}
+Assert-True 'редкие попытки — через 1, 2, 4, 6 и 6 часов, как у службы Linux и macOS' (($rareAt -join ',') -eq '87,208,449,810,1171,1532') ("попытки: {0}" -f ($rareAt -join ','))
+Assert-True 'всё это время «ПАДАЕТ», второй раз не сказано' ($gaveUpAgain -eq 0 -and (Test-RaiseGaveUp $state 'sec'))
+Assert-True 'новое сообщение — через 15 минут после падения, не раньше' (-not (Test-RaiseForMessage $state['sec'] (At (1533 + 14))) -and (Test-RaiseForMessage $state['sec'] (At (1533 + 15))))
+$plan = Plan (New-Row 'sec' 4242 'online') $state 1701
+Assert-True 'ожил — ещё не починился' ($plan.Recovered.Count -eq 0 -and (Test-RaiseGaveUp $state 'sec'))
+Plan (New-Row 'sec') $state 1710 | Out-Null
+Plan (New-Row 'sec' 4242 'online') $state 1711 | Out-Null
+$plan = Plan (New-Row 'sec' 4242 'online') $state 1725
+Assert-True 'упал раньше срока — отсчёт работы заново' ($plan.Recovered.Count -eq 0 -and (Test-RaiseGaveUp $state 'sec'))
+$plan = Plan (New-Row 'sec' 4242 'online') $state 1726
+Assert-True 'проработал 15 минут — счёт с начала, сказано, когда упал и когда поднят' (-not (Test-RaiseGaveUp $state 'sec') -and $plan.Recovered.Count -eq 1 -and $plan.Recovered[0].DownSince -eq (At 27) -and $plan.Recovered[0].UpAt -eq (At 1711))
 
 Write-Host 'Подъём, после которого служба не ожила, — тоже падение:' -ForegroundColor Cyan
 $state = @{}
@@ -166,7 +180,7 @@ try {
 }
 finally { $script:supervisorPolicy = $savedPolicy }
 $real = (Get-SupervisorPolicy).restart
-Assert-True 'настоящая таблица: 1-5-15, три подъёма за 60 минут' (((@($real.backoffMinutes) -join '-') -eq '1-5-15') -and [int]$real.maxRestarts -eq 3 -and [int]$real.windowMinutes -eq 60)
+Assert-True 'настоящая таблица: 1-5-15, три подъёма за 60 минут, дальше 1-2-4-6 часов, сброс — 15 минут работы' (((@($real.backoffMinutes) -join '-') -eq '1-5-15') -and [int]$real.maxRestarts -eq 3 -and [int]$real.windowMinutes -eq 60 -and ((@($real.retryHours) -join '-') -eq '1-2-4-6') -and [int]$real.steadyMinutes -eq 15)
 
 Write-Host 'Редкие падения не копятся:' -ForegroundColor Cyan
 $state = @{}
@@ -205,13 +219,15 @@ $script:panelActions = [pscustomobject]@{ Actions = @(
     [pscustomobject]@{ id = 'stop-all'; scope = 'fleet' }) }
 $script:sleepEnabled = $false
 $script:pauseLifted = @()
-function Stop-PauseResumeOf([object[]]$Rows) { return $script:pauseLifted }   # подъём после паузы (agent-pause.ps1)
+function Stop-PauseResumeOf([object[]]$Rows, [switch]$Collective) { return $script:pauseLifted }   # подъём после паузы (agent-pause.ps1)
 $script:secretaryWatch = @{}
-$secretaryReviveMax = 3
+$script:launchRequestedAt = @{}
+$launchGraceSeconds = 120
 
 function New-PanelRow([int]$ProcId = 0, [string]$State = 'crashed') {
     $row = New-Row $secDir $ProcId $State (Test-AgentOperatorStop $secDir)
     $row | Add-Member -NotePropertyName Провайдер -NotePropertyValue 'Секретарь'
+    $row | Add-Member -NotePropertyName Key -NotePropertyValue 'secretary:sec-main'
     return $row
 }
 function Invoke-WatchAt([object]$Row, [double]$Minutes) {
@@ -259,6 +275,20 @@ try {
     Assert-True 'отказ запуска назван и засчитан' ($notice -like '*поднять не удалось (попытка 1/3): вкладка не открылась*') $notice
     $script:startFails = $false
 
+    # Сдавшийся: «падает» — один раз, редкая попытка — только в журнал, даже когда запуск отказал.
+    $entry = New-RaiseEntry (At 30)
+    $entry.Restarts = @((At 1), (At 8), (At 29)); $entry.GaveUpAt = At 30
+    $script:secretaryWatch = @{ $secDir = $entry }; $script:started = @(); $script:startFails = $true
+    $notice = Invoke-WatchAt (New-PanelRow 0 'crash-loop') 90
+    Assert-True 'редкая попытка отказала — не уведомление, а строка журнала с причиной' (-not $notice -and $entry.Retries -eq 1 -and (Read-SharedText (Join-Path $runtime 'supervisor.log')) -match 'редкая попытка подъёма не удалась: вкладка не открылась') $notice
+    $script:startFails = $false
+    Invoke-WatchAt (New-PanelRow 0 'crash-loop') 91 | Out-Null
+    $notice = Invoke-WatchAt (New-PanelRow 0 'crash-loop') 211
+    Assert-True 'следующая — через два часа, тоже молча' (-not $notice -and $script:started.Count -eq 1) $notice
+    Invoke-WatchAt (New-PanelRow 4242 'online') 212 | Out-Null
+    $notice = Invoke-WatchAt (New-PanelRow 4242 'online') 227
+    Assert-True 'проработал положенное — сказано, что поднят' ($notice -eq (Get-PanelText 'ps.notice.secretary.recovered' @{ bot = 'sec-main'; down = (At 30).ToString('HH:mm'); up = (At 212).ToString('HH:mm') })) $notice
+
     # «Остановить» оператора: отметка на диске, сторож молчит.
     $script:secretaryWatch = @{}; $script:started = @()
     $result = Invoke-PanelAction 'stop' (New-PanelRow 4242 'online') '' @()
@@ -289,20 +319,20 @@ try {
     $result = Invoke-PanelAction 'start' (New-PanelRow 0 'reserve') '' @()
     Assert-True '«Вернуть из резерва» — запуск снимает отметку' ($result.Ok -and -not (Test-AgentOperatorStop $secDir) -and $script:started.Count -eq 1)
     $script:stopped = @()
-    $script:secretaryWatch = @{ $secDir = [pscustomobject]@{ DownSince = (At 0); Restarts = @((At 1)); AwaitingUp = $false; GaveUp = $false } }
+    $script:secretaryWatch = @{ $secDir = [pscustomobject]@{ DownSince = (At 0); Restarts = @((At 1)); AwaitingUp = $false; GaveUpAt = $null } }
     $result = Invoke-PanelAction 'reserve' (New-PanelRow 0 'crashed') '' @()
     Assert-True '«В резерв» упавшего: отметка без остановки, счёт сторожа сброшен' ($result.Ok -and (Test-AgentOperatorStop $secDir) -and $script:stopped.Count -eq 0 -and -not $script:secretaryWatch.ContainsKey($secDir))
     Clear-AgentOperatorStop $secDir
 
     # Сдавшийся сторож и «Запустить» после починки: счёт обнуляется.
-    $script:secretaryWatch = @{ $secDir = [pscustomobject]@{ DownSince = (At 0); Restarts = @((At 1), (At 2), (At 3)); AwaitingUp = $false; GaveUp = $true } }
+    $script:secretaryWatch = @{ $secDir = [pscustomobject]@{ DownSince = (At 0); Restarts = @((At 1), (At 2), (At 3)); AwaitingUp = $false; GaveUpAt = (At 4) } }
     $result = Invoke-PanelAction 'start' (New-PanelRow 0 'crash-loop') '' @()
     Assert-True '«Запустить» на «ПАДАЕТ» обнуляет счёт сторожа' ($result.Ok -and -not $script:secretaryWatch.ContainsKey($secDir))
 
     # Claude и Codex: «Остановить» держит и их — принятая раньше работа не поднимет (что решает ядро — test-service-sleep.mjs).
     $script:launchRequestedAt = @{}
     $claude = [pscustomobject]@{ Kind = 'claude'; Key = 'claude:x'; Провайдер = 'Claude'; Бот = 'x'; Dir = (Join-Path $runtime 'x'); ProcessId = 7; StateCode = 'idle' }
-    $raises = { @{ $claude.Dir = [pscustomobject]@{ DownSince = (At 0); Restarts = @((At 1)); AwaitingUp = $false; GaveUp = $true } } }
+    $raises = { @{ $claude.Dir = [pscustomobject]@{ DownSince = (At 0); Restarts = @((At 1)); AwaitingUp = $false; GaveUpAt = (At 2) } } }
     $script:pendingWake = @{ NextAt = At 0; Tried = (& $raises) }
     $result = Invoke-PanelAction 'stop' $claude '' @()
     Assert-True '«Остановить» работающего: отметка на диске, счёт подъёмов — заново' ($result.Ok -and (Test-AgentOperatorStop $claude.Dir) -and $script:pendingWake.Tried.Count -eq 0)
@@ -318,6 +348,23 @@ try {
     Clear-AgentOperatorStop $claude.Dir
     $null = Invoke-PanelAction 'stop-all' $null '' @($claude)
     Assert-True '«Остановить всех» удерживает и лежащего' (Test-AgentOperatorStop $claude.Dir)
+    Clear-AgentOperatorStop $claude.Dir
+    $claude.ProcessId = 7; $claude.StateCode = 'idle'; $script:stopped = @()
+    $null = Stop-AllAgents @($claude, (New-PanelRow 4242 'online')) -Collective
+    Assert-True '«Всё» гасит, но агента не отмечает: следующий старт поднимет его по своим правилам; секретарь — в резерве' ($script:stopped.Count -eq 2 -and -not (Test-AgentOperatorStop $claude.Dir) -and (Test-AgentOperatorStop $secDir)) ($script:stopped -join ',')
+    Clear-AgentOperatorStop $secDir
+    $claude.ProcessId = 0; $claude.StateCode = 'starting'
+    # Ещё поднимается: гасить нечего, но решение принято, и вставшего остановит Stop-LateStarts.
+    foreach ($case in @(@('stop', $claude), @('stop-all', $claude), @('stop', (New-PanelRow 0 'starting')), @('reserve', (New-PanelRow 0 'starting')))) {
+        $action, $target = $case
+        $script:lateStops = @{}
+        $script:launchRequestedAt[[string]$target.Dir] = Get-Date
+        $result = Invoke-PanelAction $action $(if ($action -ne 'stop-all') { $target }) '' @($target)
+        Assert-True ('«{0}» поднимающегося ({1}): удержан и будет остановлен' -f $action, $target.Kind) ($result.Ok -and (Test-AgentOperatorStop $target.Dir) -and $script:lateStops.ContainsKey([string]$target.Key) -and $result.Message -ne (Get-PanelText 'ps.action.stop_all_none')) $result.Message
+        Clear-AgentOperatorStop $target.Dir
+    }
+    $script:lateStops = @{}
+    $claude.StateCode = 'sleeping'
     Set-AgentOperatorStop $claude.Dir
     $sleepActions = New-SupervisorSleepActions
     & $sleepActions.StopAgent $claude

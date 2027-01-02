@@ -23,8 +23,8 @@
   "ps.notice.wake.failed": "{bot}: could not wake it up: {error}",
   "ps.notice.secretary.recovered": "Secretary {bot} went down at {down} and was restarted at {up}.",
   "ps.notice.secretary.gave_up": {
-    "one": "Secretary {bot} keeps crashing: restarted {count} time in an hour, so it will not be restarted automatically again. The reason is in launch.log in its folder; press Start to try again.",
-    "other": "Secretary {bot} keeps crashing: restarted {count} times in an hour, so it will not be restarted automatically again. The reason is in launch.log in its folder; press Start to try again."
+    "one": "Secretary {bot} keeps crashing: restarted {count} time in an hour, so further attempts will be rare: after 1, 2 and 4 hours, then every 6 hours. The reason is in launch.log in its folder; press Start to try now.",
+    "other": "Secretary {bot} keeps crashing: restarted {count} times in an hour, so further attempts will be rare: after 1, 2 and 4 hours, then every 6 hours. The reason is in launch.log in its folder; press Start to try now."
   },
   "ps.notice.secretary.reviving": "Secretary {bot} went down, restarting it (attempt {attempt}/{max}).",
   "ps.notice.secretary.revive_failed": "Secretary {bot} went down and could not be restarted (attempt {attempt}/{max}): {error}",

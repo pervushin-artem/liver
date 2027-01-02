@@ -134,6 +134,7 @@ $script:channelLostAt = @{}
 . (Join-Path $PSScriptRoot 'supervisor-registry.ps1')      # агенты из реестра
 . (Join-Path $PSScriptRoot 'supervisor-agent-state.ps1')   # процессы, занятость, лимиты, доступ
 . (Join-Path $PSScriptRoot 'supervisor-launch.ps1')        # запуск и остановка агентов
+. (Join-Path $PSScriptRoot 'supervisor-node.ps1')          # вызовы ядра (node) со сроком
 . (Join-Path $PSScriptRoot 'supervisor-wake-sleep.ps1')    # будильник, сторож секретарей, сон, журнал
 . (Join-Path $PSScriptRoot 'supervisor-schedule.ps1')      # расписание и ввод в консоль
 . (Join-Path $PSScriptRoot 'supervisor-timers.ps1')        # таймеры панели
@@ -203,7 +204,6 @@ $script:supervisorProblems = @{}
 # Сторож секретарей (решение — secretary-watch.ps1, покрыто Test-SecretaryWatch.ps1).
 # Подъём — тем же путём, что «Запустить»: Start-AgentFromRow (замок, доступ, вкладка).
 $script:secretaryWatch = @{}
-$secretaryReviveMax = [int](Get-SupervisorPolicy).restart.maxRestarts   # Invoke-SecretaryWatch; supervisor-policy.json (restart)
 
 # Неодобренные изменения доступа и выключенная 2FA — строкой в панели. Сверка —
 # console-core\guard-cli.mjs status (node, ~0.1 с), поэтому раз в две минуты.

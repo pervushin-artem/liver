@@ -48,7 +48,7 @@ function Get-BackgroundWorkProcesses([int]$ProcessId, [hashtable]$Table) {
     if ($ProcessId -eq 202) { return @([pscustomobject]@{ Name = 'python.exe'; CommandLine = 'python render.py' }) }
     return @()
 }
-function Stop-AgentRowsBounded([object[]]$Rows, [scriptblock]$OnProgress, [switch]$ByPause) {
+function Stop-AgentRowsBounded([object[]]$Rows, [scriptblock]$OnProgress, [switch]$Collective) {
     foreach ($row in $Rows) { $script:stopped += [string]$row.Key; $script:alive.Remove([string]$row.Key) }
     return [pscustomobject]@{ Stopped = @($Rows | ForEach-Object { $_.Бот }); Failed = @() }
 }
@@ -255,7 +255,7 @@ try {
             @('доставка расписания посреди подъёма', 'if (Test-PauseHoldsAgent ([string]$row.Key) -OrStarting) { continue }'),
             @('старт супервизора', '$startupCandidates | Where-Object { -not (Test-PauseHoldsAgent $_.Key) }'),
             @('«Остановить»', '$lifted = @(Stop-PauseResumeOf @($Row))'),
-            @('«Остановить всех»', '$lifted = @(Stop-PauseResumeOf $Rows)'),
+            @('«Остановить всех»', '$lifted = @(Stop-PauseResumeOf $Rows -Collective:$Collective)'),
             @('команда pause', "'pause' { return (Invoke-AgentPause `$Value `$Rows) }"),
             @('тик паузы', 'Invoke-AgentPauseTick $rows'))) {
         Assert-True ('спрошена пауза: {0}' -f $guard[0]) ($text.Contains($guard[1]))

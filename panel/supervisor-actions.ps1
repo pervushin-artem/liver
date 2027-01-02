@@ -63,6 +63,36 @@ function Send-ChatControl($Row, [string]$ChatKey, [string]$Action, [string]$What
     return (New-PanelActionResult $true ((Get-PanelText 'ps.chat.done' @{ bot = $Row.Бот; chat = $ChatKey; what = $What }) + $tail) 1500)
 }
 
+# «Остановить» → «Всех агентов»; -Collective — «Всё»: агенты гасятся вместе с супервизором, и это не решение о
+# каждом из них (Stop-AgentRowsBounded) — следующий старт поднимает их по своим правилам.
+function Stop-AllAgents([object[]]$Rows, [switch]$Collective) {
+    $lifted = @(Stop-PauseResumeOf $Rows -Collective:$Collective)
+    $alive = @($Rows | Where-Object { Test-RowOccupied $_ })
+    $rising = @()
+    if (-not $Collective) {
+        # Лежащих, которых подняла бы принятая работа, и ещё поднимающихся решение человека удерживает так же.
+        foreach ($lying in @($Rows | Where-Object { -not $_.Disabled -and -not $_.Problem -and -not (Test-RowOccupied $_) })) {
+            if (Stop-RisingAgent $lying) { $rising += [string]$lying.Бот } elseif ($lying.Kind -eq 'secretary') { continue }
+            Set-AgentOperatorIntent $lying $true
+        }
+    }
+    if ($alive.Count -eq 0 -and $lifted.Count -gt 0) { return (New-PanelActionResult $true (Get-PanelText 'pause.answer.dismissed' @{ names = ($lifted -join ', ') })) }
+    if ($alive.Count -eq 0 -and $rising.Count -gt 0) { return (New-PanelActionResult $true (Get-PanelText 'ps.action.stopping' @{ name = ($rising -join ', ') })) }
+    if ($alive.Count -eq 0) { return (New-PanelActionResult $true (Get-PanelText 'ps.action.stop_all_none')) }
+    # Все сразу и с общим пределом (panel/agent-quit.ps1): занятый агент не держит ни
+    # остальных, ни ответ на команду. Пока ждём, пульс идёт — служба не «зависла».
+    $result = Stop-AgentRowsBounded $alive -Collective:$Collective -OnProgress {
+        param($Done, $Total, $Waiting)
+        if (((Get-Date) - $script:lastPublishAt).TotalSeconds -lt 2) { return }
+        $who = $(if (@($Waiting).Count) { @($Waiting)[0] } else { '' })
+        Publish-PanelStatus $script:latestRows (Get-PanelText 'ps.notice.stopping_all' @{ done = $Done; total = $Total; name = $who })
+    }
+    $message = Format-StopRowsResult $result
+    if (@($result.Failed).Count -gt 0) { return (New-PanelActionResult $false $message) }
+    $tail = $(if ($script:sleepEnabled) { ' ' + (Get-PanelText 'ps.action.stop_all_sleep_tail') } else { '' })
+    return (New-PanelActionResult $true ($message + $tail) 1500)
+}
+
 # -Unattended — действие не человека, а таймера: занятый замок не ждут (Start-AgentFromRow).
 function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Rows, [switch]$Unattended) {
     $needsRow = @($script:panelActions.Actions | Where-Object { $_.id -eq $Action -and $_.scope -in @('agent', 'chat') }).Count -gt 0
@@ -90,11 +120,12 @@ function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Ro
             # Подъём после паузы отменяется и у того, кто ещё не запущен: ждать порции ему незачем.
             $lifted = @(Stop-PauseResumeOf @($Row))
             if (-not (Test-RowOccupied $Row)) {
+                $rising = Stop-RisingAgent $Row
                 # Гасить нечего, но решено: принятая раньше работа его больше не поднимет.
-                if ($Row.Kind -ne 'secretary') { Set-AgentOperatorIntent $Row $true }
+                if ($rising -or $Row.Kind -ne 'secretary') { Set-AgentOperatorIntent $Row $true }
                 if ($lifted.Count -gt 0) { return (New-PanelActionResult $true (Get-PanelText 'pause.answer.dismissed' @{ names = $name })) }
                 # Упавший, которого супервизор собирался поднять снова, — остановлен, как у службы Linux и macOS.
-                if ($Row.Kind -ne 'secretary' -and $Row.StateCode -in @('crashed', 'crash-loop')) { return (New-PanelActionResult $true (Get-PanelText 'ps.action.stopping' @{ name = $name })) }
+                if ($rising -or ($Row.Kind -ne 'secretary' -and $Row.StateCode -in @('crashed', 'crash-loop'))) { return (New-PanelActionResult $true (Get-PanelText 'ps.action.stopping' @{ name = $name })) }
                 return (New-PanelActionResult $false (Get-PanelText 'ps.action.not_running' @{ name = $name }))
             }
             Set-AgentOperatorIntent $Row $true
@@ -129,34 +160,14 @@ function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Ro
             # Модель живёт в реестре (её читает лаунчер); model.txt — копия. Агент вне реестра
             # (старая схема) — только model.txt.
             $agentId = Split-Path -Leaf $Row.Dir
-            & node (Join-Path $repoRoot 'console-core\model-cli.mjs') set $agentId $choice.Id 2>&1 | Out-Null
-            if ($LASTEXITCODE -ne 0) { Set-Content -LiteralPath (Join-Path $Row.Dir 'model.txt') -Value $choice.Id -Encoding Ascii -NoNewline }
+            if ((Invoke-Node @((Join-Path $repoRoot 'console-core\model-cli.mjs'), 'set', $agentId, $choice.Id)).Code -ne 0) { Set-Content -LiteralPath (Join-Path $Row.Dir 'model.txt') -Value $choice.Id -Encoding Ascii -NoNewline }
             if ($wasRunning) {
                 Restart-AgentFromRow $Row
                 return (New-PanelActionResult $true (Get-PanelText 'ps.action.model_resume' @{ bot = $Row.Бот; model = $choice.Label }) 1500)
             }
             return (New-PanelActionResult $true (Get-PanelText 'ps.action.model_set' @{ bot = $Row.Бот; model = $choice.Label }))
         }
-        'stop-all' {
-            $lifted = @(Stop-PauseResumeOf $Rows)
-            $alive = @($Rows | Where-Object { Test-RowOccupied $_ })
-            # Лежащих, которых подняла бы принятая работа, решение человека удерживает так же.
-            foreach ($lying in @($Rows | Where-Object { $_.Kind -ne 'secretary' -and -not $_.Disabled -and -not $_.Problem -and -not (Test-RowOccupied $_) })) { Set-AgentOperatorIntent $lying $true }
-            if ($alive.Count -eq 0 -and $lifted.Count -gt 0) { return (New-PanelActionResult $true (Get-PanelText 'pause.answer.dismissed' @{ names = ($lifted -join ', ') })) }
-            if ($alive.Count -eq 0) { return (New-PanelActionResult $true (Get-PanelText 'ps.action.stop_all_none')) }
-            # Все сразу и с общим пределом (panel/agent-quit.ps1): занятый агент не держит ни
-            # остальных, ни ответ на команду. Пока ждём, пульс идёт — служба не «зависла».
-            $result = Stop-AgentRowsBounded $alive -OnProgress {
-                param($Done, $Total, $Waiting)
-                if (((Get-Date) - $script:lastPublishAt).TotalSeconds -lt 2) { return }
-                $who = $(if (@($Waiting).Count) { @($Waiting)[0] } else { '' })
-                Publish-PanelStatus $script:latestRows (Get-PanelText 'ps.notice.stopping_all' @{ done = $Done; total = $Total; name = $who })
-            }
-            $message = Format-StopRowsResult $result
-            if (@($result.Failed).Count -gt 0) { return (New-PanelActionResult $false $message) }
-            $tail = $(if ($script:sleepEnabled) { ' ' + (Get-PanelText 'ps.action.stop_all_sleep_tail') } else { '' })
-            return (New-PanelActionResult $true ($message + $tail) 1500)
-        }
+        'stop-all' { return (Stop-AllAgents $Rows) }
         'sleep' {
             $enable = $(if ($Value -eq 'on') { $true } elseif ($Value -eq 'off') { $false } else { -not $script:sleepEnabled })
             $notSaved = Set-SleepEnabled $enable
@@ -199,7 +210,7 @@ function Invoke-PanelAction([string]$Action, $Row, [string]$Value, [object[]]$Ro
             # quit agents — «Остановить → Всё»: агенты и выход одним шагом цикла, между ними
             # сон, будильник и таймеры никого не поднимут.
             if ($Value -eq 'agents') {
-                $stopped = Invoke-PanelAction 'stop-all' $Row '' $Rows
+                $stopped = Stop-AllAgents $Rows -Collective
                 $message = (Get-PanelText 'ps.action.quit_all') + ' ' + [string]$stopped.Message
                 return (New-PanelActionResult ([bool]$stopped.Ok) $message 0 $true)
             }

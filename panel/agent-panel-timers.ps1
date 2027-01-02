@@ -21,35 +21,10 @@
 $script:panelTimersCli = Join-Path (Split-Path $PSScriptRoot -Parent) 'console-core\timers.mjs'
 
 function Invoke-TimersCli([string[]]$Arguments, $InputObject = $null) {
-    $out = Join-Path ([IO.Path]::GetTempPath()) ("panel-timers-out-{0}.json" -f [guid]::NewGuid().ToString('N'))
-    $in = $null
-    $argv = @($script:panelTimersCli) + @($Arguments) + @('--json-out', $out)
-    try {
-        if ($null -ne $InputObject) {
-            $in = Join-Path ([IO.Path]::GetTempPath()) ("panel-timers-in-{0}.json" -f [guid]::NewGuid().ToString('N'))
-            [IO.File]::WriteAllText($in, (ConvertTo-Json -InputObject $InputObject -Depth 8 -Compress), (New-Object Text.UTF8Encoding $false))
-            $argv += @('--input', $in)
-        }
-        # Агентская переменная, унаследованная панелью (её подняли из сессии агента),
-        # сузила бы панель до таймеров одного агента — снимаем её для вызова.
-        $savedAgent = $env:AGENT_CONSOLE_AGENT_ID
-        $env:AGENT_CONSOLE_AGENT_ID = $null
-        # 'Continue' на время вызова: при 'Stop' Windows PowerShell 5.1 превращает
-        # первую строку stderr внешней программы в исключение, раскодированное
-        # кодовой страницей консоли, — и вместо понятной ошибки ядра из --json-out
-        # приходит кракозябра (поймано прогоном теста из консоли не в UTF-8).
-        $savedPreference = $ErrorActionPreference
-        $ErrorActionPreference = 'Continue'
-        try { $null = & node @argv 2>$null } finally { $env:AGENT_CONSOLE_AGENT_ID = $savedAgent; $ErrorActionPreference = $savedPreference }
-        if (-not (Test-Path -LiteralPath $out)) { throw (Get-PanelText 'ps.timers.no_node') }
-        $result = [IO.File]::ReadAllText($out, [Text.Encoding]::UTF8) | ConvertFrom-Json
-        if ($result.error) { throw [string]$result.error }
-        return $result
-    }
-    finally {
-        Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
-        if ($in) { Remove-Item -LiteralPath $in -Force -ErrorAction SilentlyContinue }
-    }
+    $result = Invoke-NodeJson (@($script:panelTimersCli) + @($Arguments)) $InputObject
+    if ($null -eq $result) { throw (Get-PanelText 'ps.timers.no_node') }
+    if ($result.error) { throw [string]$result.error }
+    return $result
 }
 
 # id агента из строки таблицы: имя каталога состояния (Claude) или каталога агента (Codex).
