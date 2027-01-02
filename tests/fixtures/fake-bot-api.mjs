@@ -12,6 +12,7 @@ export async function startFakeBotApi({ username = "agent_one_bot", me = {} } = 
   let nextMessage = 1000;
   let waiters = [];
   let rejectAlbums = false;
+  let fromHead = false; // смещение дальше всех номеров бота — отдать с начала очереди (renumbered)
   let heldFile = null; // { id, gate }: getFile этого файла ждёт
   let heldMethod = null; // { method, gate }: ответ на этот метод ждёт
   const failures = new Map(); // method → { how, after }: сбой на вызове этого метода после after удачных
@@ -70,7 +71,10 @@ export async function startFakeBotApi({ username = "agent_one_bot", me = {} } = 
     const ok = (result) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ ok: true, result })); };
     if (method === "getUpdates") {
       const offset = Number(body.offset) || 0;
-      const pick = () => updates.filter((u) => u.update_id >= offset);
+      const pick = () => {
+        const got = updates.filter((u) => u.update_id >= offset);
+        return got.length || !fromHead || !(offset > nextUpdate) ? got : [...updates];
+      };
       let got = pick();
       if (!got.length) {
         await new Promise((r) => { const t = setTimeout(r, Math.min(Number(body.timeout) || 0, 1) * 300); waiters.push(() => { clearTimeout(t); r(); }); });
@@ -116,6 +120,8 @@ export async function startFakeBotApi({ username = "agent_one_bot", me = {} } = 
       const w = waiters; waiters = []; for (const f of w) f();
       return u;
     },
+    /** Смещение — от другого бота: его номера больше всех здешних, и очередь отдаётся с начала. */
+    renumbered() { fromHead = true; },
     rejectAlbums(on = true) { rejectAlbums = on; },
     /**
      * Сбой метода: "drop" — запрос принят, соединение рвётся без ответа; "refuse" — явный отказ 400;

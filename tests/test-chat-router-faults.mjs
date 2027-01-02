@@ -141,6 +141,20 @@ test("записать некуда вовсе: Telegram не получает �
   assert.equal(t.turns("дождись места").length, 1);
 }));
 
+test("боту сменили токен: смещение прежнего больше номеров нового — роутер принимает с начала, каждое сообщение один раз", () => withRouter(async (t) => {
+  t.api.renumbered();
+  t.dm(OTHER, "первое новому боту");
+  await waitFor(() => t.turns("первое новому боту").length, "сообщение новому боту");
+  const { update_id: id } = t.dm(OTHER, "второе новому боту");
+  await waitFor(() => t.turns("второе новому боту").length && t.router.offset === id + 1, "смещение — по новым номерам");
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(t.turns("первое новому боту").length, 1);
+  assert.equal(t.turns("второе новому боту").length, 1);
+}, {}, (at) => {
+  mkdirSync(at("state", "router"), { recursive: true });
+  writeFileSync(at("state", "router", "offset.json"), JSON.stringify({ offset: 900_000 }));
+}));
+
 test("мягкая остановка: начатый ход доводится, новое сообщение остаётся у Telegram, старая просьба не действует", () => withRouter(async (t) => {
   const request = t.at("state", "router", "stop.request");
   await waitFor(() => !existsSync(request), "просьба прошлого запуска убрана");

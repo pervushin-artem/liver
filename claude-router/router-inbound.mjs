@@ -154,6 +154,12 @@ export function createInbound(router) {
   let offset = Number(readJsonOrDefault(offsetFile, {})?.offset) || 0;
   async function pollOnce(signal) {
     const updates = await tg.call("getUpdates", { offset, timeout: Number(spec.pollTimeoutSeconds ?? 25), allowed_updates: [...CHAT_UPDATES, "callback_query"] }, { signal, timeoutMs: 60_000 });
+    // Номера обновлений — у каждого бота свои. Меньше запрошенного Telegram отдаёт, только когда такого номера
+    // у бота ещё не было: токен сменили или нумерация началась заново после долгого простоя.
+    if (updates.length && updates.every((update) => Number(update.update_id) < offset)) {
+      log.warn(`номера обновлений Telegram начались заново (ждали с ${offset}) — принимаю с начала`);
+      offset = 0;
+    }
     for (const update of updates) {
       try { await handleUpdate(update); }
       catch (e) {
