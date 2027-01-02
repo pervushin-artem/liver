@@ -332,7 +332,7 @@ test("настоящий реестр этой Windows отвечает без �
 });
 
 test("по системам: где программа в архиве, виден ли экран, кто ставит движок", () => {
-  assert.equal(shellProgramIn("C:\\x", "win32"), "C:\\x\\liver-shell.exe");
+  assert.equal(shellProgramIn("C:\\x", "win32"), "C:\\x\\Liver.exe", "это имя показывает окно UAC");
   assert.equal(shellProgramIn("/x", "darwin"), "/x/Liver.app/Contents/MacOS/liver-shell");
   assert.equal(shellProgramIn("/x", "linux"), "/x/liver-shell");
   assert.deepEqual(["win32", "darwin", "linux"].map((system) => screenKnown(system, {})), [true, true, false]);

@@ -29,7 +29,7 @@ export function createElevation({ env, tr, platform }, { elevateIfEnrolled, rest
       // Задача уже даёт права, а панель запущена без неё, — достаточно перезапуска.
       if (!(on && state === "restart")) {
         const result = await elevation.set(on, { appDir, program: desktopProgram(platform), env, platform, describe: (kind) => tr(`server.elevation.task_${kind}`) });
-        if (!result.ok) throw new HttpError(result.reason === "declined" ? 409 : 400, tr(`server.elevation.${result.reason ?? "failed"}`, { code: result.code ?? "" }));
+        if (!result.ok) throw new HttpError(result.reason === "declined" ? 409 : 400, tr(`server.elevation.${result.reason ?? "failed"}`, { code: result.code ?? "", detail: result.detail ?? "" }));
       }
     } finally { busy = false; }
     try { await restartOnce(); } catch (error) { return { ...view(), restarting: false, restartError: messageOf(error, panelTranslator(env)) }; }

@@ -199,8 +199,10 @@ test("окно оболочки узнаётся по пути: любой но�
     if ((platform === "win32") !== (process.platform === "win32")) continue; // путь этой системы — как его пишет она сама
     const at = (base, version) => shellProgramIn(join(base, "runtime", "shell", version), platform);
     for (const version of ["0.1.0", "12.0.3"]) assert.ok(runsShellWindow(at(root, version), root, platform));
-    if (platform === "win32") assert.ok(runsShellWindow(at(root, "0.1.0").toUpperCase(), root, platform));
-    else {
+    if (platform === "win32") {
+      assert.ok(runsShellWindow(at(root, "0.1.0").toUpperCase(), root, platform));
+      assert.ok(runsShellWindow(join(root, "runtime", "shell", "0.1.1", "liver-shell.exe"), root, platform), "номера до 0.1.2 назывались иначе");
+    } else {
       assert.ok(runsShellWindow(`${at(root, "0.1.0")} ${root}/shell --hidden`, root, platform));
       assert.ok(!runsShellWindow(`${at(root, "0.1.0")} --check`, root, platform));
     }

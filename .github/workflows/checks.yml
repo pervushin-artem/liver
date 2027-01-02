@@ -223,7 +223,7 @@ jobs:
           npm ci --prefix desktop
           cd desktop && node node_modules/electron/install.js
       - name: Real window
-        run: tools/with-screen.sh node --import ./tests/helpers/sandbox.mjs --test --test-timeout=400000 tests/test-shell-window.mjs
+        run: tools/with-screen.sh node --import ./tests/helpers/sandbox.mjs --test --test-timeout=400000 tests/test-shell-window.mjs tests/test-shell-tasks.mjs
       # Тот же замер, что у Electron в release.yml. Только отчёт: числа сборку не валят.
       # Своей оболочке окно показывают: не на экране WebKit считает страницу скрытой, и замер был бы льстивым.
       - name: Measure window (Electron and shell)
@@ -379,7 +379,7 @@ jobs:
       # Предел на тест (10 мин): зависший не съедает всё задание. Песочница
       # (tests/helpers/sandbox.mjs) — до загрузки каждого теста: каталоги панели — временные,
       # созданный тестом настоящий каталог данных — красный тест. LIVER_REAL_ELEVATION_TESTS —
-      # настоящая задача Планировщика заданий (tests/test-elevation.mjs): машина GitHub одноразовая.
+      # настоящий реестр и окно сообщения (tests/test-update-recover.mjs): машина GitHub одноразовая.
       - name: Node tests
         shell: pwsh
         env:

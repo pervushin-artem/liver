@@ -24,7 +24,7 @@ import { readJsonOrDefault, retryBusy, writeFileAtomic } from "./fsutil.mjs";
 import { RUNTIME_DIR } from "./platform/bundled.mjs";
 import "./platform/exec-search.mjs"; // не искать программы в текущей папке
 import { WEBVIEW_SETUP, assertMicrosoftSigned, installWebview, sweepWebviewFolders, webviewByInstaller, webviewFolder, webviewVersion } from "./platform/webview2.mjs";
-import { programRunning, screenKnown, shellProgramIn } from "./platform/window-shell.mjs";
+import { programRunning, screenKnown, shellProgramIn, shellProgramsIn } from "./platform/window-shell.mjs";
 import { fetchPart, packageParts, partFiles, partTarget, unpack } from "./runtime-parts.mjs";
 import { lockOwnerAlive } from "./update-journal.mjs";
 
@@ -46,6 +46,7 @@ const ENGINE_DOWNLOAD_MS = 10 * 60_000;
 const ENGINE_WAIT_MS = 30 * 60_000;
 const ENGINE_POLL_MS = 5_000;
 const LOCK_STALE_MS = 60_000;
+const BUSY_POLL_MS = 100;
 const VERSION = /^\d+\.\d+\.\d+$/;
 const ARCHIVE = /^liver-shell-.+\.tar\.gz(?:\.part)?$/;
 
@@ -181,6 +182,11 @@ async function sweepEngine(home, platform, engine) {
   try { await engine.sweep(home); } catch { /* реестр или папка закрыты — в другой раз */ }
 }
 
+async function anyRunning(programs, platform) {
+  for (const program of programs) if (await programRunning(program, platform)) return true;
+  return false;
+}
+
 /** Папки и файлы прежних номеров — прочь. Запущенную программу не трогает; чужое не трогает тоже. */
 async function sweep(home, keep, platform) {
   for (const entry of readdirSync(home, { withFileTypes: true })) {
@@ -190,7 +196,7 @@ async function sweep(home, keep, platform) {
     if (!old) continue;
     const path = join(home, name);
     try {
-      if (entry.isDirectory() && await programRunning(shellProgramIn(path, platform), platform)) continue;
+      if (entry.isDirectory() && await anyRunning(shellProgramsIn(path, platform), platform)) continue;
       const aside = name.startsWith(".old-") ? path : join(home, `.old-${name}`);
       if (aside !== path) renameSync(path, aside);
       rmSync(aside, { recursive: true, force: true });
@@ -272,6 +278,15 @@ async function judged({ program, part, platform, env, check, engine, signal }) {
   }
 }
 
+/** Ответ ask (ensureWindowShell), когда программу перестал ставить другой процесс; waitMs прошли — "busy". */
+export async function whileBusy(ask, waitMs) {
+  for (const until = Date.now() + waitMs; ;) {
+    const status = await ask();
+    if (status.state !== "busy" || Date.now() > until) return status;
+    await pause(BUSY_POLL_MS);
+  }
+}
+
 /** Что известно о программе окна этой копии, без запуска программ: как у ensureWindowShell и "absent" — ещё не ставили. */
 export function windowShellStatus({ parts = null, home = SHELL_HOME, platform = process.platform, target = partTarget(platform) } = {}) {
   const part = (parts ?? packageParts()).shell;
@@ -285,7 +300,7 @@ export function windowShellStatus({ parts = null, home = SHELL_HOME, platform = 
 /** Программа окна нынешнего номера или null; any — нет её, годится любая: она только передаст команду открытому окну. */
 export function placedShell({ parts = null, home = SHELL_HOME, platform = process.platform, any = false } = {}) {
   const versions = [(parts ?? packageParts()).shell.version, ...(any && existsSync(home) ? readdirSync(home).filter((name) => VERSION.test(name)) : [])];
-  return versions.map((version) => shellProgramIn(join(home, version), platform)).find((program) => existsSync(program)) ?? null;
+  return versions.flatMap((version) => shellProgramsIn(join(home, version), platform)).find((program) => existsSync(program)) ?? null;
 }
 
 /** Запомнить, что окно программы нынешнего номера не открылось: до «Проверить снова» или нового номера её не берут. */

@@ -24,6 +24,8 @@ use wry::{MemoryUsageLevel, WebView, WebViewBuilder, WebViewBuilderExtWindows, W
 use crate::log;
 use crate::page::{Hooks, PageEvent};
 
+pub use super::tasks::run as run_tasks;
+
 /// Готовить здесь нечего.
 pub fn prepare() {}
 

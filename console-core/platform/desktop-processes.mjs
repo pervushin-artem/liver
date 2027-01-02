@@ -5,17 +5,21 @@ import { execFileSync } from "node:child_process";
 
 import { windowsPowerShellEnv } from "../winps.mjs";
 import { windowsProgram } from "./exec-search.mjs";
-import { runsShellWindow } from "./window-shell.mjs";
+import { WINDOWS_SHELL_NAMES, runsShellWindow } from "./window-shell.mjs";
+
+const WINDOWS_PROCESSES = `Name='electron.exe' OR ${WINDOWS_SHELL_NAMES.map((name) => `Name='${name}'`).join(" OR ")}`;
+const NOT_A_WINDOW = "$_.Name -ne 'electron.exe' -and $_.CommandLine -match '\\s--(check|tasks\\S*(\\s\\S*)?)\\s*$'";
 
 /**
  * Процессы окон Liver — Electron и своей оболочки: [{pid, command}]. На Windows command — путь к исполняемому файлу
- * (Win32_Process), на Linux и macOS — командная строка (ps). Проверка программы окна (--check) — не окно: на Windows
- * её выдаёт только командная строка, и отсеивается она здесь, на остальных — runsShellWindow.
+ * (Win32_Process), на Linux и macOS — командная строка (ps). Проверка программы окна (--check) и её работа с задачами
+ * Планировщика (--tasks…) — не окно: на Windows их выдаёт только командная строка, и отсеиваются они здесь, на
+ * остальных — runsShellWindow.
  */
 export function listElectronProcesses(platform = process.platform) {
   if (platform === "win32") {
     const out = execFileSync(windowsProgram("powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command",
-      "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter \"Name='electron.exe' OR Name='liver-shell.exe'\" | Where-Object { $_.Name -ne 'liver-shell.exe' -or $_.CommandLine -notmatch '\\s--check\\s*$' } | ForEach-Object { \"$($_.ProcessId)`t$($_.ExecutablePath)\" }"], { encoding: "utf8", windowsHide: true, env: windowsPowerShellEnv() });
+      "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter \"" + WINDOWS_PROCESSES + "\" | Where-Object { -not (" + NOT_A_WINDOW + ") } | ForEach-Object { \"$($_.ProcessId)`t$($_.ExecutablePath)\" }"], { encoding: "utf8", windowsHide: true, env: windowsPowerShellEnv() });
     return out.split(/\r?\n/).filter(Boolean).map((line) => { const [pid, command = ""] = line.split("\t"); return { pid: Number(pid), command }; });
   }
   const out = execFileSync("ps", ["-eo", "pid=,args="], { windowsHide: true, encoding: "utf8" });

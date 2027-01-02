@@ -28,7 +28,7 @@ import { pidAlive } from "../console-core/platform/processes.mjs";
 import { longLivedNode, nodeChildEnv } from "../console-core/platform/programs.mjs";
 import { windowMarkFile } from "../console-core/window-mark.mjs";
 import { createWindowRuns } from "../console-core/window-runs.mjs";
-import { ensureWindowShell, placedShell, windowShellStatus } from "../console-core/window-shell.mjs";
+import { ensureWindowShell, placedShell, whileBusy, windowShellStatus } from "../console-core/window-shell.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 /** От запуска до окна на экране. Сервер панели к этому времени поднят, на страницу у самой оболочки 30 с. */
@@ -135,11 +135,8 @@ const chosenNew = (env) => readNewWindow(env) && ["ready", "unchecked"].includes
  */
 export async function readyShell(env, { known = windowShellStatus, ensure = ensureWindowShell, placed = placedShell, waitMs = CHECK_WAIT_MS } = {}) {
   let status = known();
-  if (status.state === "unchecked") status = await ensure({ engine: null, env });
-  for (const waited = awake(); status.state === "busy"; status = await ensure({ engine: null, env })) {
-    if (waited() > waitMs) return {};
-    await pause(POLL_MS);
-  }
+  if (status.state === "unchecked") status = await whileBusy(() => ensure({ engine: null, env }), waitMs);
+  if (status.state === "busy") return {};
   return status.state === "ready" ? { program: placed() } : { reason: [status.reason ?? status.state, status.detail].filter(Boolean).join(": ") };
 }
 

@@ -29,6 +29,8 @@ on:
       - "desktop/handover.mjs"
       - "console-core/window-runs.mjs"
       - "tests/test-shell-window.mjs"
+      - "tests/test-shell-tasks.mjs"
+      - "desktop/icon.ico"
       - "tests/fixtures/shell/**"
 
 permissions:
@@ -108,13 +110,13 @@ jobs:
           test -f dist/unpacked/LICENSE
           test -f dist/unpacked/NOTICE-shell.txt
           program="$PWD/dist/unpacked/liver-shell"
-          if [ "$RUNNER_OS" = Windows ]; then program="$(cygpath -m "$program.exe")"; fi
+          if [ "$RUNNER_OS" = Windows ]; then program="$(cygpath -m "$PWD/dist/unpacked/Liver.exe")"; fi
           if [ "$RUNNER_OS" = macOS ]; then
             codesign --verify --strict dist/unpacked/Liver.app
             program="$PWD/dist/unpacked/Liver.app/Contents/MacOS/liver-shell"
           fi
           test -f "$program"
-          LIVER_TEST_SHELL="$program" tools/with-screen.sh node --import ./tests/helpers/sandbox.mjs --test --test-timeout=400000 tests/test-shell-window.mjs
+          LIVER_TEST_SHELL="$program" tools/with-screen.sh node --import ./tests/helpers/sandbox.mjs --test --test-timeout=400000 tests/test-shell-window.mjs tests/test-shell-tasks.mjs
       - name: The archive is still the one that was built
         env:
           BUILT: ${{ steps.build.outputs.sha256 }}

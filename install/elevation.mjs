@@ -27,7 +27,7 @@ export async function runElevationCommand(argv, { appDir = APP_DIR, env = proces
   if (!facts.supported) { fail(t("server.elevation.unsupported")); return 3; }
   const report = (result, done) => {
     if (result.ok) { log(done); return 0; }
-    fail(t(`server.elevation.${result.reason ?? "failed"}`, { code: result.code ?? "" }));
+    fail(t(`server.elevation.${result.reason ?? "failed"}`, { code: result.code ?? "", detail: result.detail ?? "" }));
     return 1;
   };
   if (command === "status") { log(t("install.elevation.status", { state: elevationState(facts) })); return 0; }

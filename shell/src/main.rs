@@ -48,6 +48,10 @@ use crate::reply::Action;
 use crate::report::Report;
 
 fn main() -> ExitCode {
+    if let Some(code) = platform::run_tasks(std::env::args_os().skip(1)) {
+        // Не ExitCode: он не больше 255, а «Нет» в окне UAC — 1223.
+        std::process::exit(code);
+    }
     platform::prepare();
     if options::wants_check(std::env::args_os().skip(1)) {
         return check::run();

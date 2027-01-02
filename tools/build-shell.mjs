@@ -7,7 +7,7 @@
 //   node tools/build-shell.mjs --part <папка>            часть shell для tools/package-parts.json по архивам из папки
 //   node tools/build-shell.mjs --verify <папка>         архивы из папки (и вложенных) — те, что в таблице
 //
-// В архиве — liver-shell (на macOS Liver.app), LICENSE и NOTICE-shell.txt. Номер — version из shell/Cargo.toml.
+// В архиве — liver-shell (на Windows Liver.exe, на macOS Liver.app), LICENSE и NOTICE-shell.txt. Номер — version из shell/Cargo.toml.
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -19,6 +19,7 @@ import { MAX_TEXT } from "../console-core/notices.mjs";
 import { macBundleInfo, shellBinary } from "../console-core/platform/desktop.mjs";
 import { isMain } from "../console-core/platform/is-main.mjs";
 import { systemTar } from "../console-core/platform/programs.mjs";
+import { shellProgramIn } from "../console-core/platform/window-shell.mjs";
 import { partTarget } from "../console-core/runtime-parts.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -68,7 +69,7 @@ function refuse(what, found) {
 
 function placeWindows(program, dir) {
   refuse("программа просит библиотеки, которых нет на чистой Windows", windowsRuntimeImports(readFileSync(program)));
-  cpSync(program, join(dir, "liver-shell.exe"));
+  cpSync(program, shellProgramIn(dir, "win32"));
 }
 
 function placeLinux(program, dir) {
