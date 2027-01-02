@@ -295,7 +295,8 @@ async function viewSettings() {
         h("div", {}, h("h2", {}, t("settings.update.title")), h("p", { class: "muted" }, t(supported ? "settings.update.text" : "settings.update.version", version))),
         supported || update.problem ? check : null),
       ...(!supported ? [h("p", { class: update.problem ? "callout danger" : "muted" }, update.problem ? t("update.git_broken", { error: update.problem }) : t("update.not_git"))] : [
-        update?.failed ? h("div", { class: "callout", "data-update": "failed" }, update.offline ? `${t("settings.update.offline")} ${checked}` : [h("p", {}, update.error), h("p", {}, checked)]) : null,
+        update?.failed ? h("p", { class: "callout" }, update.offline ? `${t("settings.update.offline")} ${checked}` : update.error) : null,
+        update?.failed && !update.offline ? h("p", { class: "muted" }, checked) : null,
         h("h3", {}, t("settings.update.auto")),
         h("div", { class: "seg", role: "group", "aria-label": t("settings.update.auto") },
           h("button", { type: "button", "aria-pressed": autoOn ? "false" : "true", onclick: autoOn ? setAuto(false) : null }, t("settings.update.auto_off")),
