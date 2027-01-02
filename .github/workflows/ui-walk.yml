@@ -4,8 +4,6 @@
 name: ui-walk
 
 on:
-  push:
-    branches: [ci-ui-walk]
   workflow_dispatch:
     inputs:
       only:
@@ -44,27 +42,6 @@ jobs:
           LIVER_UI_WALK_SHOTS: ${{ runner.temp }}/walk
           LIVER_UI_WALK_ONLY: ${{ inputs.only }}
         run: mkdir -p "$LIVER_UI_WALK_SHOTS" && node --import ./tests/helpers/sandbox.mjs --test --test-timeout=1200000 "tests/test-ui-walk-$LANG_ID.mjs"
-      - name: tmp open-close
-        if: always() && matrix.lang == 'ru'
-        run: |
-          r=0; LIVER_OPEN_CLOSE_SHOTS="${{ runner.temp }}/walk/oc-after" node --import ./tests/helpers/sandbox.mjs --test tests/test-web-open-close.mjs || r=1
-          git fetch -q --depth 1 origin 851f16d0c1 2>/dev/null || git fetch -q --depth 1 origin main
-          git checkout -q FETCH_HEAD -- web-panel/public locales
-          cat > tests/tmp-old.mjs <<'JS'
-          import { mkdirSync } from "node:fs"; import { withBrowser } from "../tools/headless-browser.mjs"; import { uiWorld } from "./helpers/ui-world.mjs";
-          const out = process.env.OUT; mkdirSync(out, { recursive: true }); const world = await uiWorld(); world.language("ru"); const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-          for (const width of [1600, 1180]) await withBrowser(async (newPage) => {
-            const page = await newPage({ width, height: 860, scale: 1, own: true }); await page.open(await world.login()); await wait(3000);
-            const hit = async (s) => { const at = await page.run('(() => { const r = document.querySelector(' + JSON.stringify(s) + ').getBoundingClientRect(); return [r.x + 20, r.y + r.height / 2]; })()'); await page.mouse(at); await wait(1200); };
-            const row = '.agent-row[data-id="shop-content"] .nm b', toggle = '#term-dock [data-act="toggle"]';
-            await hit(row); await hit(toggle); const top = await page.run('document.getElementById("term-dock").getBoundingClientRect().top');
-            await page.mouse([width / 2, top], [width / 2, 300], [width / 2, 5]); await wait(600); await page.shot(out + "/" + width + "-drag.png");
-            await hit('#agent-card [data-act="close"]'); await page.shot(out + "/" + width + "-closed.png"); await hit(row); await page.shot(out + "/" + width + "-click.png");
-          });
-          await world.close(); process.exit(0);
-          JS
-          OUT="${{ runner.temp }}/walk/oc-before" node --import ./tests/helpers/sandbox.mjs tests/tmp-old.mjs || true
-          git checkout -q HEAD -- .; sed -i '/hit(toggle)/s/await hit(toggle); //' tests/tmp-old.mjs; OUT="${{ runner.temp }}/walk/oc-new" node --import ./tests/helpers/sandbox.mjs tests/tmp-old.mjs || true; exit $r
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
