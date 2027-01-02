@@ -32,6 +32,7 @@ import { parseSpend, summarizeSpend } from "../console-core/model-server/daemon-
 import { GATEWAY_DEFAULTS, createModelGateway, gatewayKeyDigest, newGatewayKey } from "../console-core/model-gateway/index.mjs";
 import { pidAlive } from "../console-core/platform/processes.mjs";
 import { messageOf, translator } from "../console-core/i18n.mjs";
+import { supervisorSource } from "./helpers/supervisor-source.mjs";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const FAKE = join(ROOT, "tests", "fixtures", "fake-llama.mjs");
@@ -683,7 +684,7 @@ test("файлы демона: ключи агентов и расход — ч�
 // --- связка с супервизорами -------------------------------------------------------------------
 
 test("оба супервизора зовут ensure; Windows без файла настройки не зовёт node", async () => {
-  const launchAll = readFileSync(join(ROOT, "panel", "launch-all.ps1"), "utf8");
+  const launchAll = supervisorSource(ROOT);
   assert.match(launchAll, /^\. \(Join-Path \$PSScriptRoot 'agent-model-server\.ps1'\)/m);
   assert.match(launchAll, /\$null = Invoke-ModelServerEnsure/);
   const ps = readFileSync(join(ROOT, "panel", "agent-model-server.ps1"), "utf8");

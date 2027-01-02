@@ -2,7 +2,7 @@
 // <каталог консоли>/service.json; секретарь — пока нет отметки «остановлен
 // человеком» (operator-stop.mjs). Решение на диске: перезапуск службы и машины его не меняет.
 import { readJsonOptional, writeFileAtomic } from "../fsutil.mjs";
-import { clearStopped, markStopped, stoppedAt } from "./operator-stop.mjs";
+import { clearStopped, markStopped, stoppedAt } from "../operator-stop.mjs";
 
 /** wantedFile — service.json; watch — присмотр за сном (sleep.mjs): решение человека его сбрасывает. */
 export function createDecisions({ wantedFile, now, watch, log }) {

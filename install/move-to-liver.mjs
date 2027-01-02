@@ -47,7 +47,7 @@ import { engineIdOf } from "../console-core/engines.mjs";
 import { withFileLock } from "../console-core/file-lock.mjs";
 import { readJsonRequired, retryTransient, writeFileAtomic } from "../console-core/fsutil.mjs";
 import { unregisteredAgentDirs } from "../console-core/isolation.mjs";
-import { hasLegacyData, LIVER_MARKER, consoleHome, secretaryRoot, legacyDataDirs, liverDataRoot, liverDataTarget, liverDirs } from "../console-core/paths.mjs";
+import { hasLegacyData, LIVER_MARKER, consoleHome, secretaryRoot, legacyDataDirs, liverDataRoot, liverDataTarget, liverDirs, stateDirOrProblem } from "../console-core/paths.mjs";
 import { liverMoveFile } from "../console-core/move-pending.mjs";
 import { undoJournal } from "../console-core/undo-journal.mjs";
 
@@ -379,14 +379,14 @@ export async function stopEverything(env, log, saved, options = {}) {
  * не просил. Возвращает функцию, которая снимает появившиеся с этих пор, — каталоги ещё на прежнем месте.
  */
 async function rememberStopMarks(env, log) {
-  const { listFleet } = await import("../console-core/service/fleet.mjs");
-  const { clearStopped, stoppedAt } = await import("../console-core/service/operator-stop.mjs");
+  const { registryOrNull } = await import("../console-core/move-progress.mjs");
+  const { clearStopped, stoppedAt } = await import("../console-core/operator-stop.mjs");
   let agents = [];
-  try { agents = listFleet({ env, consoles: () => true }).filter((agent) => agent.kind !== "secretary" && !agent.problem && stoppedAt(agent) === null); }
+  try { agents = (registryOrNull(env)?.agents ?? []).map((agent) => ({ id: agent.id, stateDir: stateDirOrProblem(agent, env).stateDir })).filter((agent) => agent.stateDir && stoppedAt(agent) === null); }
   catch (error) { log(`отметки «остановлен» не прочитаны: ${error.message}`); } // остановке это не помеха
   return () => {
     for (const agent of agents) {
-      try { clearStopped(agent); } catch (error) { log(`${agent.key}: отметка «остановлен» не снята: ${error.message}`); }
+      try { clearStopped(agent); } catch (error) { log(`${agent.id}: отметка «остановлен» не снята: ${error.message}`); }
     }
   };
 }

@@ -1,12 +1,12 @@
 // Отметка «остановлен человеком» — operator-stop.json в каталоге агента, одна на все системы: её же ставит и
 // снимает супервизор Windows (panel/operator-stop.ps1). На диске, чтобы пережить перезапуск службы.
 // Секретарь с ней — «в резерве»: не поднимается, пока не запустят. Агент Claude или Codex с ней спит,
-// и работа, принятая до остановки, его не поднимает (agent-work.mjs); поднимают новое сообщение, срок
+// и работа, принятая до остановки, его не поднимает (service/agent-work.mjs); поднимают новое сообщение, срок
 // таймера или задания и «Запустить». Снимает отметку любой подъём; сон и пауза её не ставят.
 import { rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-import { readJsonOrDefault, writeFileAtomic } from "../fsutil.mjs";
+import { readJsonOrDefault, writeFileAtomic } from "./fsutil.mjs";
 
 const markFile = (agent) => join(agent.stateDir, "operator-stop.json");
 

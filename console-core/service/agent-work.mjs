@@ -6,10 +6,10 @@ import { join } from "node:path";
 
 import { chatsDirOf, routerDirOf } from "../engines.mjs";
 import { readJsonOptional } from "../fsutil.mjs";
+import { stoppedAt } from "../operator-stop.mjs";
 import { SUPERVISOR_POLICY } from "../supervisor-policy.mjs";
 import { readInbox } from "../timers.mjs";
 import { harnessOf, pathEngineOf } from "./fleet.mjs";
-import { stoppedAt } from "./operator-stop.mjs";
 
 // Мост Codex сам выполнит задание, но должен успеть подняться к сроку.
 const CODEX_LEAD_MS = SUPERVISOR_POLICY.schedule.codexLeadMinutes * 60_000;
