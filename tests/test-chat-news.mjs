@@ -142,6 +142,12 @@ test("отдано ли модели: транскрипт сессии чита
   assert.equal(delivered(OWNER, 2), true, "дописанное — прочитано");
   assert.equal(delivered(OWNER, 3), false, "ответ агента — не вход");
   assert.equal(delivered(OWNER, 4), false, "подзадача — не вход сессии");
+  // Пришедшее посреди хода: сначала очередь Claude Code, между действиями — к модели.
+  const tag = `<channel source="telegram" chat_id="${OWNER}" message_id="7" user="g">стоп</channel>`;
+  appendFileSync(transcript, JSON.stringify({ type: "queue-operation", operation: "enqueue", content: tag }) + "\n");
+  assert.equal(delivered(OWNER, 7), false, "стоит в очереди — модель не видела");
+  appendFileSync(transcript, JSON.stringify({ type: "attachment", attachment: { type: "queued_command", prompt: tag, commandMode: "prompt" } }) + "\n");
+  assert.equal(delivered(OWNER, 7), true, "отдано посреди хода");
   // Разговор переехал в папку другого проекта, а прежний файл остался: пишут в новый.
   const moved = join(dir, "user", ".claude", "projects", "D--work", `${session}.jsonl`);
   mkdirSync(join(moved, ".."));

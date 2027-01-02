@@ -199,6 +199,10 @@ test("плагин: занятость — по снимку супервизо�
     deliver(5, input.message_id);
     deliver(55, input.message_id + 1000);
     assert.deepEqual(await notice.tick(), [], "сообщение начало следующий ход — оно уже у модели");
+    const midTurn = dm(5);
+    notice.received(midTurn);
+    writeFileSync(transcript, JSON.stringify({ type: "attachment", attachment: { type: "queued_command", prompt: `<channel source="telegram" chat_id="5" message_id="${midTurn.message_id}" user="g">стоп</channel>` } }) + "\n", { flag: "a" });
+    assert.deepEqual(await notice.tick(), [], "отдано посреди хода между действиями — агент его видел");
     notice.received(dm(5));
     assert.deepEqual(await notice.tick(), ["5"], "ждёт посреди хода — в транскрипте его нет");
     assert.deepEqual(sent, [["5", busyText(translator("en"))]]);
