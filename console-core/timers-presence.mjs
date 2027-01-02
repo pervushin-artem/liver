@@ -16,11 +16,17 @@ import { daemonFile, panelStateFile, withStoreLock } from "./timers-store.mjs";
 const DAEMON_TICK_MS = 15_000;
 export { LISTENER_BEAT_MS, beatFresh, touchBeat, readListener } from "./timers-base.mjs";
 
-export function readPanelState(env, now) {
+function readPanelState(env, now) {
   const state = readJsonOrDefault(panelStateFile(env), null);
   if (!state?.updatedAt) return { fresh: false, sleeping: [] };
   const fresh = now.getTime() - Date.parse(state.updatedAt) < 5 * 60_000;
   return { fresh, sleeping: fresh && Array.isArray(state.sleeping) ? state.sleeping.map(String) : [] };
+}
+
+/** Список спящих на один проход по многим агентам: файл читается один раз, при первом вопросе. */
+export function sleepersOnce(env, now) {
+  let ids;
+  return () => (ids ??= readPanelState(env, now).sleeping);
 }
 
 /** Тот же список повторяется раз в минуту: верят ему пять минут (readPanelState). */

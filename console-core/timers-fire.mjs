@@ -15,7 +15,7 @@ import { pidAlive } from "./platform/processes.mjs";
 import { consoleState } from "./timers-console.mjs";
 import { readInbox, record, writeEvent } from "./timers-events.mjs";
 import { callerFromEnv, findTimer } from "./timers-ops.mjs";
-import { readListener, readPanelState } from "./timers-presence.mjs";
+import { readListener, sleepersOnce } from "./timers-presence.mjs";
 import { formatPrompt, withProvenance } from "./timers-prompt.mjs";
 import { computeNext, timerEnded } from "./timers-schedule.mjs";
 import { mutate, resolveAgent, startRequestFile, timersDir } from "./timers-store.mjs";
@@ -26,9 +26,10 @@ import { detailOf, errorPhrase } from "./timers-text.mjs";
 export const DELIVERY_GIVE_UP_MS = 30 * 60_000;
 // Адаптеры доставки по движку. Каждый отвечает: где агент сейчас, как передать ему событие и
 // как забрать событие, которого он ещё не взял (withdraw). Новый движок — новый адаптер, остальное не меняется.
+// sleepers в status — список спящих, общий на проход по агентам (sleepersOnce).
 export const adapters = {
   claude: {
-    status(agent, env, now) {
+    status(agent, env, now, sleepers = sleepersOnce(env, now)) {
       const listener = readListener(agent.id, env);
       if (listener?.alive && listener.sessionAlive) return { state: "online", listening: true };
       // Сессия жива, а слушателя нет: поднята до появления таймеров или хук отказал.
@@ -36,7 +37,7 @@ export const adapters = {
       if (listener?.sessionAlive) return { state: "online", listening: false };
       const botPid = Number(safeRead(join(agent.stateDir, "bot.pid")).trim());
       if (pidAlive(botPid)) return { state: "online", listening: false };
-      if (readPanelState(env, now).sleeping.includes(agent.id)) return { state: "sleeping" };
+      if (sleepers().includes(agent.id)) return { state: "sleeping" };
       return { state: "offline" };
     },
     deliver(agent, event, env) {
@@ -53,12 +54,12 @@ export const adapters = {
     // пробуждение «сейчас» мост выполнит сам, а если он выключен — выполнит при
     // подъёме (его планировщик догоняет просроченное), и панель поднимает спящий мост
     // к сроку уже сейчас. Поэтому событие передаётся сразу, без своей очереди.
-    status(agent, env, now) {
+    status(agent, env, now, sleepers = sleepersOnce(env, now)) {
       const pid = Number(String(safeRead(join(agent.stateDir, "state", "bridge.pid"))).trim());
       if (pidAlive(pid)) return { state: "online", listening: true };
       // Спящий — не «выключен»: иначе его таймер с whenOffline=skip пропускался бы, а письмо
       // коллеги отвечало «не запущен». Список спящих — от панели, как у Claude.
-      if (readPanelState(env, now).sleeping.includes(agent.id)) return { state: "sleeping" };
+      if (sleepers().includes(agent.id)) return { state: "sleeping" };
       return { state: "offline" };
     },
     deliver(agent, event) {
@@ -80,10 +81,10 @@ export const adapters = {
 function safeRead(path) { try { return readFileSync(path, "utf8"); } catch { return ""; } }
 
 /** Где агент сейчас для таймеров: "online" | "sleeping" | "offline"; null — движок без адаптера. */
-export function agentWhere(agent, { env = process.env, now = new Date(), adapterSet = adapters } = {}) {
+export function agentWhere(agent, { env = process.env, now = new Date(), adapterSet = adapters, sleepers } = {}) {
   const adapter = agent ? adapterSet[knownEngine(agent.engine)?.harness ?? agent.engine] : null;
   if (!adapter || !agent.stateDir) return null;
-  try { return adapter.status(agent, env, now).state; } catch { return null; }
+  try { return adapter.status(agent, env, now, sleepers).state; } catch { return null; }
 }
 
 // --- тик планировщика ---------------------------------------------------------------------------
@@ -107,6 +108,7 @@ export function tick({ env = process.env, now = new Date(), adapterSet = adapter
     if (timer.lastResult?.status === "failed" && timer.lastResult.detail === why.detail) return;
     record(timer, { status: "failed", at: now.toISOString(), ...why }, env);
   };
+  const sleepers = sleepersOnce(env, now);
   mutate(env, (data) => {
     for (const timer of data.timers) {
       if (!timer.enabled) continue;
@@ -132,7 +134,7 @@ export function tick({ env = process.env, now = new Date(), adapterSet = adapter
         continue;
       }
       timer.lastFiredAt = now.toISOString();
-      const outcome = fire(timer, scheduledFor, { env, now, adapterSet });
+      const outcome = fire(timer, scheduledFor, { env, now, adapterSet, sleepers });
       summary[outcome.bucket].push(timer.id);
       if (outcome.startRequest) summary.startRequests.push(timer.agent);
     }
@@ -171,7 +173,7 @@ export function tick({ env = process.env, now = new Date(), adapterSet = adapter
   return summary;
 }
 
-function fire(timer, scheduledFor, { env, now, adapterSet, manual = false }) {
+function fire(timer, scheduledFor, { env, now, adapterSet, sleepers, manual = false }) {
   const agent = resolveAgent(timer.agent, env);
   const base = { at: now.toISOString(), scheduledFor, manual };
   if (!agent) {
@@ -195,7 +197,7 @@ function fire(timer, scheduledFor, { env, now, adapterSet, manual = false }) {
     record(timer, { ...base, status: "skipped", ...detailOf("timer.detail.previous_pending") }, env, { keepLast: true });
     return { bucket: "skipped" };
   }
-  const where = adapter.status(agent, env, now);
+  const where = adapter.status(agent, env, now, sleepers);
   let startRequest = false;
   if (where.state === "offline" || where.state === "sleeping") {
     if (where.state === "offline" && timer.whenOffline !== "start" && !manual) {

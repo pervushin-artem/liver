@@ -25,7 +25,7 @@ import {
 } from "../console-core/timers.mjs";
 import { CONSOLE_CLAIM_MS, markConsoleUnclear } from "../console-core/timers-console.mjs";
 import { signEvent } from "../console-core/timers-events.mjs";
-import { DELIVERY_GIVE_UP_MS } from "../console-core/timers-fire.mjs";
+import { DELIVERY_GIVE_UP_MS, adapters } from "../console-core/timers-fire.mjs";
 import { dayRuns, localDay } from "../console-core/timers-day.mjs";
 import { daemonFile, panelStateFile } from "../console-core/timers-store.mjs";
 
@@ -165,6 +165,23 @@ test("агент не запущен: skip — видно «пропущено»
     const off = addTimer(hourly("off"), { env: s.env, caller: OPERATOR, now: T0 });
     tick({ env: s.env, now: at(minutes(125)) });
     assert.equal(loadTimers(s.env).timers.find((t) => t.id === off.id).lastResult.detail, "агент выключен на своей странице");
+  } finally { s.done(); }
+});
+
+test("обход читает список спящих один раз: пропавший посреди обхода файл ответа не меняет", () => {
+  const s = sandbox();
+  try {
+    for (const id of ["mail", "other"]) addTimer(hourly(id), { env: s.env, caller: OPERATOR, now: T0 });
+    writePanelState({ sleeping: ["mail", "other"] }, { env: s.env, now: at(minutes(60)) });
+    const states = [];
+    const status = (...args) => {
+      const where = adapters.claude.status(...args);
+      rmSync(panelStateFile(s.env), { force: true });
+      states.push(where.state);
+      return where;
+    };
+    tick({ env: s.env, now: at(minutes(61)), adapterSet: { ...adapters, claude: { ...adapters.claude, status } } });
+    assert.deepEqual(states, ["sleeping", "sleeping"]);
   } finally { s.done(); }
 });
 

@@ -3,7 +3,7 @@
 
 import {
   addTimer, agentWhere, computeNext, deleteTimer, fireNow, localizeResult, listTimers, readDaemon, readDayRuns, readHistory, readListener,
-  resolveAgent, scheduleFromInput, timerEnded, updateTimer, validateSchedule,
+  resolveAgent, scheduleFromInput, sleepersOnce, timerEnded, updateTimer, validateSchedule,
 } from "../console-core/timers.mjs";
 import { scheduleRaw, scheduleWords } from "../console-core/schedule-text.mjs";
 import { TextError, messageOf, panelTranslator } from "../console-core/i18n.mjs";
@@ -36,11 +36,12 @@ export function timerGivesWork(body) {
 export function timerViews(timers, { env = process.env, t, config, now = new Date() }) {
   const agents = new Map();
   const histories = new Map();
+  const sleepers = sleepersOnce(env, now);
   const projects = new Map((config?.projects ?? []).map((p) => [p.id, p]));
   const agentOf = (id) => {
     if (!agents.has(id)) {
       const agent = resolveAgent(id, env, { config });
-      agents.set(id, { agent, where: agent ? agentWhere(agent, { env, now }) : null });
+      agents.set(id, { agent, where: agent ? agentWhere(agent, { env, now, sleepers }) : null });
     }
     return agents.get(id);
   };
