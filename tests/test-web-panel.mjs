@@ -610,7 +610,7 @@ test("таймеры: завести, изменить, пауза, сработ
     const id = created.json.timer.id;
     assert.match(id, /^t-[0-9a-f]{8}$/);
     // Язык не выбран — английский; сетка от момента создания — с «from».
-    assert.match(created.json.timer.scheduleText, /^every hour(, from \d{1,2}:\d\d\s?[AP]M)?$/);
+    assert.match(created.json.timer.scheduleText, /^every hour(, from \d\d:\d\d)?$/);
     assert.match(created.json.timer.scheduleRaw, /^60m · \d{4}-/, "сырое расписание — для «Подробнее»");
     assert.equal(created.json.timer.state, "on");
     assert.equal(created.json.timer.agentName, "Дом");
@@ -1827,7 +1827,7 @@ test("предпросмотр расписания: слова и три бли
     const s = await login(port);
     const daily = await s.send("POST", "/api/timers/preview", { cron: "0 9 * * 1-5", tz: "UTC" });
     assert.equal(daily.status, 200, daily.text);
-    assert.match(daily.json.text, /^on weekdays at 9:00\sAM/);
+    assert.match(daily.json.text, /^on weekdays at 09:00/);
     assert.equal(daily.json.next.length, 3);
     assert.equal(daily.json.error, null);
     for (const at of daily.json.next) {

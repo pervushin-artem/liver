@@ -97,7 +97,7 @@ export async function uiWorld() {
   }
   function writeTimers() {
     rmSync(timersFile(env), { force: true });
-    rmSync(timersDir(env), { recursive: true, force: true });
+    removeTestDir(timersDir(env));
     claimDaemon(env);
     const plan = [["shop-support", 9], ["shop-support", 12], ["shop-content", 20], ["shop-prices", 18], ["trips-planner", 8]];
     plan.forEach(([agent, hour], i) => {

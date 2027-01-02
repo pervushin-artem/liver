@@ -42,7 +42,7 @@ test("объём коротко: мегабайты целыми, гигабай
 
 test("итог над таблицей: агенты, свободная память машины и общий сервер моделей", () => {
   const ru = loadMemory("ru");
-  assert.equal(ru.totalLine(REPORT, "ru"), "Агенты: 5,4 ГБ · свободно 3,1 ГБ из 16,0 ГБ · сервер моделей: 3,0 ГБ");
+  assert.equal(ru.totalLine(REPORT, "ru"), "Агенты: 5,4 ГБ · свободно 3,1 ГБ из 16,0 ГБ · модель на компьютере: 3,0 ГБ");
   assert.equal(ru.totalLine({ ...REPORT, machine: null, shared: [] }, "ru"), "Агенты: 5,4 ГБ");
   assert.equal(ru.totalLine({ unavailable: true }, "ru"), null);
   assert.equal(ru.totalLine(null, "ru"), null);

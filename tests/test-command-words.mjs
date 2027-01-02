@@ -56,7 +56,7 @@ test("главное действие команды — по набору", () 
 const SECRET = ["sk", "proj", "Ab1".repeat(12)].join("-");
 const TOKEN = `${"1234567890"}:${"AAbb1".repeat(7)}`;
 const NASTY = [
-  `curl -H "Authorization: Bearer ${SECRET}" https://user:hunter2@shop.example/x`, `OPENAI_API_KEY=${SECRET} node run.mjs`, `cat ${SECRET}.txt`, `rm ${TOKEN}.log`, `mysql -phunter2 shop`, `${SECRET} --x`,
+  `curl -H "Authorization: Bearer ${SECRET}" https://user:${"hunter2"}@shop.example/x`, `OPENAI_API_KEY=${SECRET} node run.mjs`, `cat ${SECRET}.txt`, `rm ${TOKEN}.log`, `mysql -phunter2 shop`, `${SECRET} --x`,
   "cat 'unterminated", 'rm "unterminated', "echo $(rm a", "cat <<EOF\nнет конца", "((((((((((", "))))))", "}{}{", "| | | &&& ;;; >", "> > >", "cat a \\", "`", "@'\nнет конца", "\u0000\u0001", "$(".repeat(300), "(".repeat(5000), "bash -c ".repeat(100), "'\"'\"'\"`",
   `rm ${"a ".repeat(20000)}`, `echo ${"x".repeat(50000)}`, `cat a.txt; ${"echo 1; ".repeat(3000)}rm b.txt`, `cat "C:/Мои файлы/план на год.md"`, "cat /etc/passwd*", "git log --format='%H %s' -- \"a b\"",
   "for f in $(ls); do cat $f; done | sort | uniq -c > /tmp/x/y.txt", "cat a.txt &> out/all.log", "constructor", "__proto__ x", "toString", "git constructor", "npm __proto__", "hasOwnProperty --x",

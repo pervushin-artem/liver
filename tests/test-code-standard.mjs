@@ -811,6 +811,8 @@ test(`файл кода продукта — не больше ${MAX_LINES} ст
 // тест или никто. Сверяется имя, а не импорт: файл, назвавший его как угодно (динамический импорт,
 // сценарий PowerShell, строка), — потребитель, поэтому живое мёртвым не назовут.
 const TEST_ONLY_EXPORTS = new Map(Object.entries({
+  "console-core/command-words.mjs COMMAND_ACTS": "полный список действий — по нему тест сверяет словари",
+  "console-core/command-words.mjs COMMAND_ACTS_WITH_FILE": "действия с именем файла — по нему тест сверяет словари",
   "console-core/agent-history.mjs historyKeys": "полный список ключей истории — по нему тест сверяет словари",
   "console-core/console-input.mjs createConsoleInputs": "ввод в консоли для службы Node на Windows: пока его ведёт супервизор PowerShell",
   "console-core/paths.mjs claudeChannelsRoot": "песочнице тестов: настоящие каталоги данных, которых тест не должен коснуться",

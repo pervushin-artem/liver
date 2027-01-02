@@ -212,7 +212,7 @@ export function stepText(name, input, t, lang = "ru") {
 }
 
 /** Сама команда шага — для ленты «Работы агента»: одной строкой, без секретов; "" — шаг не команда. */
-export function stepDetail(name, input) {
+function stepDetail(name, input) {
   return SHELL_TOOLS.has(shortTool(name)) && input && typeof input === "object" ? redactCommand(oneLine(commandOf(input))) : "";
 }
 /** Запись ленты о шаге или null. */

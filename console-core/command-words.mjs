@@ -103,7 +103,8 @@ function APT() { return { def: "install", ...sub({ uninstall: "remove purge auto
 
 /** Исполнители кода: файл — скрипт, -e/-c — код прямо в команде. */
 const RUNNERS = new Set(["node", "nodejs", "python", "python3", "py", "pythonw", "deno", "tsx", "ts-node", "ruby", "php", "lua", "rscript", "java", "electron", "osascript", "cscript", "wscript", "perl", "julia"]);
-const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd", "wsl"]);
+const POWERSHELLS = new Set("pwsh powershell".split(" "));
+const SHELLS = new Set([..."bash sh zsh dash ksh fish cmd wsl".split(" "), ...POWERSHELLS]);
 /** Обёртка → её параметры, у которых есть значение; сама команда — после них. skip — сколько слов ещё пропустить. */
 const WRAPPERS = {
   sudo: { valued: "-u -g -h -p -C" }, doas: { valued: "-u" }, nohup: {}, time: {}, command: {}, builtin: {}, exec: {}, setsid: {}, winpty: {}, call: {}, caffeinate: { valued: "-t -w" }, unbuffer: {},
@@ -323,18 +324,18 @@ function classify(words, command, out, depth = 0) {
 
 function shell(key, args, { add, nested, again, command }) {
   const at = args.findIndex((a) => !a.quoted && /^(?:-[ilxu]{0,2}c|--command|-comm?a?n?d?|\/{1,2}[ck])$/i.test(a.text));
-  if (args.some((a) => /^-e(?:c|n\w*)?$/i.test(a.text)) && (key === "pwsh" || key === "powershell")) return add("command");
+  if (args.some((a) => /^-e(?:c|n\w*)?$/i.test(a.text)) && POWERSHELLS.has(key)) return add("command");
   if (at >= 0) {
     const rest = args.slice(at + 1);
     if (!rest.length) return add("command");
-    return rest.length === 1 || !["cmd", "pwsh", "powershell"].includes(key) ? nested(rest[0].text) : again(rest);
+    return rest.length === 1 || (key !== "cmd" && !POWERSHELLS.has(key)) ? nested(rest[0].text) : again(rest);
   }
   const script = args.find((a) => SCRIPT_FILE.test(a.text));
   if (script) return add("script", safeName(script.text));
   if (command.body) return nested(command.body);
   if (key === "wsl" && plain(args).length) return again(plain(args));
   // PowerShell без -Command: слова и есть команда.
-  if ((key === "pwsh" || key === "powershell") && plain(args).length === 1 && plain(args)[0].quoted) return nested(plain(args)[0].text);
+  if (POWERSHELLS.has(key) && plain(args).length === 1 && plain(args)[0].quoted) return nested(plain(args)[0].text);
   return add("command");
 }
 

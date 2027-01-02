@@ -161,7 +161,7 @@ const AFTER = `(async () => {
     const ended = [...rows].find((r) => r.dataset.state === "ended");
     if (!ended) fail("закончившийся таймер не помечен");
     else if (!ended.querySelector('[data-act="extend"]') || ended.querySelector('[data-act="fire"]')) fail("у закончившегося главная кнопка — не «Продлить»");
-    if (!/по будням в 8:30|on weekdays at 8:30\\sAM/.test(document.querySelector("main").innerText)) fail("нет расписания словами");
+    if (!/по будням в 8:30|on weekdays at 08:30/.test(document.querySelector("main").innerText)) fail("нет расписания словами");
     // Подробности — под «Подробнее»: номер и сырое расписание там есть.
     rows[0].querySelector('[data-act="details"]').click();
     await pause(200);
