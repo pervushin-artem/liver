@@ -215,7 +215,7 @@ public static class LiverOverlay {
   }
 
   // Плашка: тёмная «таблетка» с цветной точкой, белым текстом и серой подсказкой. Тёмная, а не
-  // синяя: на синем свечении синяя плашка с белым текстом почти не читалась (03.12.2026).
+  // синяя: на синем свечении синяя плашка с белым текстом почти не читается.
   public static Bitmap BannerArt(string text, string hint, Color dot, float k) {
     using (Font main = new Font("Segoe UI Semibold", 13f * k, FontStyle.Regular, GraphicsUnit.Point))
     using (Font small = new Font("Segoe UI", 11.5f * k, FontStyle.Regular, GraphicsUnit.Point)) {
@@ -255,7 +255,7 @@ public static class LiverOverlay {
   }
 
   // Курсор агента: стрелка с градиентом и мягкой тенью, рядом подпись «Агент» белым с
-  // рассеянной тенью (выбор владельца 03.12.2026). Острие — горячая точка.
+  // рассеянной тенью. Острие — горячая точка.
   public static Bitmap CursorArt(string label, float k, out int hx, out int hy) {
     float s = 1.45f * k;
     float ox = 6 * k, oy = 6 * k;
@@ -680,8 +680,8 @@ public static class LiverDesk {
   // Курсор мыши на снимок: CopyFromScreen его не снимает. Значок — тот, что сейчас у системы
   // (пока работает агент — его синий курсор), в точке с учётом «горячей точки».
   // Не DrawIconEx в снимок: в контекст рисования GDI+ он кладёт значок без прозрачности, и
-  // мягкая тень курсора выходила чёрной рваной каймой (владелец, 16.12.2026: «пиксели
-  // битые»). Icon.ToBitmap прозрачность сохраняет — снимок кладётся как картинка.
+  // мягкая тень курсора выходит чёрной рваной каймой. Icon.ToBitmap прозрачность сохраняет —
+  // снимок кладётся как картинка.
   static void DrawCursor(Graphics g, int x, int y) {
     CURSORINFO ci = new CURSORINFO(); ci.cbSize = Marshal.SizeOf(typeof(CURSORINFO));
     if (!GetCursorInfo(ref ci) || (ci.flags & 1) == 0 || ci.hCursor == IntPtr.Zero) return;

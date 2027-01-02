@@ -6,7 +6,7 @@
 //   4–10. сканеры исходников: решения по системе — через console-core/platform/; PowerShell
 //      из Node — полным путём и с windowsPowerShellEnv(); один адрес Bot API; readJson и
 //      pidAlive — в одном месте; пустой catch — с причиной; решения — по коду состояния;
-//   11–12. размер файла кода; экспорты без потребителей и лишние экспорты.
+//   11–13. размер файла кода; экспорты без потребителей и лишние экспорты; даты в комментариях.
 //
 // Отступления, которые ещё не исправлены, записаны здесь же списком исключений, у каждого —
 // причина. Список только сокращается: запись, которая больше ничего не находит, — ошибка.
@@ -911,4 +911,54 @@ test("лишний экспорт — убрать слово export или по
     ["c.mjs", 'const { late } = await import("./b.mjs"); // forPs\n'],
     ["d.ps1", "node -e 'import(\"./a.mjs\").then((m) => m.forPs)'"],
   ]), new Map([["tests/t.mjs", 'import { forTest } from "../b.mjs";']])), ["a.mjs inner", "b.mjs forTest", "b.mjs forPs"]);
+});
+
+// --- 13. дневник в комментариях -----------------------------------------------------------------
+//
+// «Комментарий — о коде, какой он сейчас»: когда, кто и почему правил — в git. Признак дневника —
+// полная дата в комментарии (ДД.ММ.ГГГГ, ГГГГ-ММ-ДД); момент с часом (2026-09-03T04:30) — пример
+// формата, не дневник. Дата без года неотличима от номера версии, имена и «раньше было» — ревью.
+const DIARY_DATE = /(?<![\d.])(?:\d{1,2}\.\d{2}\.20\d\d|20\d\d-\d\d-\d\d)(?![\dT]|\.\d)/;
+const COMMENT_PART = /(?:^|\s)(?:\/\/|#)\s.*|^\s*\/?\*.*/;
+const DIARY_DATES = new Map(Object.entries({
+  // Дата — условие проверки: перевод часов, пропущенный день, день недели.
+  "tests/test-cron-schedule.mjs": 2,
+  "tests/test-timer-words.mjs": 1,
+  "tests/test-usage-limit.mjs": 1,
+  "tests/test-web-dash.mjs": 1,
+  // Старые.
+  "codex-bridge/app-server-client.mjs": 2,
+  "codex-bridge/bridge-config.mjs": 1,
+  "codex-bridge/bridge-instructions.mjs": 1,
+  "codex-bridge/bridge-util.mjs": 1,
+  "codex-bridge/child-env.mjs": 2,
+  "codex-bridge/input-queue.mjs": 1,
+  "codex-bridge/owner-errors.mjs": 1,
+  "codex-bridge/sandbox-profile.mjs": 1,
+  "codex-bridge/schedule-runner.mjs": 1,
+  "codex-bridge/state-safety.mjs": 1,
+  "codex-bridge/telegram-client.mjs": 1,
+  "codex-bridge/telegram-receipt-store.mjs": 1,
+  "console-core/service/restart-policy.mjs": 1,
+  "console-core/service/service.mjs": 1,
+  "console-core/service/sleep.mjs": 1,
+  "desktop/main.mjs": 3,
+  "desktop/server-watch.mjs": 1,
+  "desktop/tray-menu.mjs": 3,
+  "panel/agent-panel-timers.ps1": 1,
+  "panel/wake-agent.ps1": 2,
+  "secretary-bridge/bridge.mjs": 4,
+}));
+
+export const diaryDates = (text) => text.split("\n").filter((line) => DIARY_DATE.test(COMMENT_PART.exec(line)?.[0] ?? "")).length;
+
+test("дата правки или замера в комментарии — в git, а не в коде; старые — храповиком", () => {
+  const files = repoFiles((f) => (isJs(f) || isPs(f) || isRust(f)) && !VENDORED(f));
+  const found = new Map(files.map((f) => [f, diaryDates(source(f))]).filter(([, n]) => n));
+  const { grew, stale } = ratchet(found, DIARY_DATES);
+  assert.deepEqual(grew, [], "дата в комментарии: оставить причину и число замера, дату убрать (docs/ЭТАЛОН-КОДА.md)");
+  assert.deepEqual(stale, [], "дат стало меньше — поправить число в DIARY_DATES");
+  const day = "30.11." + "2026";
+  assert.equal(diaryDates(`// так решено ${day}\n * (${day}, проверка)\n  x(); // с ${day}\n# замер 2026-11-${"30"}`), 4);
+  assert.equal(diaryDates(`const at = "${day}";\n// вид 2026-09-03T04:30:00Z, версия 1.11.2026.4\n// Ubuntu 22.04, срок «31.10 15:00»`), 0);
 });

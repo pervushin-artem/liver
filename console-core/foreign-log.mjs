@@ -192,7 +192,7 @@ export function mergeOrigin(before, after) {
   };
 }
 
-/** Местное время «2026-12-27 17:05»: задание агенту читает человек и модель, не программа. */
+/** Местное время «ГГГГ-ММ-ДД ЧЧ:ММ»: задание агенту читает человек и модель, не программа. */
 function localStamp(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "?";
