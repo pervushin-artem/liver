@@ -9,7 +9,15 @@ import { fileURLToPath } from "node:url";
 
 import { spawn, spawnSync } from "node:child_process";
 
-import { COMPUTER_TOOLS, COMPUTER_TOOL_DEFS, PLACE_TOLERANCE_PX, focusMoved, focusPlan, inputBlocked, inputBlockedText, raiseFailedText, windowLabel, MAC_ACCESS_TEXT, MAC_EVENTS_JXA, MAC_KEYCODES, MAC_SCREEN_TEXT, STOPPED_TEXT, computerInstructions, createComputer, fit, humanPath, linuxDriver, macDriver, macKeys, ownerGuard, parseModifiers, platformDriver, processDriver, relativeSteps, uiTexts, xKey, agentDisplayName } from "../claude-router/computer.mjs";
+import {
+  COMPUTER_TOOLS, COMPUTER_TOOL_DEFS, PLACE_TOLERANCE_PX, focusMoved, focusPlan, STOPPED_TEXT, computerInstructions,
+  createComputer, humanPath, linuxDriver, macDriver, ownerGuard, platformDriver, processDriver, uiTexts,
+} from "../claude-router/computer.mjs";
+import { inputBlocked, inputBlockedText, raiseFailedText, windowLabel } from "../claude-router/computer-uipi.mjs";
+import { MAC_ACCESS_TEXT, MAC_EVENTS_JXA, MAC_KEYCODES, MAC_SCREEN_TEXT, macKeys } from "../claude-router/computer-mac.mjs";
+import { fit, parseModifiers, relativeSteps } from "../claude-router/computer-input.mjs";
+import { xKey } from "../claude-router/computer-linux.mjs";
+import { agentDisplayName } from "../claude-router/computer-ui.mjs";
 import { moveBy, sequencePlan } from "../claude-router/computer-sequence.mjs";
 import { desktopBounds, pointOnDesktop, visiblePart } from "../claude-router/computer-shots.mjs";
 import { resumeAllowed } from "../claude-router/computer-stop.mjs";
@@ -833,7 +841,9 @@ test("Windows: помощник разбирается PowerShell без оши�
 // Linux (16.12.2026, аудит систем): Wayland с XWayland ставит и DISPLAY — снимок выходил
 // чёрным; панель из автозапуска не знала переменных рабочего стола.
 test("Linux: сеанс Wayland — понятный отказ и при DISPLAY; переменные сеанса — из systemd", async () => {
-  const { graphicalEnv, WAYLAND_TEXT } = await import("../claude-router/computer.mjs");
+  const { graphicalEnv } = await import("../claude-router/computer.mjs");
+
+  const { WAYLAND_TEXT } = await import("../claude-router/computer-linux.mjs");
   const exec = async () => "";
   await assert.rejects(linuxDriver({ env: { DISPLAY: ":0", XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-0" }, exec }).call({ op: "screens" }), (e) => e.message === WAYLAND_TEXT);
   assert.match(WAYLAND_TEXT, /Xorg/);
@@ -944,7 +954,7 @@ test("плашка: настоящий Electron программы запуск�
 // Владелец, 16.12.2026: «мышку не видно на скриншотах». Курсор на снимке — по умолчанию,
 // cursor: false — без него; одинаково для агентов Claude и Codex (общие определения).
 test("снимок: курсор мыши по умолчанию виден на всех системах, cursor: false — без него", async () => {
-  const { cursorArrowArgs } = await import("../claude-router/computer.mjs");
+  const { cursorArrowArgs } = await import("../claude-router/computer-linux.mjs");
   const schema = COMPUTER_TOOL_DEFS.find((t) => t.name === "computer_screenshot").inputSchema.properties.cursor;
   assert.equal(schema.type, "boolean");
   // Linux: import курсор не снимает — стрелка остриём в точке курсора, вне области — нет.

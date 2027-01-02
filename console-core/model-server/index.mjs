@@ -226,7 +226,7 @@ export const serverWanted = (config) => config?.enabled === true || config?.deep
 // время изменения; совпали с записанными в stats отметки — файл тот же, как у модели (checkModel).
 //   "stats": { "<путь>": [<размер>, <mtimeMs>], … } — пишет установщик, а сверка дописывает сама.
 
-export const BACKENDS = Object.freeze(["vulkan", "cuda", "cpu", "metal"]);
+const BACKENDS = Object.freeze(["vulkan", "cuda", "cpu", "metal"]);
 
 /**
  * Окружение программы движка: на Linux у сборки CUDA библиотеки cudart лежат в её папке —
@@ -617,4 +617,4 @@ export const CODEX_PROVIDER_LIMITS = Object.freeze({
   stream_idle_timeout_ms: GATEWAY_DEFAULTS.idleTimeoutMs + 60_000,
 });
 
-export const modelFileName = (path) => basename(String(path ?? ""));
+const modelFileName = (path) => basename(String(path ?? ""));

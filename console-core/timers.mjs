@@ -47,7 +47,7 @@ export {
   timersFile, timersDir, inboxDir, listenerFile, historyFile, withStoreLock, emptyTimers, loadTimers, saveTimers, resolveAgent,
 } from "./timers-store.mjs";
 export {
-  LISTENER_BEAT_MS, beatFresh, touchBeat, readListener, sleepersOnce, writePanelState, readDaemon, claimDaemon, retireDaemon, stopDaemon,
+  LISTENER_BEAT_MS, touchBeat, readListener, sleepersOnce, writePanelState, readDaemon, claimDaemon, retireDaemon, stopDaemon,
   heartbeat,
 } from "./timers-presence.mjs";
 export {

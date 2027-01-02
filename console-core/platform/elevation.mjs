@@ -51,7 +51,7 @@ export function elevationSupported(platform = process.platform) {
 const real = (path) => { try { return realpathSync.native(path); } catch { return resolve(path); } };
 
 /** SID человека: локальная учётная запись или домен (S-1-5-21-…), Microsoft Entra ID (S-1-12-1-…). */
-export const USER_SID = /^S-1-(?:5-21|12-1)-[\d-]+$/;
+const USER_SID = /^S-1-(?:5-21|12-1)-[\d-]+$/;
 
 /**
  * Имена задач этой папки программы (desktop/) этого человека: { main, logon }. SID — в хэше:

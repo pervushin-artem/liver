@@ -20,9 +20,10 @@ import { createTimerBridge } from "../claude-router/timer-bridge.mjs";
 import {
   addTimer, computeNext, deleteTimer, fireNow, inboxDir, listStartRequests, listTimers, listenerFile, loadTimers, markDelivered,
   parseEvery, readHistory, readInbox, chatsOfEvents, staleEvents, tick, timersFile, updateTimer, verifyEvent, writePanelState,
-  agentKey, failPending, readDayRuns, beatFresh, claimDaemon, heartbeat, saveTimers, readDaemon, readListener, stopDaemon,
-  timerEnded, claimConsole, consoleState, markConsoleTyped, releaseConsole, takeEvents,
+  agentKey, failPending, readDayRuns, claimDaemon, heartbeat, saveTimers, readDaemon, readListener, stopDaemon, timerEnded,
+  claimConsole, consoleState, markConsoleTyped, releaseConsole, takeEvents,
 } from "../console-core/timers.mjs";
+import { beatFresh } from "../console-core/timers-base.mjs";
 import { CONSOLE_CLAIM_MS, markConsoleUnclear } from "../console-core/timers-console.mjs";
 import { signEvent } from "../console-core/timers-events.mjs";
 import { DELIVERY_GIVE_UP_MS, adapters } from "../console-core/timers-fire.mjs";

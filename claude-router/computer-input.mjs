@@ -97,7 +97,7 @@ export function parseButton(value, field = "button") {
   return value;
 }
 
-export const CTRL_ESC_TEXT = "Ctrl+Esc — кнопка владельца «забрать управление», агенту её нажимать нельзя (и Esc при зажатом Ctrl, и наоборот)";
+const CTRL_ESC_TEXT = "Ctrl+Esc — кнопка владельца «забрать управление», агенту её нажимать нельзя (и Esc при зажатом Ctrl, и наоборот)";
 
 /** Ctrl и Esc вместе — ни в одном сочетании, ни с учётом уже зажатых клавиш. */
 export function forbidCtrlEsc(keys, held = []) {

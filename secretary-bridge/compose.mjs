@@ -19,7 +19,7 @@ import { killTree, spawnTree } from "../console-core/platform/process-tree.mjs";
 
 // Файлы базы знаний лежат в репозитории ПРИЛОЖЕНИЯ, а не панели: знание о
 // продукте общее и понадобится будущим агентам поддержки и продаж.
-export const KNOWLEDGE_FILES = ["о_проекте.md", "как_отвечать.md", "границы.md", "частые_вопросы.md"];
+const KNOWLEDGE_FILES = ["о_проекте.md", "как_отвечать.md", "границы.md", "частые_вопросы.md"];
 
 export function readKnowledge(baseDir) {
   const parts = [];

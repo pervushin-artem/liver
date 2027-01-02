@@ -33,7 +33,7 @@ export const PANEL_ACTIONS = Object.freeze(ACTION_CATALOG.actions.map((a) => Obj
 export const AGENT_KINDS = Object.freeze([...ENGINES, "secretary"]);
 
 /** Снимок старше этого — супервизор не пишет пульс, считаем его неживым. */
-const STATUS_STALE_MS = 45_000;
+export const STATUS_STALE_MS = 45_000;
 const KEY_RE = new RegExp(`^(${AGENT_KINDS.join("|")}):([^\\\\/:*?"<>|]{1,80})$`);
 const CLAUDE_MODELS_RE = /^claude-[a-z0-9-]{3,40}$/;
 

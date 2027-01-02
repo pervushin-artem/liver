@@ -12,9 +12,9 @@ import { join } from "node:path";
 import { readJsonOrDefault } from "../console-core/fsutil.mjs";
 import { isChatKey } from "../console-core/telegram-gate.mjs";
 
-export const PROFILES = ["full", "restricted"];
+const PROFILES = ["full", "restricted"];
 
-export function profilesFile(consoleHome, agentId) {
+function profilesFile(consoleHome, agentId) {
   return join(consoleHome, "agents", agentId, "chats.json");
 }
 

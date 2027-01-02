@@ -13,7 +13,7 @@
 //   noteReply записывает ответ, который ушёл или мог дойти.
 // Пауза хранится в state.json чата и переживает перезапуск роутера.
 
-export const LOOP_DEFAULTS = { maxConsecutive: 6, maxBotTurnsPerHour: 20, debounceMs: 5000, replyBurst: 5, replyPer10Min: 20 };
+const LOOP_DEFAULTS = { maxConsecutive: 6, maxBotTurnsPerHour: 20, debounceMs: 5000, replyBurst: 5, replyPer10Min: 20 };
 
 export function createLoopGuard({ store, config = {}, ownerKey = "", now = () => Date.now(), log = () => {}, onPause = () => {} }) {
   const cfg = { ...LOOP_DEFAULTS, ...(config ?? {}) };

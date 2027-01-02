@@ -25,11 +25,11 @@ import { windowsProgram } from "../platform/exec-search.mjs";
 const GUARD = fileURLToPath(new URL("./guard.mjs", import.meta.url));
 const run = promisify(execFile);
 
-export const DEFAULT_BACKOFF_MS = Object.freeze([1_000, 2_000, 5_000, 15_000, 30_000, 60_000]);
-export const STABLE_MS = 5 * 60_000;          // проработал столько — выдержка снова с начала
-export const LOAD_TIMEOUT_MS = 10 * 60_000;    // большая модель с медленного диска
-export const HEALTH_MS = 30_000;
-export const HEALTH_FAILURES = 3;
+const DEFAULT_BACKOFF_MS = Object.freeze([1_000, 2_000, 5_000, 15_000, 30_000, 60_000]);
+const STABLE_MS = 5 * 60_000;          // проработал столько — выдержка снова с начала
+const LOAD_TIMEOUT_MS = 10 * 60_000;    // большая модель с медленного диска
+const HEALTH_MS = 30_000;
+const HEALTH_FAILURES = 3;
 
 /** Что случилось с движком — по строке его журнала. Порядок важен: первое совпадение. */
 const LOG_KINDS = [
@@ -66,7 +66,7 @@ function probeHealth(port, timeoutMs = 3_000) {
 }
 
 /** Память процесса, МБ: Linux/macOS — ps; Windows — tasklist (CSV, число в КБ). */
-export async function processRssMb(pid, { platform = process.platform } = {}) {
+async function processRssMb(pid, { platform = process.platform } = {}) {
   if (!pid) return null;
   if (processInfoFromPs(platform)) return processMemoryMb([pid]).get(pid) ?? null;
   try {

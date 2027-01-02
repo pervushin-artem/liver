@@ -6,7 +6,7 @@
 // разрывает серию. Серия длиннее 10 режется по 10; хвост из одной — одиночное фото.
 // Та же разбивка в Telegram-плагине (console-core/plugin-reply-patch.mjs, album v1).
 
-export const ALBUM_MAX = 10;
+const ALBUM_MAX = 10;
 
 /** isPhoto[i] — картинка ли i-й файл → Map(индекс начала альбома → число картинок в нём). */
 export function albumRuns(isPhoto) {

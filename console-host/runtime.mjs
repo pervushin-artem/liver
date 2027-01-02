@@ -32,7 +32,7 @@ import "../console-core/platform/exec-search.mjs"; // не искать прог
 import { pidAlive } from "../console-core/platform/processes.mjs";
 
 const run = promisify(execFile);
-export const HOST_DIR = dirname(fileURLToPath(import.meta.url));
+const HOST_DIR = dirname(fileURLToPath(import.meta.url));
 const READY = ".ready";
 
 /** Есть ли держатель консолей на этой системе вообще. */

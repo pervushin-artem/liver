@@ -58,11 +58,10 @@ import { createQueue } from "./router-queue.mjs";
 import { createInbound } from "./router-inbound.mjs";
 
 // Тестам и другим модулям — прежние имена отсюда.
-export { computerGateStep, computerNews, noteOwnerDelivered } from "./router-computer.mjs";
 
 const WIRING = "роутер чатов";
 
-export function loadSpec(path) {
+function loadSpec(path) {
   const spec = JSON.parse(stripBom(readFileSync(path, "utf8")));
   for (const k of ["agentId", "workDir", "stateDir", "consoleHome", "model"]) if (!spec[k]) throw new Error(`в спецификации роутера нет ${k}`);
   return spec;

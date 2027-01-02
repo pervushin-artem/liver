@@ -967,7 +967,7 @@ test("computer_reserve mouse при занятом Ctrl+Esc — отказ с п
 });
 
 test("роутер: ownerAt — время получения сообщения, а не доставки; снимает остановку только полученное после неё", async () => {
-  const { noteOwnerDelivered, computerGateStep } = await import("../claude-router/router.mjs");
+  const { noteOwnerDelivered, computerGateStep } = await import("../claude-router/router-computer.mjs");
   const st = { ownerSeq: 0, ownerAt: null, stoppedAt: null, stopTime: null, resumedAt: null };
   assert.equal(computerGateStep(st, "computer_gate", 1000).text, "fresh");
   // Владелец написал в 1500, Ctrl+Esc в 2000, доставлено агенту в 3000.
@@ -1105,7 +1105,7 @@ test("замок без token: свежий — ждут, брошенный (у
 });
 
 test("роутер: повторный computer_stopped не отодвигает время остановки; снятие остановки — fresh для драйвера", async () => {
-  const { noteOwnerDelivered, computerGateStep } = await import("../claude-router/router.mjs");
+  const { noteOwnerDelivered, computerGateStep } = await import("../claude-router/router-computer.mjs");
   // Роутер перезапущен: остановки не знает, метка аренды — с 1000; владелец написал в 1500.
   const st = { ownerSeq: 3, ownerAt: null, stoppedAt: null, stopTime: null, resumedAt: 3 };
   noteOwnerDelivered(st, [{ fromOwner: true, receivedAt: 1500 }]);

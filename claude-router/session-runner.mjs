@@ -27,24 +27,23 @@ export const CHAT_TOOLS = ["reply", "react", "edit_message", "download_attachmen
 export { OWNER_TOOL_NAMES as OWNER_TOOLS } from "./owner-history.mjs";
 import { OWNER_TOOL_NAMES as OWNER_TOOLS } from "./owner-history.mjs";
 // Управление компьютером (computer.mjs) — тоже только в личке владельца.
-export { COMPUTER_TOOLS } from "./computer.mjs";
 import { COMPUTER_TOOLS } from "./computer.mjs";
 const OWNER_ONLY = [...OWNER_TOOLS, ...COMPUTER_TOOLS];
-export const PERMISSION_TOOL = "mcp__chat__permission";
+const PERMISSION_TOOL = "mcp__chat__permission";
 // Каналы между сессиями и самостоятельное расписание: закрыты во всех сессиях чатов.
 // SendMessage/ListAgents — прямой путь к другой сессии (A17); расписание сессии в -p
 // не переживает её сон, а таймеры панели доставляет роутер.
 export const DENIED_TOOLS_ALL = ["SendMessage", "ListAgents", "CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger", "PushNotification"];
 // Ограниченный профиль сверх --restricted: подагенты, рабочие копии, сценарии.
-export const DENIED_TOOLS_RESTRICTED = ["Task", "Workflow", "EnterWorktree", "ExitWorktree", "DesignSync"];
+const DENIED_TOOLS_RESTRICTED = ["Task", "Workflow", "EnterWorktree", "ExitWorktree", "DesignSync"];
 // Чего не должно быть в списке инструментов ограниченной сессии (их убирает --restricted).
-export const CODE_TOOLS = ["Bash", "PowerShell", "Monitor"];
-export const WEB_TOOLS = ["WebSearch", "WebFetch"];
+const CODE_TOOLS = ["Bash", "PowerShell", "Monitor"];
+const WEB_TOOLS = ["WebSearch", "WebFetch"];
 
 // Файлы-секреты закрыты ограниченному профилю одним списком (console-core/agent-outbound-file.mjs):
 // запреты Read сессии здесь, отправку файлов проверяет роутер.
 /** Запреты Read для тех же секретов — ограниченному профилю. */
-export const secretReadRules = () => [...SECRET_FILE_NAMES.map((n) => `Read(**/${n})`), ...SECRET_DIRS.map((d) => `Read(**/${d}/**)`)];
+const secretReadRules = () => [...SECRET_FILE_NAMES.map((n) => `Read(**/${n})`), ...SECRET_DIRS.map((d) => `Read(**/${d}/**)`)];
 export const PROFILE_MODE = { full: "auto", restricted: "dontAsk" };
 
 // Запрет и разрешение строятся по-разному: путь в правиле — шаблон (platform/paths.mjs).
@@ -55,7 +54,7 @@ const allowRules = (dir, ...tools) => {
 };
 
 /** Каталог транскриптов Claude Code для рабочей папки: всё, кроме [A-Za-z0-9], — дефис. */
-export function projectsDirFor(workDir, home) {
+function projectsDirFor(workDir, home) {
   return join(home, ".claude", "projects", resolve(workDir).replace(/[^A-Za-z0-9]/g, "-"));
 }
 
@@ -124,7 +123,7 @@ export function expectedInit({ profile, sessionId, owner = false }) {
 }
 
 /** Сверка system/init. Возвращает список расхождений; пустой — сессия та, что задумана. */
-export function verifyInit(init, expected) {
+function verifyInit(init, expected) {
   const problems = [];
   if (!init || init.type !== "system" || init.subtype !== "init") return ["нет system/init"];
   if (init.session_id !== expected.sessionId) problems.push(`id сессии ${init.session_id} вместо ${expected.sessionId}`);

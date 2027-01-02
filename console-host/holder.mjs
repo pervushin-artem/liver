@@ -43,7 +43,7 @@ import { limiter } from "../console-core/queues.mjs";
 import { CONSOLE_MIN_ROWS, PROTOCOL, consoleSize, lineReader, matches, newKey, newNonce, send, sign } from "../console-core/holder-protocol.mjs";
 
 export const STATUS_FILE = HOLDER_STATUS_FILE;
-export const SCROLLBACK = 1000;
+const SCROLLBACK = 1000;
 const MAX_INPUT = 64 * 1024;
 const MAX_TYPING = 16;   // вводов (type) в очереди: каждый держит консоль около секунды
 const MAX_HELD = 256 * 1024;   // ввод человека, ждущий конца ввода службы, знаков
@@ -62,7 +62,7 @@ function writeStatus(file, status) {
   renameSync(temp, file);
 }
 
-export const pipePath = (name, platform = process.platform) => ipcPath(name, platform);
+const pipePath = (name, platform = process.platform) => ipcPath(name, platform);
 
 /**
  * Держатель. spec — {file, args, cwd, env, title}: что запустить (строит вызывающий из своего

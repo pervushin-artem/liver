@@ -52,14 +52,14 @@ export {
   COMPUTER_TOOLS, COMPUTER_TOOL_DEFS, FULL_MAX, KEEP_MS, LEASE_TOOLS, MAX_DELTA, MAX_HOLD_MS, MAX_MOVE_MS, MAX_RESERVE_MIN, MAX_SEQ_MS, MAX_SEQ_STEPS, MAX_TEXT,
   STOPPED_TEXT, ZOOM_MAX, computerInstructions, reserveStopText,
 } from "./computer-defs.mjs";
-export { CTRL_ESC_TEXT, fit, humanPath, parseModifiers, relativeSteps } from "./computer-input.mjs";
+export { humanPath } from "./computer-input.mjs";
 export { processDriver } from "./computer-process.mjs";
-export { WAYLAND_TEXT, cursorArrowArgs, graphicalEnv, linuxDriver, xKey } from "./computer-linux.mjs";
-export { MAC_ACCESS_TEXT, MAC_EVENTS_JXA, MAC_KEYCODES, MAC_SCREEN_TEXT, macDriver, macKeys } from "./computer-mac.mjs";
+export { graphicalEnv, linuxDriver } from "./computer-linux.mjs";
+export { macDriver } from "./computer-mac.mjs";
 export { ownerGuard } from "./computer-guard.mjs";
-export { agentDisplayName, overlayProcess, uiTexts } from "./computer-ui.mjs";
+export { overlayProcess, uiTexts } from "./computer-ui.mjs";
 export { ownerIdleReader, platformDriver } from "./computer-platform.mjs";
-export { PLACE_TOLERANCE_PX, focusMoved, focusPlan, inputBlocked, inputBlockedText, raiseFailedText, windowLabel } from "./computer-uipi.mjs";
+export { PLACE_TOLERANCE_PX, focusMoved, focusPlan } from "./computer-uipi.mjs";
 
 /**
  * Управление компьютером одной сессии. call(tool, args) → { text, image?: Buffer(PNG) }.

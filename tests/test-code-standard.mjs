@@ -861,13 +861,6 @@ test("экспорт без потребителей в продукте — у�
 // Сверяются имена, как и выше: совпало с чужим — пропускается, нужное лишним не назовут. Старые —
 // числом на файл, только уменьшаются.
 const EXTRA_EXPORTS = new Map(Object.entries({
-  "claude-router/album.mjs": 1,
-  "claude-router/chat-profiles.mjs": 2,
-  "claude-router/computer.mjs": 17,
-  "claude-router/loop-guard.mjs": 1,
-  "claude-router/router.mjs": 4,
-  "claude-router/session-runner.mjs": 8,
-  "claude-router/video-meta.mjs": 1,
   "codex-bridge/app-server-restart.mjs": 3,
   "codex-bridge/bridge-instance-lease.mjs": 1,
   "codex-bridge/chat-router-status.mjs": 2,
@@ -879,17 +872,11 @@ const EXTRA_EXPORTS = new Map(Object.entries({
   "codex-bridge/telegram-chat-tools.mjs": 5,
   "codex-bridge/telegram-file-reply.mjs": 4,
   "codex-bridge/telegram-receipt-store.mjs": 4,
-  "console-core/model-server/engine.mjs": 6,
-  "console-core/model-server/index.mjs": 2,
-  "console-core/platform/elevation.mjs": 2,
   "console-core/service/fleet.mjs": 1,
   "console-core/service/service.mjs": 2,
   "console-core/service/sleep.mjs": 1,
-  "console-host/holder.mjs": 2,
-  "console-host/runtime.mjs": 1,
   "desktop/tray-menu.mjs": 2,
-  "secretary-bridge/compose.mjs": 1,
-  "shell/host.mjs": 1,
+  "shell/answers.mjs": 1,
 }));
 const bracedNames = (list) => list.split(",").map((part) => part.trim()).filter(Boolean).map((part) => part.split(/\s+as\s+/).pop());
 

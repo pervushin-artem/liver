@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 
 import { NEWS_HINT, NEWS_MAX, chatNewsText, createChatLogNews, createShownSet, readNewsShown, sessionDelivery } from "../console-core/chat-news.mjs";
 import { chatLogFile, createChatLog } from "../console-core/chat-log.mjs";
-import { computerNews } from "../claude-router/router.mjs";
+import { computerNews } from "../claude-router/router-computer.mjs";
 import { routerSource } from "./helpers/router-source.mjs";
 
 const SERVER = fileURLToPath(new URL("../claude-router/computer-mcp.mjs", import.meta.url));

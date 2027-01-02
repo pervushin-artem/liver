@@ -26,7 +26,7 @@ function run(cmd, args) {
   });
 }
 
-export const PROBE_ARGS = ["-v", "error", ...SAFE_INPUT_ARGS, "-select_streams", "v:0", "-show_entries", "stream=width,height:stream_tags=rotate:stream_side_data=rotation:format=duration", "-of", "json"];
+const PROBE_ARGS = ["-v", "error", ...SAFE_INPUT_ARGS, "-select_streams", "v:0", "-show_entries", "stream=width,height:stream_tags=rotate:stream_side_data=rotation:format=duration", "-of", "json"];
 
 /**
  * Вывод ffprobe -of json → { width, height, duration } (что удалось узнать). Поворот из
